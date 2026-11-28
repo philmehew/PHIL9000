@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.14.1 — 2026-11-28
+
+### Header tidied; observing count explained in Settings
+
+- The header no longer shows a status line — it appears only for
+  **read-only** (non-admin) users, since that changes what actions are
+  possible.
+- **"Observing N entities"** moved to the top of the **Settings** tab,
+  right beside what it counts, with a one-line explanation (what the feed,
+  Record and the LLM analysis see; tick to widen, untick to mute).
+- The behaviours YAML storage location is no longer displayed.
+
 ## v0.14.0 — 2026-11-28
 
 ### Three-tab panel: Record / Learn / Settings
