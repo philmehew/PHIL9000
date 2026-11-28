@@ -664,8 +664,9 @@ class Phil9000Panel extends HTMLElement {
     }
     this._proposing = false;
     await this._loadRecording();
-    // The proposal is now also a pending candidate in the behaviour list —
-    // refresh it so it appears (newest first) like any analysis proposal.
+    // The pending proposal is deliberately kept out of the Recorded
+    // automations list (it is not created until Confirm) — but a refresh is
+    // still needed: confirm/discard later mutate the behaviour list.
     await this._refresh();
     this._renderBanner();
   }
@@ -780,10 +781,10 @@ class Phil9000Panel extends HTMLElement {
       // One flow, one row: refine rewrites the proposal (the message typed
       // in the card above, Enter works too), Create lands it as confirmed.
       html += `<div class="row">
-        <button data-act="rec-refine" ${busy ? "disabled" : ""}
-          title="Rewrite the proposal with the message typed above">Refine automation</button>
         <button data-act="rec-save" ${busy ? "disabled" : ""}
           title="Confirm the proposal: detected and executed from now on">✔ Create automation</button>
+        <button data-act="rec-refine" ${busy ? "disabled" : ""}
+          title="Rewrite the proposal with the message typed above">Refine automation</button>
         <button class="danger" data-act="rec-clear" ${busy ? "disabled" : ""}>Discard</button>
       </div>`;
     } else if (simple) {
@@ -826,7 +827,6 @@ class Phil9000Panel extends HTMLElement {
         cooldown ${Math.round((p.cooldown_seconds || 3600) / 60)} min</div>
       ${actions.length ? `<ul class="actions-list">${actions.map((a) => `<li>${actionLabel(a)}</li>`).join("")}</ul>` : `<div class="lines">no actions proposed</div>`}
       ${p.reply ? `<div class="lines">“${esc(p.reply)}”</div>` : ""}
-      <div class="rec-hint">also listed below among the pending proposals — confirm or dismiss it there; Create automation here does the same</div>
       <div class="refine-row">
         <input class="refine-input" value="${esc(this._refineDraft)}" ${busy ? "disabled" : ""}
           placeholder="tell me to change it — e.g. only on weekdays, and add 5 minutes… — then press Refine automation" />
@@ -1199,10 +1199,12 @@ class Phil9000Panel extends HTMLElement {
     // Two tabs, two homes: teaching demonstrations (rec- ids) live in the
     // Record tab, nightly-analysis learning lives in Learn. Confirmed and
     // dismissed automations stay listed — they are managed here, not in
-    // HA's regular automation system.
+    // HA's regular automation system. A still-pending proposal is NOT a
+    // recorded automation yet: until Create lands it as confirmed it lives
+    // only in the recording card above (Refine / Create / Discard).
     this._renderBehaviourList(
       bodyRecord,
-      sorted.filter((b) => b.id.startsWith("rec-")),
+      sorted.filter((b) => b.id.startsWith("rec-") && b.status !== "candidate"),
       "No recorded automations yet — press ● Record trigger to teach one.",
     );
     this._renderBehaviourList(
