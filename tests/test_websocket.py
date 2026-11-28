@@ -895,6 +895,9 @@ async def test_refine_behaviour_command(hass: HomeAssistant, hass_ws_client, mon
     assert out["success"] is True, out
     assert out["result"]["proposal"]["name"] == "Desk work anytime"
     assert live.name == "Desk work start"  # still untouched
+    # The terminal log entry carries running=False: the panel's banner must
+    # clear right after the revision is staged.
+    assert runtime.analysis_log[-1]["running"] is False
 
     # Create applies the staged revision in place: identity, history and
     # status survive, the revised definition lands.

@@ -757,6 +757,9 @@ async def test_refine_existing_recorded_automation(hass: HomeAssistant) -> None:
     messages = [e["message"] for e in runtime.analysis_log]
     assert any(m.startswith("Refining recorded automation") for m in messages)
     assert any("staged for Create" in m for m in messages)
+    # The terminal entry carries the post-event state: the panel's live
+    # status (the Analysis running banner) must not stick after a refine.
+    assert runtime.analysis_log[-1]["running"] is False
 
 
 async def test_refine_wont_clobber_the_session(hass: HomeAssistant) -> None:

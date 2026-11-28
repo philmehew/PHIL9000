@@ -1255,6 +1255,11 @@ class Phil9000Panel extends HTMLElement {
 
   _render() {
     this._renderBanner();
+    // The recording card is part of every refresh: it renders from state
+    // alone, and flows that finish while busy (e.g. parking a refine
+    // revision via _refineBehaviour) relied on their busy-time render
+    // otherwise — the proposal's buttons stayed disabled forever.
+    this._renderRecording();
     const analyseBtn = this.shadow.querySelector('[data-act="analyse"]');
     if (analyseBtn) analyseBtn.disabled = this._analysing || this._busy || this._readOnly;
     const meta = this.shadow.querySelector(".meta");

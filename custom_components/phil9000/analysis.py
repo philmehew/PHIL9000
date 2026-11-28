@@ -662,6 +662,10 @@ async def async_run_recording_pass(
             # definition until then, so nothing lands on the engine here.
             existing = runtime.engine.behaviours.get(session.proposal_id or "")
             if existing is not None and existing.status is not BehaviourStatus.CANDIDATE:
+                # Terminal lines log the post-event state: running must be
+                # False in this final entry, or the panel's live status (the
+                # banner) sticks after a staged revision.
+                runtime.analysis_running = False
                 _log_run(
                     runtime,
                     "info",
@@ -793,6 +797,10 @@ async def async_run_behaviour_refine(
         session.proposal_id = behaviour_id
         await runtime.async_persist_recording(hass)
         reply_line = str(result.proposal.get("reply") or "").strip()
+        # Terminal lines log the post-event state: running must be False in
+        # this final entry, or the panel's live status (the banner) sticks
+        # after a staged refine.
+        runtime.analysis_running = False
         _log_run(
             runtime,
             "info",
