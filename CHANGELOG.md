@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.14.4 — 2026-11-28
+
+### Settings columns swapped
+
+- **Domains** (with **Entities** beneath) is now the **left** panel of the
+  Settings tab and the **Analysis log** the **right** one — the settings
+  come first both visually and on a phone, where the left column renders
+  above the right.
+
 ## v0.14.3 — 2026-11-28
 
 ### Settings layout polish
