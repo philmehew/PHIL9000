@@ -762,9 +762,6 @@ class Phil9000Panel extends HTMLElement {
       html += `<div class="running">Recording actions — now change what the automation should replay later; press the button again to stop.</div>`;
     html += `${heading("Recorded triggers", s.triggers, "trigger")}${list(s.triggers, "trigger")}`;
     html += `${heading("Recorded actions", s.actions, "action")}${list(s.actions, "action")}`;
-    html += `<div class="rec-heading">Notes for the proposal (auto-saved)</div>
-      <textarea id="rec-notes" class="rec-notes" ${locked ? "disabled" : ""}
-        placeholder="What should the LLM know? e.g. weekdays only; dim the strip to 30% warm…">${esc(notes)}</textarea>`;
     // An LLM route (configured agent or agent integration) enables the full
     // propose/refine flow; without one the card simplifies: no notes, no
     // proposal — Create automation builds exactly what was demonstrated.
