@@ -374,6 +374,46 @@ def test_clamped_values_surface_as_warnings() -> None:
     assert clean.warnings == []
 
 
+def test_reply_is_grounded_in_the_stored_definition() -> None:
+    """The reply travels as the word of record (recording card, notes, log
+    quotes): it must detail the automation AS STORED — the model's "I set
+    the cooldown to 10 seconds" is a claim about the request, which the
+    guardrails corrected to 30."""
+    result = parse_automation_reply(
+        _reply(
+            steps=[{"entity_id": MOTION, "to_state": "on", "max_gap_seconds": 2}],
+            cooldown_seconds=10,
+            reply="I have updated the cooldown period to 10 seconds.",
+        ),
+        _session(),
+    )
+    assert result is not None and result.proposal is not None
+    grounded = result.proposal["reply"]
+    assert grounded.startswith("I have updated the cooldown period to 10 seconds. [actual:")
+    assert "cooldown_seconds 10" in grounded and "kept 30" in grounded
+    assert "max_gap_seconds 2" in grounded and "kept 5" in grounded
+    # A refused extra entity lands in the grounding too — the reply may not
+    # claim it.
+    refused = parse_automation_reply(
+        _reply(
+            steps=[
+                {"entity_id": MOTION, "to_state": "on"},
+                {"entity_id": "light.x", "to_state": "on"},
+            ],
+            reply="I added the chandelier step.",
+        ),
+        _session(),
+    )
+    assert refused is not None and refused.proposal is not None
+    assert "light.x" in refused.proposal["reply"] and "dropped" in refused.proposal["reply"]
+    assert refused.proposal["reply"].startswith("I added the chandelier step.")
+    # A clean reply passes through untouched.
+    clean = parse_automation_reply(_reply(), _session())
+    assert clean is not None and clean.proposal is not None
+    assert clean.proposal["reply"].startswith("Turns the desk on")
+    assert "[actual:" not in clean.proposal["reply"]
+
+
 def test_action_validation() -> None:
     result = parse_automation_reply(
         _reply(

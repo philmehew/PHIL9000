@@ -495,7 +495,9 @@ def parse_automation_reply(text: str, session: RecordingSession) -> ProposalResu
     Guardrails: steps may only use entities the user actually recorded as
     triggers (hallucinated steps are dropped with a reason), actions must be
     well-formed service calls, and time/weekday/gap/cooldown values are
-    clamped. Returns None when the reply carries no JSON at all (an agent
+    clamped. Guardrail corrections and drops are appended to the reply as
+    "[actual: …]" so the reply details the stored automation, not the
+    request. Returns None when the reply carries no JSON at all (an agent
     failure, not an empty proposal).
     """
     payload = extract_reply_json(text)
@@ -548,7 +550,7 @@ def parse_automation_reply(text: str, session: RecordingSession) -> ProposalResu
             if gap != gap_number:
                 result.warnings.append(
                     f"step {entity_id}: max_gap_seconds {gap_number} is outside "
-                    f"the allowed 5–86400 s — kept {gap}"
+                    f"the allowed 5–86400 s, kept {gap}"
                 )
         except (TypeError, ValueError):
             pass  # missing/invalid: the default applies, nothing asked-for is lost
@@ -621,7 +623,7 @@ def parse_automation_reply(text: str, session: RecordingSession) -> ProposalResu
         if cooldown != cooldown_number:
             result.warnings.append(
                 f"cooldown_seconds {cooldown_number} is outside the allowed "
-                f"30–86400 s — kept {cooldown}"
+                f"30–86400 s, kept {cooldown}"
             )
     except (TypeError, ValueError):
         pass  # missing/invalid: the default applies, nothing asked-for is lost
@@ -637,6 +639,19 @@ def parse_automation_reply(text: str, session: RecordingSession) -> ProposalResu
         "actions": actions,
         "reply": str(payload.get("reply", "")).strip()[:500],
     }
+    # Ground the reply in the actual definition: the model describes what it
+    # did for its REQUEST, but the guardrails may have corrected it (a
+    # 10-second cooldown stores 30) or refused extras (an entity that was
+    # never demonstrated). The reply travels as the word of record — the
+    # recording card, the created-automation note and the log quotes — so it
+    # must detail the stored automation, not the request.
+    grounding = result.warnings + [f"{what} dropped, {why}" for what, why in result.dropped]
+    if grounding:
+        reply = str(result.proposal.get("reply") or "").strip()
+        detail = "; ".join(grounding)
+        result.proposal["reply"] = (
+            f"{reply} [actual: {detail}]" if reply else f"[actual: {detail}]"
+        )[:900]
     return result
 
 
