@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.14.0 — 2026-11-28
+
+### Three-tab panel: Record / Learn / Settings
+
+- **Record** is the teaching workspace: the Record trigger/action buttons
+  (the armed one reads **⏹ Stop recording**; the other switches modes), the
+  recording card (captures, notes, proposal, Refine/Create) and
+  **Recorded automations**.
+- **Learn** is the discovery workspace: **Analyse now** at the top, the
+  **Recent activity** feed (pause + filter) and **Learned automations** —
+  nightly-analysis proposals, confirmed or dismissed.
+- **Settings** holds what both functions share: **Domains**, **Entities**
+  (observe/mute) and the **Analysis log**.
+- Record buttons sit beside the **PHIL9000** title again. Automations stay
+  listed in their tab after confirmation or dismissal — this panel remains
+  their management home; nothing is migrated into HA's regular automation
+  system.
+- Hidden tabs keep refreshing in the background, so switching tabs is
+  always current, and half-typed renames or action-editor drafts survive
+  tab switches.
+
 ## v0.13.0 — 2026-11-28
 
 ### AI master switch + Record flow polish (phone-friendly)
