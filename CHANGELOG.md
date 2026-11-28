@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.14.6 — 2026-11-28
+
+### Feed rows match the Analysis log; tighter timestamp spacing
+
+- **Recent activity rows render single-line exactly like the Analysis
+  log** — same timestamp style and position, long entity ids wrapping
+  within their span. The previous narrow-screen wrap (which shifted the
+  timestamp's surroundings on phones) is gone.
+- The row gap — the space between the timestamp and its text — is tightened
+  from 10px to **6px** on the activity feed, the Analysis log and the
+  Recorded triggers/actions lists.
+
 ## v0.14.5 — 2026-11-28
 
 ### Clean feed rows on narrow screens
