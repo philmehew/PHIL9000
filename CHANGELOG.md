@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.14.9 — 2026-11-28
+
+### Fixed: deleting a capture hid the notes box
+
+- Every recording response now carries the **llm_available flag** the
+  panel's card needs: the panel swaps its whole snapshot with server
+  responses, and four of them (capture removal, mode switch, notes save,
+  discard) were missing the flag — so deleting a captured activity flipped
+  the card to the simplified no-LLM variant and the notes box vanished.
+- The panel now also rejects partial snapshots defensively, so a future
+  response gap cannot clear the flag either.
+
 ## v0.14.8 — 2026-11-28
 
 ### Feed marker cleanup + duplicated notes panel fix
