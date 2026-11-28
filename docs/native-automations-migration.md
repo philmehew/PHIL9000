@@ -106,10 +106,12 @@ HA is *allowed and detected* — PHIL9000 is the origin, not a warden.
 
 ## Migration of what exists
 
-- **Confirmed behaviours** (today: 1, the broken Light Sync): a one-time
-  conversion — the LLM rewrites each as native YAML (choose form for the
-  Light Sync), user confirms in the panel, PHIL9000 creates the native
-  automation and retires the engine row.
+- **Confirmed behaviours**: no bulk conversion is needed for the current
+  install — the user deletes the one existing (broken) recorded automation
+  by hand before the next release, and Phase 1 starts clean; the first
+  native automation is created fresh through the new pipeline. A one-time
+  conversion pass stays available in Phase 4 for any engine-behaviours that
+  exist at that point.
 - **Nightly learned candidates**: same pipeline (propose YAML candidates,
   confirm gate unchanged). The nightly keeps using recorded history + the
   ring for pattern discovery.
@@ -130,10 +132,16 @@ HA is *allowed and detected* — PHIL9000 is the origin, not a warden.
 Test strategy: the adapter sits behind a seam (collection API mocked in
 tests), validators are pure functions, prompt/guardrail tests as today.
 
-## Open decisions (to confirm)
+## Decisions (confirmed 2026-11-28)
 
-1. LLM writes YAML directly (recommended) vs PHIL9000 maps a structured spec
-   onto triggers/actions (limited to what the spec covers)
-2. Keep the staged-revision gate (recommended) vs create native immediately
-   on Propose
-3. The broken Light Sync: stopgap split now vs first Phase-1 conversion
+1. **LLM writes the YAML directly.** Maximum expressiveness (`choose`,
+   templates, conditions). PHIL9000 guarantees safety through validation
+   and the repair-retry loop, not by narrowing the schema.
+2. **The staged-revision gate stays.** Propose/Refine stage validated YAML
+   only; *Create automation* is the gate that writes into HA via the
+   `automation/config` collection. Bad YAML never lands.
+3. **The broken Light Sync will be deleted by hand before the next
+   release** — Phase 1 starts clean; the first native automation ever
+   created through the new pipeline is a fresh recording, not a
+   conversion. The Phase 4 conversion pass remains for any
+   engine-behaviours that still exist when it ships.
