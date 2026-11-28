@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.14.8 — 2026-11-28
+
+### Feed marker cleanup + duplicated notes panel fix
+
+- The **●/⚡ capture markers** are gone from Recent activity: the feed and
+  the recording card live on different tabs now, so the marks were never
+  visible during recording — the capture list in the Record tab is the
+  authoritative view. With them, the empty marker placeholder that pushed
+  every feed timestamp 22px off the panel edge is gone too: feed rows start
+  **flush, identical to the Analysis log**.
+- **Fixed: the recording card showed two identical notes panels.** An old
+  unconditional render block survived a refactor alongside the new
+  llm-available branch; only one notes textarea renders now.
+
 ## v0.14.7 — 2026-11-28
 
 ### Activity feed is a pure activity log
