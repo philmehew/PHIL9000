@@ -26,6 +26,7 @@ from custom_components.phil9000.recording import (
     proposal_to_behaviour,
     refine_session_from_behaviour,
     state_to_action,
+    summarise_automation,
 )
 
 MOTION = "binary_sensor.office_motion"
@@ -52,6 +53,73 @@ def _session() -> RecordingSession:
 
 
 # -- session model ---------------------------------------------------------
+
+
+def test_summary_renders_choose_branch_labels() -> None:
+    """Toggle automations read as 'when paused → …', not 'when a condition'."""
+    summary = summarise_automation(
+        {
+            "triggers": [{"platform": "state", "entity_id": "media_player.tv", "to": "paused"}],
+            "actions": [
+                {
+                    "choose": [
+                        {
+                            "conditions": [
+                                {
+                                    "condition": "template",
+                                    "value_template": "{{ trigger.to_state.state == 'paused' }}",
+                                }
+                            ],
+                            "sequence": [
+                                {"action": "light.turn_on", "target": {"entity_id": "light.den"}}
+                            ],
+                        },
+                        {
+                            "conditions": [
+                                {
+                                    "condition": "template",
+                                    "value_template": "{{ states('sensor.x')|int > 3 }}",
+                                }
+                            ],
+                            "sequence": [
+                                {"action": "light.turn_off", "target": {"entity_id": "light.den"}}
+                            ],
+                        },
+                    ]
+                }
+            ],
+        }
+    )
+    assert "when paused → light.turn_on light.den" in summary
+    assert "when a condition → light.turn_off light.den" in summary
+
+
+def test_summary_resolves_direct_build_trigger_ids() -> None:
+    summary = summarise_automation(
+        {
+            "triggers": [
+                {"platform": "state", "entity_id": "media_player.tv", "to": "paused", "id": "t1"}
+            ],
+            "actions": [
+                {
+                    "choose": [
+                        {
+                            "conditions": [
+                                {
+                                    "condition": "template",
+                                    "value_template": "{{ trigger.id == 't1' }}",
+                                }
+                            ],
+                            "sequence": [
+                                {"action": "light.turn_on", "target": {"entity_id": "light.den"}}
+                            ],
+                        }
+                    ]
+                }
+            ],
+        }
+    )
+    assert "when media_player.tv paused → light.turn_on light.den" in summary
 
 
 def test_set_mode_validates_and_stamps_start() -> None:

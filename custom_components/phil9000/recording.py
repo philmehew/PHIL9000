@@ -434,7 +434,9 @@ LLM_YAML_OUTPUT_RULE = (
     "beyond at most one ```yaml fence. It must be a single YAML mapping with "
     "`triggers` and `actions` (plus optional `conditions` and `variables`). "
     "Never include `id`, `alias` or `description` — PHIL9000 adds those. "
-    "Set `mode: single` unless the notes say otherwise.\n\n"
+    "Set `mode: single` unless the notes say otherwise; if you write more than "
+    "one trigger, use `mode: queued` instead — with `single`, Home Assistant "
+    "drops triggers that arrive while the actions are still running.\n\n"
 )
 
 NATIVE_PROMPT_TEMPLATE = """You are a smart-home automation designer. The user taught \
@@ -627,7 +629,33 @@ def _summarise_trigger(trigger: dict[str, Any]) -> str:
     return f"custom trigger ({platform})"
 
 
-def _summarise_script_action(action: dict[str, Any]) -> list[str]:
+_BRANCH_LITERAL = re.compile(r"(?:trigger\.to_state\.state|trigger\.id)\s*==\s*['\"]([^'\"]+)['\"]")
+
+
+def _branch_label(condition: Any, id_map: dict[str, str] | None) -> str:
+    """Short human label for one choose branch condition.
+
+    The two shapes PHIL9000 actually sees: ``trigger.to_state.state == 'x'``
+    (the model's toggle idiom) and ``trigger.id == 'tN'`` (direct builds).
+    Anything else stays honest as “a condition”.
+    """
+    if not isinstance(condition, dict):
+        return "a condition"
+    if condition.get("condition") == "state":
+        return f"{condition.get('entity_id', 'condition')} is {condition.get('state', '?')}"
+    template = str(condition.get("value_template", ""))
+    match = _BRANCH_LITERAL.search(template)
+    if match:
+        value = match.group(1)
+        if "trigger.id" in template and id_map:
+            return id_map.get(value, value)
+        return value
+    return "a condition"
+
+
+def _summarise_script_action(
+    action: dict[str, Any], id_map: dict[str, str] | None = None
+) -> list[str]:
     verb = action.get("action") or action.get("service")
     if isinstance(verb, str) and verb:
         target = action.get("target") or {}
@@ -645,16 +673,14 @@ def _summarise_script_action(action: dict[str, Any]) -> list[str]:
     if "choose" in action:
         lines: list[str] = []
         for branch in action.get("choose") or []:
-            when = "; ".join(
-                f"{c.get('entity_id', 'condition')} is {c.get('state', '?')}"
-                if isinstance(c, dict) and c.get("condition") == "state"
-                else "a condition"
-                for c in branch.get("conditions", [])
-            )
+            when = "; ".join(_branch_label(c, id_map) for c in branch.get("conditions", []) or [])
+            when = when or "always"
             for sub in branch.get("sequence", []) or []:
-                lines.extend(f"when {when} → {line}" for line in _summarise_script_action(sub))
+                lines.extend(
+                    f"when {when} → {line}" for line in _summarise_script_action(sub, id_map)
+                )
         for sub in action.get("default") or []:
-            lines.extend(f"otherwise → {line}" for line in _summarise_script_action(sub))
+            lines.extend(f"otherwise → {line}" for line in _summarise_script_action(sub, id_map))
         return lines
     if "repeat" in action:
         inner = (action.get("repeat") or {}).get("sequence") or []
@@ -679,12 +705,20 @@ def summarise_automation(config: dict[str, Any]) -> list[str]:
     lines: list[str] = []
     triggers = config.get("triggers", config.get("trigger", []))
     actions = config.get("actions", config.get("action", []))
+    id_map: dict[str, str] = {}
     for trigger in triggers if isinstance(triggers, list) else []:
         if isinstance(trigger, dict):
             lines.append(_summarise_trigger(trigger))
+            if trigger.get("id"):
+                target = " ".join(
+                    str(v)
+                    for v in (trigger.get("entity_id"), trigger.get("to") or trigger.get("from"))
+                    if v
+                )
+                id_map[str(trigger["id"])] = target or str(trigger["id"])
     for action in actions if isinstance(actions, list) else []:
         if isinstance(action, dict):
-            lines.extend(_summarise_script_action(action))
+            lines.extend(_summarise_script_action(action, id_map))
     conditions = config.get("conditions", config.get("condition"))
     if isinstance(conditions, list):
         for condition in conditions:

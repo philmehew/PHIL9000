@@ -56,6 +56,27 @@ class NativeValidation:
         return not self.errors
 
 
+def _drop_trigger_duplicates(node: Any) -> int:
+    """In place: remove ``trigger`` when ``platform`` says the same thing.
+
+    HA refuses a trigger carrying both keys (the live Apple TV proposal was
+    exactly this), and models add both as synonyms since the docs mix them.
+    Equal values means a pure duplicate; conflicting ones are left for HA's
+    own validator to refuse with its precise message.
+    """
+    fixed = 0
+    if isinstance(node, dict):
+        if node.get("trigger") is not None and node.get("trigger") == node.get("platform"):
+            del node["trigger"]
+            fixed += 1
+        for value in list(node.values()):
+            fixed += _drop_trigger_duplicates(value)
+    elif isinstance(node, list):
+        for item in node:
+            fixed += _drop_trigger_duplicates(item)
+    return fixed
+
+
 def _normalise_weekdays(config: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     """Convert ISO weekday integers (1=Mon..7=Sun) to HA's day-name strings.
 
@@ -176,6 +197,13 @@ def validate_native_automation(
     if weekday_fixed:
         report.warnings.append(
             "weekday numbers were converted to day names (Home Assistant needs mon..sun)"
+        )
+        report.adjusted = True
+    dupes = _drop_trigger_duplicates(config)
+    if dupes:
+        report.warnings.append(
+            f"{dupes} trigger(s) carried both 'trigger' and 'platform' — Home "
+            "Assistant accepts only one, the duplicates were removed"
         )
         report.adjusted = True
     normalized = {k: v for k, v in config.items() if k not in ("id", "alias", "description")}

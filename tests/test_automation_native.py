@@ -271,6 +271,44 @@ def test_validator_converts_integer_weekdays() -> None:
     assert any("Home Assistant needs mon..sun" in warning for warning in result.warnings)
 
 
+def test_validator_drops_duplicate_trigger_platform_keys() -> None:
+    """HA refuses a trigger carrying both 'trigger' and 'platform'; the live
+    Apple TV proposal had both — the duplicate goes, with a warning."""
+    result = validate_native_automation(
+        {
+            "triggers": [
+                {
+                    "trigger": "state",
+                    "platform": "state",
+                    "entity_id": "light.kitchen",
+                    "to": "on",
+                }
+            ],
+            "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.kitchen"}}],
+        },
+        allowed_entities=_ALLOWED,
+        service_exists=_service_exists,
+    )
+    assert result.ok and result.adjusted
+    trigger = result.config["triggers"][0]
+    assert "trigger" not in trigger and trigger["platform"] == "state"
+    assert any("only one" in warning for warning in result.warnings)
+
+
+def test_validator_leaves_conflicting_trigger_keys_for_ha() -> None:
+    """Equal values are a duplicate; conflicting ones are not ours to guess."""
+    result = validate_native_automation(
+        {
+            "triggers": [{"trigger": "state", "platform": "numeric", "entity_id": "light.kitchen"}],
+            "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.kitchen"}}],
+        },
+        allowed_entities=_ALLOWED,
+        service_exists=_service_exists,
+    )
+    trigger = result.config["triggers"][0]
+    assert trigger["trigger"] == "state" and trigger["platform"] == "numeric"
+
+
 # -- the registry store ----------------------------------------------------------
 
 

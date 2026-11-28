@@ -42,6 +42,9 @@ def auto_enable_custom(enable_custom_integrations):  # noqa: ANN001, ARG001
     """Load custom_components for every test in this module."""
 
 
+APPLE_TV = "media_player.front_room_appletv"
+BIG_LIGHT = "light.front_room_big_light"
+
 WEEKDAYS = ["mon", "tue", "wed", "thu", "fri"]
 
 # (name, extra entities to observe, config as the model wrote it)
@@ -182,7 +185,101 @@ SCENARIOS: list[tuple[str, list[str], dict[str, Any]]] = [
             "mode": "single",
         },
     ),
+    (
+        # Verbatim live proposal (v0.15.0): two-way demo, and the dual
+        # trigger/platform keys HA refuses — normalisation must remove them
+        # before the build.
+        "apple tv toggle",
+        [APPLE_TV, BIG_LIGHT],
+        {
+            "triggers": [
+                {
+                    "trigger": "state",
+                    "platform": "state",
+                    "entity_id": APPLE_TV,
+                    "to": "paused",
+                },
+                {
+                    "trigger": "state",
+                    "platform": "state",
+                    "entity_id": APPLE_TV,
+                    "to": "playing",
+                },
+            ],
+            "conditions": [],
+            "actions": [
+                {
+                    "choose": [
+                        {
+                            "conditions": [
+                                {
+                                    "condition": "template",
+                                    "value_template": "{{ trigger.to_state.state == 'paused' }}",
+                                }
+                            ],
+                            "sequence": [
+                                {
+                                    "action": "light.turn_on",
+                                    "target": {"entity_id": BIG_LIGHT},
+                                }
+                            ],
+                        },
+                        {
+                            "conditions": [
+                                {
+                                    "condition": "template",
+                                    "value_template": "{{ trigger.to_state.state == 'playing' }}",
+                                }
+                            ],
+                            "sequence": [
+                                {
+                                    "action": "light.turn_off",
+                                    "target": {"entity_id": BIG_LIGHT},
+                                }
+                            ],
+                        },
+                    ]
+                }
+            ],
+            "mode": "single",
+        },
+    ),
 ]
+
+
+async def test_sweep_appletv_toggle_replays_both_ways(hass: HomeAssistant, tmp_path) -> None:
+    """The live Apple TV proposal: paused → lamp on, playing → lamp off.
+
+    Through validate first: the model's duplicate trigger/platform keys must
+    normalise away, or HA would refuse the whole thing.
+    """
+    _native_env(hass, tmp_path)
+    assert await async_setup_component(hass, "automation", {"automation": []})
+    await hass.async_block_till_done()
+    await setup_entry(hass, data={CONF_ENTITIES: [APPLE_TV, BIG_LIGHT]})
+    on_calls = capture_calls(hass, "light", "turn_on")
+    off_calls = capture_calls(hass, "light", "turn_off")
+    name, _extra, config = SCENARIOS[10]
+    report = validate_native_automation(
+        config,
+        allowed_entities={APPLE_TV, BIG_LIGHT},
+        service_exists=hass.services.has_service,
+    )
+    assert report.ok and report.adjusted  # the normaliser acted
+    assert all("trigger" not in t for t in report.config["triggers"])
+    await async_set_automation(hass, {"id": "rec-appletv", "alias": name, **report.config})
+    await hass.async_block_till_done()
+
+    set_state(hass, APPLE_TV, "paused")
+    await hass.async_block_till_done()
+    assert len(on_calls) == 1 and not off_calls
+    set_state(hass, APPLE_TV, "playing")
+    await hass.async_block_till_done()
+    assert len(off_calls) == 1 and len(on_calls) == 1
+    # unchanged state → no retrigger, no double action
+    set_state(hass, APPLE_TV, "playing")
+    await hass.async_block_till_done()
+    assert len(off_calls) == 1
 
 
 def _native_env(hass: HomeAssistant, tmp_path) -> None:  # noqa: ANN001
@@ -213,6 +310,7 @@ async def test_sweep_configs_all_build_in_home_assistant(hass: HomeAssistant, tm
         ("switch", "turn_on"),
         ("switch", "turn_off"),
         ("light", "turn_on"),
+        ("light", "turn_off"),
         ("vacuum", "start"),
     ):
         capture_calls(hass, domain, service)
