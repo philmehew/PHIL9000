@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.13.0 — 2026-11-28
+
+### AI master switch + Record flow polish (phone-friendly)
+
+- **An "AI features" master switch in the settings** (the first field,
+  default on). Off = pure-matching PHIL9000: the nightly run skips itself,
+  *Analyse now* refuses with a pointer back to the setting, and the Record
+  card simplifies itself — no notes, no Propose, just **Create automation**
+  built mechanically from the demonstration. On: analysis and the full
+  notes → Propose → Refine → Create flow, driven by the household's agent.
+  The panel follows the switch on the next interaction — no restart.
+- **Households with no LLM route at all** (no configured agent and no agent
+  integration; HA's built-in intent matcher doesn't count) get the same
+  simplified Record card automatically, so teaching works without a model.
+- **The Record buttons moved to their own row under the panel title** and
+  now adapt to the state: while a capture is armed, both read **⏹ Stop
+  recording** and either press ends it — captured rows, notes and any
+  proposal survive. The floating header Stop button is gone.
+- **One action row per flow state**: before a proposal it reads
+  [✨ Propose automation] [Discard]; once a proposal exists it becomes
+  [Refine automation] [✔ Create automation] [Discard] — the separate
+  Refine button beside the message box and the Create line inside the
+  proposal card are gone.
+- **The no-LLM "Save as-is" button is gone from the UI** — every recording
+  goes through the LLM wherever the household has one; the mechanical
+  conversion lives on behind the simplified card and the
+  `phil9000.record_save` API (`direct: true`).
+
 ## v0.12.1 — 2026-11-28
 
 ### Smarter proposal buttons
