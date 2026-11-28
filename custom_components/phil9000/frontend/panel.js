@@ -75,6 +75,11 @@ const STYLE = `
     header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 4px;
              flex-wrap: wrap; }
     header h1 { font-size: 20px; font-weight: 500; margin: 0; }
+    .tabs { margin-left: auto; display: flex; gap: 6px; }
+    button.tab { background: var(--secondary-background-color);
+                 color: var(--primary-text-color); }
+    button.tab.active { background: var(--primary-color); color: #fff; }
+    .tab-page[hidden] { display: none; }
     .meta { color: var(--secondary-text-color); font-size: 12px; margin: 0 0 16px; }
     .meta code { font-size: 11px; }
     button { border: none; border-radius: 6px; padding: 6px 14px; cursor: pointer;
@@ -253,44 +258,59 @@ class Phil9000Panel extends HTMLElement {
     this._proposing = false;
     this._notesDraft = null;
     this._refineDraft = "";
+    // Interface split: "record" (teach by demonstration) and "learn"
+    // (nightly analysis proposals) — automations of each kind are managed
+    // in their own tab, confirmed or not.
+    this._tab = "record";
     // Confirmed behaviours execute service calls, so amending them (and
     // subscriptions/analysis) is admin-only on the backend; reflect that.
     this._readOnly = hass.user && hass.user.is_admin === false;
 
     this.shadow.innerHTML = `${STYLE}<header><h1>PHIL9000</h1>
-      <button data-act="record-arm" data-mode="trigger" ${this._readOnly ? "disabled" : ""}
-        title="Capture the state changes that should trigger the automation">● Record trigger</button>
-      <button data-act="record-arm" data-mode="action" ${this._readOnly ? "disabled" : ""}
-        title="Capture the changes the automation should replay">● Record action</button></header>
+      <div class="tabs">
+        <button class="tab active" data-act="tab-record">Record</button>
+        <button class="tab" data-act="tab-learn">Learn</button>
+      </div></header>
       <p class="meta"></p><div id="banner"></div>
-      <div class="top-grid">
-        <div id="activity-col">
-          <div class="section-head"><h2 class="section">Recent activity</h2>
-            <input class="activity-search" type="search" placeholder="Filter — entity or state…" />
-            <button class="secondary" data-act="pause">Pause</button></div>
-          <div id="recording"></div>
-          <div id="activity"><div class="card"><ul class="act-list">
-            <li class="empty">Loading…</li>
-          </ul></div></div>
-          <div class="row"><button data-act="analyse" ${this._analysing || this._readOnly ? "disabled" : ""}>Analyse now</button></div>
-          <h2 class="section">Analysis log</h2>
-          <div class="card"><ul class="log-list" id="analysis-log">
-            <li class="empty">Loading…</li>
-          </ul></div>
+      <div id="tab-record" class="tab-page">
+        <div class="row">
+          <button data-act="record-arm" data-mode="trigger" ${this._readOnly ? "disabled" : ""}
+            title="Capture the state changes that should trigger the automation">● Record trigger</button>
+          <button data-act="record-arm" data-mode="action" ${this._readOnly ? "disabled" : ""}
+            title="Capture the changes the automation should replay">● Record action</button>
         </div>
-        <div id="manage-col">
-          <h2 class="section">Domains</h2>
-          <div class="card"><div class="domain-grid" id="domain-list">
-            <p class="empty">Loading…</p>
-          </div></div>
-          <h2 class="section">Entities</h2>
-          <div class="card">
-            <input class="entity-search" placeholder="Search — tick to observe, untick to mute…" />
-            <div class="ent-list" id="entity-list"><p class="empty">Loading…</p></div>
+        <div class="top-grid">
+          <div id="activity-col">
+            <div class="section-head"><h2 class="section">Recent activity</h2>
+              <input class="activity-search" type="search" placeholder="Filter — entity or state…" />
+              <button class="secondary" data-act="pause">Pause</button></div>
+            <div id="recording"></div>
+            <div id="activity"><div class="card"><ul class="act-list">
+              <li class="empty">Loading…</li>
+            </ul></div></div>
+          </div>
+          <div id="manage-col">
+            <h2 class="section">Domains</h2>
+            <div class="card"><div class="domain-grid" id="domain-list">
+              <p class="empty">Loading…</p>
+            </div></div>
+            <h2 class="section">Entities</h2>
+            <div class="card">
+              <input class="entity-search" placeholder="Search — tick to observe, untick to mute…" />
+              <div class="ent-list" id="entity-list"><p class="empty">Loading…</p></div>
+            </div>
           </div>
         </div>
+        <h2 class="section">Recorded automations</h2><div id="body-record"><p class="empty">Loading…</p></div>
       </div>
-      <h2 class="section">Behaviours</h2><div id="body"><p class="empty">Loading…</p></div>`;
+      <div id="tab-learn" class="tab-page" hidden>
+        <div class="row"><button data-act="analyse" ${this._analysing || this._readOnly ? "disabled" : ""}>Analyse now</button></div>
+        <h2 class="section">Analysis log</h2>
+        <div class="card"><ul class="log-list" id="analysis-log">
+          <li class="empty">Loading…</li>
+        </ul></div>
+        <h2 class="section">Learned automations</h2><div id="body-learn"><p class="empty">Loading…</p></div>
+      </div>`;
     this.shadow.addEventListener("click", (ev) => this._onClick(ev));
     this.shadow.addEventListener("input", (ev) => {
       if (ev.target.classList.contains("entity-search")) {
@@ -1033,6 +1053,7 @@ class Phil9000Panel extends HTMLElement {
     const id = btn.dataset.id;
     if (act === "analyse") return this._analyse();
     if (act === "pause") return this._togglePause();
+    if (act === "tab-record" || act === "tab-learn") return this._setTab(act.slice(4));
     if (act === "mute") return this._setObserved(btn.dataset.entity, false);
     if (act === "record-arm") return this._recordArm(btn.dataset.mode);
     if (act === "rec-remove")
@@ -1125,6 +1146,19 @@ class Phil9000Panel extends HTMLElement {
     if (btn) btn.disabled = this._analysing || this._busy || this._readOnly;
   }
 
+  _setTab(tab) {
+    // Record and Learn are separate workspaces; both stay rendered so a
+    // hidden-tab refresh (live pushes) keeps every view fresh on switch.
+    this._tab = tab;
+    for (const name of ["record", "learn"]) {
+      const page = this.shadow.querySelector(`#tab-${name}`);
+      if (page) page.hidden = name !== tab;
+    }
+    this.shadow.querySelectorAll("button.tab").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.act === `tab-${tab}`);
+    });
+  }
+
   _render() {
     this._renderBanner();
     const analyseBtn = this.shadow.querySelector('[data-act="analyse"]');
@@ -1135,14 +1169,9 @@ class Phil9000Panel extends HTMLElement {
       `Observing <code>${entities}</code> entities · behaviours stored in <code>${esc(this._meta.path)}</code>` +
       (this._readOnly ? ` · <b>read-only</b> — sign in as an admin to make changes` : "");
 
-    const body = this.shadow.querySelector("#body");
+    const bodyRecord = this.shadow.querySelector("#body-record");
+    const bodyLearn = this.shadow.querySelector("#body-learn");
     if (!this._behaviours) return;
-    if (this._behaviours.length === 0) {
-      body.innerHTML = `<p class="empty">No behaviours learned yet. PHIL9000 is observing your
-        entities and will suggest patterns as it learns. You can also add
-        candidate behaviours directly to the YAML file above.</p>`;
-      return;
-    }
     // A background refresh (live event, another command) must not wipe what
     // the user is typing: harvest the editor inputs first, and restore the
     // rename box's typed text after the re-render.
@@ -1158,15 +1187,38 @@ class Phil9000Panel extends HTMLElement {
           : b.confidence - a.confidence) ||
         b.occurrences - a.occurrences,
     );
-    body.innerHTML = sorted.map((b) => this._card(b)).join("");
+    // Two tabs, two homes: teaching demonstrations (rec- ids) live in the
+    // Record tab, nightly-analysis learning lives in Learn. Confirmed and
+    // dismissed automations stay listed — they are managed here, not in
+    // HA's regular automation system.
+    this._renderBehaviourList(
+      bodyRecord,
+      sorted.filter((b) => b.id.startsWith("rec-")),
+      "No recorded automations yet — press ● Record trigger to teach one.",
+    );
+    this._renderBehaviourList(
+      bodyLearn,
+      sorted.filter((b) => !b.id.startsWith("rec-")),
+      "No behaviours learned yet. PHIL9000 is observing your entities and will suggest patterns as it learns — run the analysis here to propose some. You can also add candidate behaviours directly to the YAML file.",
+    );
     if (this._renaming) {
-      const input = body.querySelector(".name-input");
+      const input =
+        bodyRecord.querySelector(".name-input") || bodyLearn.querySelector(".name-input");
       if (input) {
         if (typedName !== null) input.value = typedName;
         input.focus();
         input.select();
       }
     }
+  }
+
+  _renderBehaviourList(body, items, emptyHtml) {
+    // Automations are managed here in every status (candidate, confirmed,
+    // dismissed) — confirming does not move them into HA's automation
+    // system; this list is their permanent home.
+    body.innerHTML = items.length
+      ? items.map((b) => this._card(b)).join("")
+      : `<p class="empty">${emptyHtml}</p>`;
   }
 
   _card(b) {
