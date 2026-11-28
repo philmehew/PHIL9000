@@ -30,6 +30,10 @@ _AUTOMATION_DOMAIN = "automation"
 _RELOAD_SERVICE = "reload"
 
 
+class AutomationBuildError(Exception):
+    """HA accepted the config's schema but failed to build the entity."""
+
+
 def _automations_path(hass: HomeAssistant) -> Path:
     from homeassistant.config import AUTOMATION_CONFIG_PATH  # function-local import
 
@@ -72,12 +76,16 @@ async def async_validate_item(hass: HomeAssistant, item: dict[str, Any]) -> None
 async def async_set_automation(hass: HomeAssistant, item: dict[str, Any]) -> str:
     """Create or replace one automation item and apply it; returns its id.
 
-    The write is atomic and the (re)load is targeted at the item, so other
-    automations are untouched; a validation failure raises before anything
-    is written. The reload is called exactly once: if it raises, the item is
-    still written (HA's next reload applies it) but the error surfaces —
-    silently retrying would deadlock HA's reload helper, which never resets
-    its in-flight flag when a reload handler raises.
+    Chain of gates, each HA's own machinery or the teaching whitelist:
+    HA's validator runs first (nothing schema-invalid is ever written);
+    the whitelist validator runs in the caller. After the targeted reload,
+    the entity is verified — HA degrades gracefully to an unavailable
+    entity when the config only fails at build time (broken templates), and
+    such an item is rolled back out of automations.yaml. The write is
+    atomic, other automations are untouched. The reload is called exactly
+    once per apply: HA's ReloadServiceHelper never resets its in-flight
+    flag when a reload handler raises, so a retry would deadlock the
+    helper for every future caller.
     """
     item_id = str(item["id"])
     await async_validate_item(hass, item)
@@ -88,6 +96,22 @@ async def async_set_automation(hass: HomeAssistant, item: dict[str, Any]) -> str
     await hass.services.async_call(
         _AUTOMATION_DOMAIN, _RELOAD_SERVICE, {"id": item_id}, blocking=True
     )
+    entity_id = async_lookup_entity_id(hass, item_id)
+    state = hass.states.get(entity_id) if entity_id else None
+    if state is None or state.state == "unavailable":
+        # HA could not build the automation (late-failing templates and the
+        # like): roll the item back out so automations.yaml never holds a
+        # dead PHIL9000 entry, and surface the failure.
+        kept = [i for i in _read_items(path) if str(i.get("id")) != item_id]
+        _write_items(path, kept)
+        await hass.services.async_call(
+            _AUTOMATION_DOMAIN, _RELOAD_SERVICE, {"id": item_id}, blocking=True
+        )
+        raise AutomationBuildError(
+            f"Home Assistant could not build the automation (entity "
+            f"{'missing' if state is None else state.state}) — the item was "
+            "rolled back; see the HA log for the validation error"
+        )
     return item_id
 
 

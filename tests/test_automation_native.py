@@ -16,6 +16,7 @@ from homeassistant.setup import async_setup_component
 
 from custom_components.phil9000.automation_validate import validate_native_automation
 from custom_components.phil9000.automation_writer import (
+    AutomationBuildError,
     async_delete_automation,
     async_get_item,
     async_lookup_entity_id,
@@ -113,6 +114,20 @@ async def test_writer_refuses_configs_ha_rejects(live_automation_hass) -> None: 
     with pytest.raises(Exception):  # noqa: B017,PT011 — vol.Invalid
         await async_set_automation(hass, broken)
     assert async_get_item(hass, broken["id"]) is None  # nothing written
+
+
+async def test_writer_rolls_back_when_the_entity_fails(live_automation_hass, monkeypatch) -> None:  # noqa: F821
+    """The post-apply gate: when HA fails to build the entity (late-failing
+    templates and the like surface only at build time), the writer rolls the
+    item back out of automations.yaml and raises — the stored file must
+    never hold a dead PHIL9000 entry."""
+    from custom_components.phil9000 import automation_writer
+
+    hass = live_automation_hass
+    monkeypatch.setattr(automation_writer, "async_lookup_entity_id", lambda h, item_id: None)
+    with pytest.raises(AutomationBuildError):
+        await async_set_automation(hass, _item())
+    assert async_get_item(hass, "rec-writetest01") is None  # rolled out of the file
 
 
 # -- the pure whitelist validator ------------------------------------------------
