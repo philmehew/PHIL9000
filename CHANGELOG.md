@@ -1,5 +1,32 @@
 # Changelog
 
+## v0.15.0 — 2026-11-28
+
+### Created automations are real Home Assistant automations now
+
+- **Create automation writes to Home Assistant itself.** The automation
+  lands in `automations.yaml` and is live immediately — no restart — as a
+  normal automation entity you can see, toggle, edit and trace in HA's own
+  Automations page. PHIL9000 stays the teacher and guardrail; HA's engine
+  runs everything.
+- **The model writes native YAML.** Propose and Refine answer with a real
+  HA automation definition. The proposal card shows a plain-English summary
+  of what will run, plus the exact YAML behind a "YAML Home Assistant will
+  run" fold. Create is still the only moment anything is written.
+- **Guardrails on every proposal.** Entities must be ones you demonstrated
+  or PHIL9000 observed (checked inside templates too), service calls must
+  exist, weekday numbers are corrected to HA's day names, HA's own schema
+  validator gets the final say — and if HA still can't build the result,
+  the item is rolled back out instead of left broken. A refusal states the
+  exact reason and path.
+- **The Recorded automations list is now a control surface for the real
+  things:** on/off/missing-in-HA badge, last fired, **Open in HA** (jumps
+  to HA's editor), **Refine** (stages a revision — Create applies it to the
+  same automation, which runs unchanged until then) and **Delete** (removes
+  it from HA and forgets it here).
+- Old engine-recorded rows (from before this release) still list, each with
+  a Delete button — the broken Light Sync can finally go.
+
 ## v0.14.15 — 2026-11-28
 
 ### Replies detail the automation as actually stored
