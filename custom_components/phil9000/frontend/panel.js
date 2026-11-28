@@ -1309,14 +1309,14 @@ class Phil9000Panel extends HTMLElement {
         b.occurrences - a.occurrences,
     );
     // Two tabs, two homes: teaching demonstrations (rec- ids) live in the
-    // Record tab, nightly-analysis learning lives in Learn. Confirmed and
-    // dismissed automations stay listed — they are managed here, not in
-    // HA's regular automation system. A still-pending proposal is NOT a
-    // recorded automation yet: until Create lands it as confirmed it lives
-    // only in the recording card above (Refine / Create / Discard).
+    // Record tab, nightly-analysis learning lives in Learn. Confirmed,
+    // dismissed — and candidate — rec- rows all show: the staged proposal
+    // lives only in the recording card (the native pipeline never writes a
+    // candidate to the engine), so here every recorded row is managed.
+    // A candidate rec- row can only be legacy state; Confirm re-enables it.
     this._renderBehaviourList(
       bodyRecord,
-      sorted.filter((b) => b.id.startsWith("rec-") && b.status !== "candidate"),
+      sorted.filter((b) => b.id.startsWith("rec-")),
       "No recorded automations yet — press ● Record trigger to teach one.",
     );
     this._renderBehaviourList(
@@ -1404,9 +1404,13 @@ class Phil9000Panel extends HTMLElement {
       buttons.push(`<button class="secondary" data-act="beh-refine" data-id="${esc(b.id)}" ${editing ? "disabled" : ""}>Refine</button>`);
     if (b.status !== "confirmed")
       buttons.push(`<button data-act="confirm" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}>Confirm</button>`);
-    if (b.status !== "dismissed")
+    if (b.status !== "dismissed" && !b.id.startsWith("rec-"))
+      // Reopen means "back to candidate so the nightly keeps refining it" —
+      // meaningless for recorded automations (whose lifecycle is
+      // confirm/delete), and the one thing that made rows vanish: a rec-
+      // reopen put them back to candidate status.
       buttons.push(`<button class="danger" data-act="dismiss" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}>Dismiss</button>`);
-    if (b.status === "dismissed")
+    if (b.status === "dismissed" && !b.id.startsWith("rec-"))
       buttons.push(`<button class="secondary" data-act="reopen" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}>Reopen</button>`);
     buttons.push(`<button class="secondary" data-act="edit-actions" data-id="${esc(b.id)}" ${editing ? "disabled" : ""}>Edit actions</button>`);
     buttons.push(`<button class="danger" data-act="delete-behaviour" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}

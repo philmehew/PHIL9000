@@ -273,6 +273,118 @@ def test_apply_refined_definition_keeps_identity_and_users_rename() -> None:
     assert other.name == "Model Chosen Name"
 
 
+# -- native (HA automation) helpers ----------------------------------------------
+
+
+def test_native_prompt_carries_whitelist_suggested_calls_and_choose_example() -> None:
+    from custom_components.phil9000.recording import build_native_recording_prompt
+
+    prompt = build_native_recording_prompt(_session(), allowed_entities={MOTION, DESK})
+    assert prompt.startswith("CRITICAL OUTPUT RULE")
+    assert f"- {MOTION}" in prompt and f"- {DESK}" in prompt
+    assert "suggested: action:" in prompt  # recorded actions carry their
+    # deterministic service calls
+    assert "media_player.tv" in prompt or "choose" in prompt  # worked example
+
+
+def test_extract_automation_yaml_handles_fence_and_bare() -> None:
+    from custom_components.phil9000.recording import extract_automation_yaml
+
+    fenced = extract_automation_yaml(
+        "```yaml\ntriggers:\n  - platform: state\n"
+        "    entity_id: light.a\nactions:\n  - action: light.turn_on\n```"
+    )
+    assert fenced and fenced["actions"][0]["action"] == "light.turn_on"
+    bare = extract_automation_yaml(
+        "triggers:\n  - platform: state\n    entity_id: light.a\nactions:\n  - delay: 5"
+    )
+    assert bare and bare["triggers"][0]["entity_id"] == "light.a"
+    assert extract_automation_yaml("I have analysed the demonstration carefully.") is None
+    assert extract_automation_yaml("") is None
+
+
+def test_summarise_automation_renders_choose_branches() -> None:
+    from custom_components.phil9000.recording import summarise_automation
+
+    config = {
+        "triggers": [
+            {"platform": "state", "entity_id": "media_player.tv", "to": "paused"},
+            {"platform": "state", "entity_id": "media_player.tv", "to": "playing"},
+        ],
+        "actions": [
+            {
+                "choose": [
+                    {
+                        "conditions": [
+                            {
+                                "condition": "state",
+                                "entity_id": "media_player.tv",
+                                "state": "paused",
+                            }
+                        ],
+                        "sequence": [
+                            {"action": "light.turn_on", "target": {"entity_id": "light.big"}}
+                        ],
+                    },
+                    {
+                        "conditions": [
+                            {
+                                "condition": "state",
+                                "entity_id": "media_player.tv",
+                                "state": "playing",
+                            }
+                        ],
+                        "sequence": [
+                            {"action": "light.turn_off", "target": {"entity_id": "light.big"}}
+                        ],
+                    },
+                ]
+            }
+        ],
+        "conditions": [{"condition": "time", "after": "19:00:00", "weekday": [1, 2, 3]}],
+    }
+    lines = summarise_automation(config)
+    assert lines[0] == "when media_player.tv changes to paused"
+    assert any("when media_player.tv is paused → light.turn_on light.big" in line for line in lines)
+    assert any(
+        "when media_player.tv is playing → light.turn_off light.big" in line for line in lines
+    )
+    assert any(line.startswith("only after 19:00:00") for line in lines)
+
+
+def test_direct_native_build_pairs_a_toggle_demo() -> None:
+    """Pause→light on, resume→light off becomes ONE choose automation."""
+    from custom_components.phil9000.recording import direct_native_automation
+
+    session = RecordingSession()
+    session.set_mode("trigger")
+    session.capture(
+        "trigger", "media_player.tv", "playing", "paused", datetime(2026, 11, 28, 19, 0, tzinfo=UTC)
+    )
+    session.set_mode("action")
+    session.capture(
+        "action", "light.big", "off", "on", datetime(2026, 11, 28, 19, 0, 5, tzinfo=UTC)
+    )
+    session.set_mode("trigger")
+    session.capture(
+        "trigger", "media_player.tv", "paused", "playing", datetime(2026, 11, 28, 19, 1, tzinfo=UTC)
+    )
+    session.set_mode("action")
+    session.capture(
+        "action", "light.big", "on", "off", datetime(2026, 11, 28, 19, 1, 5, tzinfo=UTC)
+    )
+
+    config = direct_native_automation(session)
+    assert len(config["triggers"]) == 2
+    assert config["triggers"][0]["to"] == "paused"
+    choose = config["actions"][0]["choose"]
+    assert len(choose) == 2
+    assert choose[0]["conditions"][0]["state"] == "paused"
+    assert choose[0]["sequence"][0]["action"] == "light.turn_on"
+    # Branches stay distinguishable even for any-change (press) captures.
+    assert config["triggers"][0]["id"] == "t1"
+
+
 def test_known_behaviours_are_listed() -> None:
     from custom_components.phil9000.seed import end_of_work_day
 

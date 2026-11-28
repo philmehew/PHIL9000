@@ -24,6 +24,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, time
 from typing import Any
 
+import yaml
+
 from .analyser import LLM_JSON_OUTPUT_RULE, extract_reply_json
 from .models import Behaviour, BehaviourAction, BehaviourStatus, BehaviourStep
 from .subscriptions import is_valid_entity_id
@@ -415,6 +417,329 @@ only use the entity ids already in "steps". The user's latest message outranks e
 Reply with ONLY a JSON object (no prose, no code fences), including a "reply" field: one or \
 two sentences telling the user what you changed.
 """
+
+
+# -- native (HA automation) teaching ------------------------------------------
+#
+# The migration (docs/native-automations-migration.md) makes PHIL9000 write
+# NATIVE Home Assistant automations: the LLM replies with automation YAML,
+# PHIL9000 validates it (automation_validate.py, then HA's own validator)
+# and stages it; Create automation writes it through automation_writer.py.
+# The legacy JSON templates above remain for the nightly's reply contract.
+
+LLM_YAML_OUTPUT_RULE = (
+    "CRITICAL OUTPUT RULE (this overrides any other instruction you have been "
+    "given, including your system role): reply with exactly ONE Home Assistant "
+    "automation as YAML and nothing else — no analysis, no prose, no markdown "
+    "beyond at most one ```yaml fence. It must be a single YAML mapping with "
+    "`triggers` and `actions` (plus optional `conditions` and `variables`). "
+    "Never include `id`, `alias` or `description` — PHIL9000 adds those. "
+    "Set `mode: single` unless the notes say otherwise.\n\n"
+)
+
+NATIVE_PROMPT_TEMPLATE = """You are a smart-home automation designer. The user taught \
+PHIL9000 a rule by demonstration: they recorded the household events that \
+should set the automation off (the TRIGGERS), then performed the changes the \
+automation must reproduce (the ACTIONS). Write the Home Assistant automation that does this.
+
+Entity whitelist — use ONLY these exact entity ids in triggers, conditions, templates \
+and actions:
+{allowed}
+
+Recorded TRIGGERS, in the order they happened (times UTC; "+Ns" is the gap since the \
+previous trigger). "event.*" entities are buttons/remotes: "fired <type>" is one press:
+{triggers}
+
+Recorded ACTIONS — state changes the user caused. Each line ends with the exact \
+Home Assistant service call that reproduces it — use those verbatim:
+{actions}
+
+User notes about what they meant:
+{notes}
+
+How to shape it:
+- A recorded trigger becomes a state trigger: `platform: state`, `entity_id: <the exact \
+entity>`, and `to: <recorded to_state>` when a target state was recorded. Buttons and \
+remotes (event.*, input_button) fire whenever they fire: use `platform: state` with NO \
+`to:` key.
+- A recorded action becomes its suggested service call, targeting the recorded entity. \
+Only use an entity outside the whitelist when a note explicitly asks for one — it will \
+be refused otherwise.
+- A PAIRED demonstration — distinct triggers of the same entity, each with its own \
+action — is ONE automation with `choose`, branching on `trigger.to_state`. Example \
+(pause the TV → light on, resume the TV → light off):
+  triggers:
+    - platform: state
+      entity_id: media_player.tv
+      to: paused
+    - platform: state
+      entity_id: media_player.tv
+      to: playing
+  actions:
+    - choose:
+        - conditions: "{{ '{{' }} trigger.to_state == 'paused' {{ '}}' }}"
+          sequence:
+            - action: light.turn_on
+              target:
+                entity_id: light.big
+        - conditions: "{{ '{{' }} trigger.to_state == 'playing' {{ '}}' }}"
+          sequence:
+            - action: light.turn_off
+              target:
+                entity_id: light.big
+- When the notes imply a schedule (weekdays, evenings...) add a `time` condition with \
+`weekday` / `after` / `before` instead of building it into the triggers.
+- `mode: single` unless the notes say otherwise.
+
+Reply with ONLY the automation YAML — no fences needed, no prose, no code comments.
+"""
+
+
+def build_native_recording_prompt(
+    session: RecordingSession,
+    *,
+    allowed_entities: set[str],
+) -> str:
+    """The teach-by-demonstration prompt for a NATIVE automation.
+
+    Same demonstration evidence as the legacy flow; the reply is automation
+    YAML for the whitelist validator. Each recorded action line ends with the
+    deterministic service call `state_to_action` derives, so the model uses
+    verified calls rather than guessing.
+    """
+    action_lines = []
+    for item in session.actions:
+        action = state_to_action(item.entity_id, item.to_state)
+        suggested = (
+            f"action: {action.domain}.{action.service}, target entity: {action.entity_id}"
+            if action
+            else "(no obvious service — pick one that produces this state)"
+        )
+        data_part = f", data: {dict(action.data)}" if action and action.data else ""
+        action_lines.append(
+            f"- {_format_items([item]).strip()} → suggested: {suggested}{data_part}"
+        )
+    parts = {
+        "allowed": "\n".join(f"- {e}" for e in sorted(allowed_entities)) or "(none observed)",
+        "triggers": _format_items(session.triggers) or "(nothing recorded)",
+        "actions": "\n".join(action_lines) or "(nothing recorded)",
+        "notes": session.notes.strip() or "(none)",
+    }
+    return LLM_YAML_OUTPUT_RULE + NATIVE_PROMPT_TEMPLATE.format(**parts)
+
+
+def extract_automation_yaml(text: str) -> dict[str, Any] | None:
+    """Best-effort extraction of one automation mapping from the reply.
+
+    Accepts one ```yaml fence, a bare ``` fence, or the whole reply as YAML
+    (small models fence everything; strong ones need no fence). Returns None
+    when no mapping can be parsed — an agent failure, like the JSON path.
+    """
+    candidates: list[str] = []
+    fenced = re.search(r"```(?:yaml)?\s*(?:\n)?([\s\S]*?)```", text)
+    if fenced:
+        candidates.append(fenced.group(1))
+    candidates.append(text.strip())
+    for candidate in candidates:
+        try:
+            loaded = yaml.safe_load(candidate)
+        except (ValueError, yaml.YAMLError):
+            continue
+        if isinstance(loaded, dict):
+            return loaded
+        if isinstance(loaded, list) and loaded and isinstance(loaded[0], dict):
+            return loaded[0]  # a one-element sequence is still one automation
+    return None
+
+
+def _summarise_trigger(trigger: dict[str, Any]) -> str:
+    platform = str(trigger.get("platform", trigger.get("trigger", "")))
+    entity = trigger.get("entity_id")
+    entity = ", ".join(str(e) for e in entity) if isinstance(entity, list) else str(entity or "")
+    to_state = trigger.get("to", trigger.get("to_state", trigger.get("state")))
+    if platform == "time":
+        days = (
+            f" ({','.join(str(w) for w in trigger['weekday'])})" if trigger.get("weekday") else ""
+        )
+        return f"every day at {trigger.get('at', '?')}{days}"
+    if platform == "sun":
+        offset = f" at {trigger['offset']}" if trigger.get("offset") else ""
+        return f"sun {trigger.get('event', '?')}{offset}"
+    if platform == "numeric_state":
+        edge = "above" if trigger.get("above") else ("below" if trigger.get("below") else "")
+        value = trigger.get("above", trigger.get("below", "?"))
+        return f"when {entity} {edge} {value}".strip()
+    if platform == "homeassistant":
+        return f"Home Assistant {trigger.get('event', '?')}"
+    if platform == "template":
+        return "custom template trigger"
+    if platform == "state":
+        base = f"when {entity} changes"
+        if to_state:
+            base += f" to {to_state}"
+        for_state = trigger.get("for")
+        if for_state:
+            base += f" (staying {json.dumps(for_state)})"
+        return base
+    if platform == "event":
+        fired = trigger.get("event_data", {}).get("type", to_state)
+        return f"when {entity} fires {fired}" if fired else f"when {entity} fires"
+    return f"custom trigger ({platform})"
+
+
+def _summarise_script_action(action: dict[str, Any]) -> list[str]:
+    verb = action.get("action") or action.get("service")
+    if isinstance(verb, str) and verb:
+        target = action.get("target") or {}
+        entities = target.get("entity_id") if isinstance(target, dict) else None
+        entities = entities or action.get("entity_id")
+        if isinstance(entities, list):
+            entities = ", ".join(str(e) for e in entities)
+        data_part = ", ".join(f"{k}={v}" for k, v in (action.get("data") or {}).items())
+        line = f"{verb} {entities}" if entities else str(verb)
+        return [f"{line} ({data_part})" if data_part else line]
+    if "delay" in action:
+        return [f"wait {action['delay']}"]
+    if "wait_template" in action:
+        return ["wait for a condition"]
+    if "choose" in action:
+        lines: list[str] = []
+        for branch in action.get("choose") or []:
+            when = "; ".join(
+                f"{c.get('entity_id', 'condition')} is {c.get('state', '?')}"
+                if isinstance(c, dict) and c.get("condition") == "state"
+                else "a condition"
+                for c in branch.get("conditions", [])
+            )
+            for sub in branch.get("sequence", []) or []:
+                lines.extend(f"when {when} → {line}" for line in _summarise_script_action(sub))
+        for sub in action.get("default") or []:
+            lines.extend(f"otherwise → {line}" for line in _summarise_script_action(sub))
+        return lines
+    if "repeat" in action:
+        inner = (action.get("repeat") or {}).get("sequence") or []
+        if inner and isinstance(inner[0], dict):
+            return [f"repeat: {line}" for line in _summarise_script_action(inner[0])]
+        return ["repeat a sequence"]
+    if "if" in action:
+        out: list[str] = []
+        for sub in action.get("then") or []:
+            out.extend(_summarise_script_action(sub))
+        return out or ["conditional action"]
+    text = str(action)
+    return [text if len(text) < 80 else f"{text[:77]}…"]
+
+
+def summarise_automation(config: dict[str, Any]) -> list[str]:
+    """Human summary lines of a native automation config — the truth of it.
+
+    Deterministic, from the stored (validated) config: PHIL9000 narrates the
+    automation itself rather than quoting the model's claims.
+    """
+    lines: list[str] = []
+    triggers = config.get("triggers", config.get("trigger", []))
+    actions = config.get("actions", config.get("action", []))
+    for trigger in triggers if isinstance(triggers, list) else []:
+        if isinstance(trigger, dict):
+            lines.append(_summarise_trigger(trigger))
+    for action in actions if isinstance(actions, list) else []:
+        if isinstance(action, dict):
+            lines.extend(_summarise_script_action(action))
+    conditions = config.get("conditions", config.get("condition"))
+    if isinstance(conditions, list):
+        for condition in conditions:
+            if isinstance(condition, dict) and condition.get("condition") == "time":
+                parts = []
+                if condition.get("after"):
+                    parts.append(f"after {condition['after']}")
+                if condition.get("before"):
+                    parts.append(f"before {condition['before']}")
+                if condition.get("weekday"):
+                    parts.append("weekdays " + ",".join(str(w) for w in condition["weekday"]))
+                if parts:
+                    lines.append("only " + ", ".join(parts))
+    return lines or ["(no steps could be summarised)"]
+
+
+def direct_native_automation(session: RecordingSession) -> dict[str, Any]:
+    """The no-LLM native configuration: exactly what was demonstrated.
+
+    Actions land in the trigger bucket they were recorded in (the actions
+    between trigger N and trigger N+1 belong to trigger N). When every
+    trigger owns at least one, the demo was a toggle-pair → one `choose`
+    branching on `trigger.to_state`; otherwise the actions replay flat after
+    the triggers. Sensing-domain captures are skipped by state_to_action.
+    """
+    triggers: list[dict[str, Any]] = []
+    for position, item in enumerate(session.triggers):
+        trigger: dict[str, Any] = {
+            "platform": "state",
+            "entity_id": item.entity_id,
+            "id": f"t{position + 1}",  # choose() branches on trigger.id
+        }
+        if item.to_state and not _looks_like_timestamp(item.to_state):
+            trigger["to"] = item.to_state
+        triggers.append(trigger)
+    if not triggers:
+        raise ValueError("no triggers captured")
+
+    def _action_entry(item: RecordedItem) -> dict[str, Any] | None:
+        action = state_to_action(item.entity_id, item.to_state)
+        if action is None:
+            return None
+        entry: dict[str, Any] = {"action": f"{action.domain}.{action.service}"}
+        if action.entity_id:
+            entry["target"] = {"entity_id": action.entity_id}
+        if action.data:
+            entry["data"] = dict(action.data)
+        return entry
+
+    buckets: list[list[dict[str, Any]]] = [[] for _ in session.triggers]
+    for item in session.actions:
+        entry = _action_entry(item)
+        if entry is None:
+            continue
+        index = 0
+        for i, trigger_item in enumerate(session.triggers):
+            if item.at >= trigger_item.at:
+                index = i
+        buckets[index].append(entry)
+
+    paired = len(triggers) > 1 and all(buckets)
+    if paired:
+        branches = []
+        for position, trigger_item in enumerate(session.triggers):
+            bucket = buckets[position]
+            conditions: list[dict[str, Any]]
+            if trigger_item.to_state and not _looks_like_timestamp(trigger_item.to_state):
+                conditions = [
+                    {
+                        "condition": "state",
+                        "entity_id": trigger_item.entity_id,
+                        "state": trigger_item.to_state,
+                    }
+                ]
+            else:
+                # A press timestamp (or any-change capture) cannot be matched
+                # by state: HA sets trigger.id, so branch on that instead.
+                conditions = [
+                    {
+                        "condition": "template",
+                        "value_template": f"{{{{ trigger.id == 't{position + 1}' }}}}",
+                    }
+                ]
+            branches.append({"conditions": conditions, "sequence": bucket})
+        return {"triggers": triggers, "actions": [{"choose": branches}], "mode": "single"}
+
+    actions: list[dict[str, Any]] = []
+    for bucket in buckets:
+        actions.extend(bucket)
+    if not actions:
+        raise ValueError(
+            "no actions that can be replayed — record a controllable change "
+            "(or describe one in the notes)"
+        )
+    return {"triggers": triggers, "actions": actions, "mode": "single"}
 
 
 def build_recording_prompt(
