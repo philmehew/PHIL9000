@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.14.14 — 2026-11-28
+
+### Stuck banner + frozen proposal card fixed; focused revision card
+
+- **Fixed: the "Analysis running…" banner stuck after a staged refine.** The
+  terminal log entries went out with running=true (the panel keys its
+  status off exactly that); both refine paths now reset the run flag
+  before their final entries, matching the nightly convention.
+- **Fixed: the parked proposal's Create/Refine/Discard buttons stayed
+  disabled** — the full panel refresh never re-rendered the recording
+  card, so it kept its busy-time render. The card is now part of every
+  render and always reflects the live state.
+- **Refining a created automation shows a focused card**: the parked
+  revision with its "Revises the live automation …" hint and the
+  decision row only — no capture lists and no notes box. The teaching
+  view (capture lists, notes) returns the moment a new trigger or action
+  recording starts.
+
 ## v0.14.13 — 2026-11-28
 
 ### Refine as a reviewable revision; refine box on demand
