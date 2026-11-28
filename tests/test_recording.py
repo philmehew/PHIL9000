@@ -348,6 +348,32 @@ def test_step_state_mismatch_is_a_warning_not_a_drop() -> None:
     assert any("differs from the recorded state" in warning for warning in result.warnings)
 
 
+def test_clamped_values_surface_as_warnings() -> None:
+    """The guardrails clamp silent-ish: a refine that asks for a 10-second
+    cooldown stores 30 — the log must say so, or the model's reply lies."""
+    result = parse_automation_reply(
+        _reply(
+            steps=[{"entity_id": MOTION, "to_state": "on", "max_gap_seconds": 2}],
+            cooldown_seconds=10,
+        ),
+        _session(),
+    )
+    assert result is not None and result.proposal is not None
+    assert result.proposal["cooldown_seconds"] == 30
+    assert result.proposal["steps"][0]["max_gap_seconds"] == 5
+    assert any(
+        "cooldown_seconds 10" in warning and "kept 30" in warning for warning in result.warnings
+    )
+    assert any(f"step {MOTION}" in warning and "kept 5" in warning for warning in result.warnings)
+    # In-range values stay silent.
+    clean = parse_automation_reply(
+        _reply(steps=[{"entity_id": MOTION, "to_state": "on"}], cooldown_seconds=3600),
+        _session(),
+    )
+    assert clean is not None and clean.proposal is not None
+    assert clean.warnings == []
+
+
 def test_action_validation() -> None:
     result = parse_automation_reply(
         _reply(

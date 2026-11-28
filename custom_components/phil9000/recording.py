@@ -541,13 +541,22 @@ def parse_automation_reply(text: str, session: RecordingSession) -> ProposalResu
                 f"step {entity_id}={to_state} differs from the recorded state(s) "
                 f"{'/'.join(trigger_states[entity_id])} — kept as proposed"
             )
+        gap_raw = step.get("max_gap_seconds")
+        gap = _clamp_int(gap_raw, default=300, low=5, high=86400)
+        try:
+            gap_number = int(str(gap_raw).strip())
+            if gap != gap_number:
+                result.warnings.append(
+                    f"step {entity_id}: max_gap_seconds {gap_number} is outside "
+                    f"the allowed 5–86400 s — kept {gap}"
+                )
+        except (TypeError, ValueError):
+            pass  # missing/invalid: the default applies, nothing asked-for is lost
         steps.append(
             {
                 "entity_id": entity_id,
                 "to_state": to_state,
-                "max_gap_seconds": _clamp_int(
-                    step.get("max_gap_seconds"), default=300, low=5, high=86400
-                ),
+                "max_gap_seconds": gap,
             }
         )
 
@@ -601,6 +610,22 @@ def parse_automation_reply(text: str, session: RecordingSession) -> ProposalResu
         result.dropped.append(("<whole proposal>", "no valid steps from the recorded triggers"))
         return result
 
+    # Clamps silently lose the model's numbers — a refine that asks for a
+    # 10-second cooldown would otherwise store 30 and never say so. Surface
+    # each correction as a warning; the passes log them.
+    cooldown = 3600
+    cooldown_raw = payload.get("cooldown_seconds")
+    try:
+        cooldown_number = int(str(cooldown_raw).strip())
+        cooldown = _clamp_int(cooldown_raw, default=3600, low=30, high=86400)
+        if cooldown != cooldown_number:
+            result.warnings.append(
+                f"cooldown_seconds {cooldown_number} is outside the allowed "
+                f"30–86400 s — kept {cooldown}"
+            )
+    except (TypeError, ValueError):
+        pass  # missing/invalid: the default applies, nothing asked-for is lost
+
     result.proposal = {
         "name": (str(payload.get("name", "")).strip() or "Recorded routine")[:120],
         "description": str(payload.get("description", "")).strip()[:500],
@@ -608,9 +633,7 @@ def parse_automation_reply(text: str, session: RecordingSession) -> ProposalResu
         "weekdays": sorted(weekdays),
         "time_start": time_start.isoformat(timespec="minutes") if time_start else None,
         "time_end": time_end.isoformat(timespec="minutes") if time_end else None,
-        "cooldown_seconds": _clamp_int(
-            payload.get("cooldown_seconds"), default=3600, low=30, high=86400
-        ),
+        "cooldown_seconds": cooldown,
         "actions": actions,
         "reply": str(payload.get("reply", "")).strip()[:500],
     }
