@@ -127,6 +127,10 @@ class RecordingSession:
     actions: list[RecordedItem] = field(default_factory=list)
     notes: str = ""
     proposal: dict[str, Any] | None = None
+    # Id of the pending candidate behaviour the proposal was materialized as
+    # in the engine: refines rewrite it in place, confirming it (in the list
+    # or via Create) keeps the id stable, discarding removes it.
+    proposal_id: str | None = None
     conversation: list[dict[str, str]] = field(default_factory=list)
     started_at: datetime | None = None
 
@@ -186,6 +190,7 @@ class RecordingSession:
         self.actions = []
         self.notes = ""
         self.proposal = None
+        self.proposal_id = None
         self.conversation = []
         self.started_at = None
 
@@ -209,6 +214,7 @@ class RecordingSession:
             "actions": [i.to_dict() for i in self.actions],
             "notes": self.notes,
             "proposal": self.proposal,
+            "proposal_id": self.proposal_id,
             "conversation": list(self.conversation),
             "started_at": self.started_at.isoformat() if self.started_at else None,
         }
@@ -229,6 +235,8 @@ class RecordingSession:
         session.notes = str(data.get("notes") or "")
         if isinstance(data.get("proposal"), dict):
             session.proposal = data["proposal"]
+        if isinstance(data.get("proposal_id"), str) and data["proposal_id"]:
+            session.proposal_id = data["proposal_id"]
         conversation = data.get("conversation")
         if isinstance(conversation, list):
             session.conversation = [
@@ -584,8 +592,12 @@ def parse_automation_reply(text: str, session: RecordingSession) -> ProposalResu
 # -- creating the behaviour ------------------------------------------------------
 
 
-def proposal_to_behaviour(proposal: dict[str, Any]) -> Behaviour:
-    """Build the confirmed behaviour the user creates from the proposal."""
+def proposal_to_behaviour(proposal: dict[str, Any], behaviour_id: str | None = None) -> Behaviour:
+    """Build the behaviour the user creates from a recording proposal.
+
+    ``behaviour_id`` keeps a pending candidate's identity across refines and
+    when confirming it from the behaviour list; None mints a fresh id.
+    """
     steps = [
         BehaviourStep(
             entity_id=step["entity_id"],
@@ -604,7 +616,7 @@ def proposal_to_behaviour(proposal: dict[str, Any]) -> Behaviour:
         for action in proposal.get("actions", [])
     ]
     return Behaviour(
-        id=f"{BEHAVIOUR_ID_PREFIX}{uuid.uuid4().hex[:12]}",
+        id=behaviour_id or f"{BEHAVIOUR_ID_PREFIX}{uuid.uuid4().hex[:12]}",
         name=str(proposal.get("name") or "Recorded routine")[:120],
         description=str(proposal.get("description") or ""),
         steps=steps,

@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.12.0 — 2026-11-28
+
+### Recorded proposals behave exactly like analysis proposals
+
+- **Proposals surface in the behaviour list.** Until now a recorded proposal
+  lived only inside the Record card; pressing Create was the only way it
+  appeared. Now every successful Propose (and Refine) also materializes a
+  **pending candidate behaviour** — confirmed or dismissed right there, and
+  refines rewrite the same candidate in place (discarding the demonstration
+  removes it, confirming it anywhere completes the recording). Recorded and
+  nightly proposals now have one lifecycle: pending → confirmed/dismissed.
+- **Newest proposals first.** Behaviours were ordered by status then
+  confidence; candidates now sort by creation time, so the newest proposal —
+  nightly or recorded — sits at the top. (Behaviours gained a `created_at`
+  stamp, set for both nightly and recorded proposals.)
+- **The submission is logged.** The Analysis log now records
+  "Sending the demonstration (N chars) to <agent>" alongside the existing
+  started/finished/failed lines — a slow proposal is never mysterious.
+- **Fixed: Propose could be swallowed by the notes auto-save** (v0.11.1).
+  Clicking Propose right after typing notes made the auto-save's server push
+  rebuild the recording card between mousedown and mouseup, so the click
+  never landed — the notes saved, the proposal never ran. Focus-out saves
+  within the panel are now deferred past the click; leaving the page still
+  saves immediately.
+
 ## v0.11.1 — 2026-11-28
 
 ### Record notes auto-save — no "Save notes" button any more

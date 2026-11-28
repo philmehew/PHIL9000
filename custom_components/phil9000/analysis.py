@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -32,8 +33,14 @@ from .const import (
     OPTION_ANALYSIS_DAYS,
     OPTION_CUSTOM_PROMPT,
 )
+from .models import BehaviourStatus
 from .notifier import async_notify
-from .recording import build_recording_prompt, parse_automation_reply
+from .recording import (
+    BEHAVIOUR_ID_PREFIX,
+    build_recording_prompt,
+    parse_automation_reply,
+    proposal_to_behaviour,
+)
 from .subscriptions import Subscriptions, registry_is_noise
 
 if TYPE_CHECKING:
@@ -524,6 +531,15 @@ async def async_run_recording_pass(
             session, message=message, known=list(runtime.engine.behaviours.values())
         )
         agent_id = entry.options.get(OPTION_AGENT_ID)
+        # Parity with nightly runs: the submission itself is visible in the
+        # analysis log, so a slow/pending proposal is never mysterious.
+        _log_run(
+            runtime,
+            "info",
+            f"Sending the demonstration ({len(prompt)} chars) to "
+            f"{agent_id or 'the default conversation agent'} — a proposal can "
+            "take a minute or two",
+        )
         call = agent_call or async_call_agent
         try:
             reply = await call(hass, agent_id, prompt)
@@ -548,6 +564,16 @@ async def async_run_recording_pass(
             )
         session.proposal = result.proposal
         session.add_turn("assistant", result.proposal.get("reply") or "Proposal updated.")
+        # The proposal surfaces in the behaviour list just like a nightly
+        # analysis candidate — same lifecycle: confirm or dismiss it there;
+        # refines rewrite this same candidate, discarding removes it.
+        candidate_id = session.proposal_id or f"{BEHAVIOUR_ID_PREFIX}{uuid.uuid4().hex[:12]}"
+        session.proposal_id = candidate_id
+        candidate = proposal_to_behaviour(result.proposal, behaviour_id=candidate_id)
+        candidate.status = BehaviourStatus.CANDIDATE
+        candidate.created_at = datetime.now(UTC).isoformat()
+        runtime.engine.add_behaviour(candidate)
+        runtime.schedule_save(hass)
         runtime.analysis_running = False
         _log_run(
             runtime,

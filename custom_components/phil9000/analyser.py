@@ -487,6 +487,7 @@ def _to_behaviour(item: object) -> Behaviour | None:
         time_start=time_start,
         time_end=time_end,
         status=BehaviourStatus.CANDIDATE,
+        created_at=datetime.now(UTC).isoformat(),
     )
 
 

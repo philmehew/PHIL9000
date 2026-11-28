@@ -941,3 +941,79 @@ async def test_activity_feed_hides_muted_and_stale_presses(
     out = await _send(client, 1, {"type": "phil9000/activity"})
     items = out["result"]["items"]
     assert [(r["entity_id"], r["new_state"]) for r in items] == [("event.bedside_button", "toggle")]
+
+
+async def _recording_with_proposal(hass: HomeAssistant, client, start_id: int) -> str:
+    """Capture a real trigger + action, propose, return the candidate id."""
+    await _send(client, start_id, {"type": "phil9000/record_mode", "mode": "trigger"})
+    _fire_state_changed(hass, OFFICE, "off", "on", datetime(2026, 11, 25, 18, 0, tzinfo=UTC))
+    await hass.async_block_till_done()
+    await _send(client, start_id + 1, {"type": "phil9000/record_mode", "mode": "action"})
+    _fire_state_changed(hass, "switch.desk", "off", "on", datetime(2026, 11, 25, 18, 2, tzinfo=UTC))
+    await hass.async_block_till_done()
+    out = await _send(client, start_id + 2, {"type": "phil9000/record_propose"})
+    assert out["success"] is True, out
+    runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
+    return runtime.recording.proposal_id
+
+
+async def test_record_save_confirms_the_listed_candidate(
+    hass: HomeAssistant, hass_ws_client, monkeypatch
+) -> None:
+    await setup_entry(hass)
+    client = await hass_ws_client(hass)
+    runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
+    assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True
+
+    async def fake_agent(hass_, agent_id, prompt):  # noqa: ANN001, ARG001
+        return json.dumps(
+            {
+                "name": "Evening handoff",
+                "steps": [{"entity_id": OFFICE, "to_state": "on"}],
+                "actions": [{"domain": "switch", "service": "turn_on", "entity_id": "switch.desk"}],
+                "reply": "ok",
+            }
+        )
+
+    monkeypatch.setattr(analysis, "async_call_agent", fake_agent)
+    # The shared phpc config dir may carry rec- rows recorded by other tests.
+    for bid in [b for b in runtime.engine.behaviours if b.startswith("rec-")]:
+        runtime.engine.remove_behaviour(bid)
+    proposal_id = await _recording_with_proposal(hass, client, start_id=2)
+
+    out = await _send(client, 5, {"type": "phil9000/record_save"})
+    assert out["success"] is True
+    behaviour = runtime.engine.behaviours[proposal_id]  # same id: no duplicate rows
+    assert behaviour.status is BehaviourStatus.CONFIRMED
+    assert [bid for bid in runtime.engine.behaviours if bid.startswith("rec-")] == [proposal_id]
+    assert runtime.recording.mode is None and runtime.recording.proposal is None
+
+
+async def test_record_discard_removes_the_pending_candidate(
+    hass: HomeAssistant, hass_ws_client, monkeypatch
+) -> None:
+    await setup_entry(hass)
+    client = await hass_ws_client(hass)
+    runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
+    assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True
+
+    async def fake_agent(hass_, agent_id, prompt):  # noqa: ANN001, ARG001
+        return json.dumps(
+            {
+                "name": "Evening handoff",
+                "steps": [{"entity_id": OFFICE, "to_state": "on"}],
+                "actions": [],
+                "reply": "ok",
+            }
+        )
+
+    monkeypatch.setattr(analysis, "async_call_agent", fake_agent)
+    for bid in [b for b in runtime.engine.behaviours if b.startswith("rec-")]:
+        runtime.engine.remove_behaviour(bid)
+    proposal_id = await _recording_with_proposal(hass, client, start_id=2)
+    assert proposal_id in runtime.engine.behaviours
+
+    out = await _send(client, 5, {"type": "phil9000/record_clear"})
+    assert out["success"] is True
+    assert proposal_id not in runtime.engine.behaviours  # the proposal left the list too
+    assert runtime.recording.proposal_id is None and runtime.recording.mode is None

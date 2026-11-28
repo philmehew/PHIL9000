@@ -18,6 +18,7 @@ from homeassistant.exceptions import ServiceValidationError
 from custom_components.phil9000.analysis import (
     AnalysisUnavailableError,
     async_run_analysis,
+    async_run_recording_pass,
 )
 from custom_components.phil9000.const import (
     CONF_ENTITIES,
@@ -545,3 +546,60 @@ async def test_presses_alone_are_enough_history(hass: HomeAssistant) -> None:
         hass, entry, runtime, history_provider=empty_history, agent_call=agent, notify=False
     )
     assert "event.bedside_button" in agent.calls[0][1]
+
+
+# -- the recorded proposal surfaces like an analysis candidate ----------------
+
+
+async def test_recording_proposal_becomes_a_listed_candidate(hass: HomeAssistant) -> None:
+    """Propose → a CANDIDATE in the engine, newest-first material for the list."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+    at = datetime(2026, 11, 25, 18, 0, tzinfo=UTC)
+    runtime.recording.set_mode("trigger")
+    runtime.recording.capture("trigger", OFFICE, "off", "on", at)
+    runtime.recording.set_mode("action")
+    runtime.recording.capture("action", "switch.desk", "off", "on", at)
+    runtime.recording.notes = "evenings"
+
+    reply = json.dumps(
+        {
+            "name": "Evening handoff",
+            "steps": [{"entity_id": OFFICE, "to_state": "on", "max_gap_seconds": 240}],
+            "actions": [{"domain": "switch", "service": "turn_on", "entity_id": "switch.desk"}],
+            "reply": "here you go",
+        }
+    )
+    agent = FakeAgent(f"```json\n{reply}\n```")
+
+    proposal = await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
+    await hass.async_block_till_done()
+
+    assert proposal["name"] == "Evening handoff"
+    candidate_id = runtime.recording.proposal_id
+    assert candidate_id and candidate_id.startswith("rec-")
+    candidate = runtime.engine.behaviours[candidate_id]
+    assert candidate.status is BehaviourStatus.CANDIDATE
+    assert candidate.created_at  # ordering: newest proposals first
+    assert candidate.steps[0].entity_id == OFFICE
+    assert candidate.steps[0].max_gap_seconds == 240
+    assert candidate.actions[0].service == "turn_on"
+
+    messages = [e["message"] for e in runtime.analysis_log]
+    assert any(m.startswith("Sending the demonstration") for m in messages)
+    assert any(m.startswith("Recording proposal started") for m in messages)
+    assert any(m.startswith("Recording proposal finished") for m in messages)
+
+    # A refinement rewrites the same candidate: no piling up of rec- rows.
+    await async_run_recording_pass(hass, entry, runtime, message="only weekdays", agent_call=agent)
+    assert runtime.recording.proposal_id == candidate_id
+    assert [bid for bid in runtime.engine.behaviours if bid.startswith("rec-")] == [candidate_id]
+
+    # Confirming it where it surfaced (panel button or confirm service)
+    # completes the demonstration: disarm and clear the recording session.
+    await runtime.async_set_status(hass, candidate_id, BehaviourStatus.CONFIRMED)
+    await hass.async_block_till_done()
+    assert runtime.engine.behaviours[candidate_id].status is BehaviourStatus.CONFIRMED
+    assert runtime.recording.mode is None and runtime.recording.proposal is None
+    assert runtime.recording.proposal_id is None

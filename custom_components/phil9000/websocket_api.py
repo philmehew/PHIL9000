@@ -572,7 +572,16 @@ def async_setup(hass: HomeAssistant) -> None:
         if "kind" in msg:
             runtime.recording.clear_kind(msg["kind"])  # panel clear-all
         else:
+            # A discarded demonstration takes its pending proposal back out
+            # of the behaviour list — unless the user already confirmed it.
+            proposal_id = runtime.recording.proposal_id
             runtime.recording.clear()
+            pending = runtime.engine.behaviours.get(proposal_id or "")
+            if pending is not None and pending.status is BehaviourStatus.CANDIDATE:
+                runtime.engine.remove_behaviour(proposal_id or "")
+                await hass.async_add_executor_job(
+                    runtime.store.save, list(runtime.engine.behaviours.values())
+                )
         await runtime.async_persist_recording(hass)
         runtime.push_recording()
         connection.send_result(msg["id"], runtime.recording.to_dict())
@@ -632,6 +641,12 @@ def async_setup(hass: HomeAssistant) -> None:
                 behaviour = direct_behaviour(runtime.recording)
             elif runtime.recording.proposal is not None:
                 behaviour = proposal_to_behaviour(runtime.recording.proposal)
+                # Keep the pending candidate's identity: confirming in the
+                # list or here is the same behaviour, never a duplicate.
+                existing = runtime.engine.behaviours.get(runtime.recording.proposal_id or "")
+                if existing is not None:
+                    behaviour.id = existing.id
+                    behaviour.created_at = existing.created_at
             else:
                 raise ValueError("no proposal to create — press Propose first, or Save as-is")
         except ValueError as err:

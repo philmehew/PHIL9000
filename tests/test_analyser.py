@@ -473,6 +473,8 @@ def test_mixed_reply_refines_and_adds():
     assert result.refined == [candidate]
     assert [b.name for b in result.new] == ["Morning coffee"]
     assert result.new[0].status is BehaviourStatus.CANDIDATE
+    # Nightly proposals order newest-first in the panel, like recorded ones.
+    assert result.new[0].created_at
 
 
 def test_legacy_plain_array_reply_is_treated_as_new_only():

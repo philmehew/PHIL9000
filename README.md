@@ -145,9 +145,13 @@ user-editable and versionable. Observation data itself stays in HA's recorder.
   sweep a whole list with **clear all**, and add **notes** the model should know
   ("weekdays only", "dim it to 30% warm"). Then
   **✨ Propose automation** asks the LLM to generalise the demonstration into a full
-  automation (steps, gaps, schedule, service calls enriched from your notes); refine it
+  automation (steps, gaps, schedule, service calls enriched from your notes) — the
+  submission and result land in the **Analysis log** exactly like a nightly run,
+  and the proposal appears among the **pending proposals in the behaviour list
+  (newest first)**, so confirm or dismiss it there; refine it
   through the chat box ("actually, only weekdays") until it's right, and **✔ Create
-  automation** lands it as a *confirmed* behaviour — detected and executed by the same
+  automation** — or confirming the listed candidate — lands it as a *confirmed*
+  behaviour detected and executed by the same
   deterministic Python engine, editable like any other behaviour. **Save as-is (no
   LLM)** skips the proposal entirely for simple on/off demonstrations. The recording
   survives restarts (`phil9000/recording.yaml`).

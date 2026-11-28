@@ -139,6 +139,9 @@ class Behaviour:
     # Set when the user renames the behaviour in the panel: LLM refinements
     # must then leave the name alone.
     custom_name: bool = False
+    # When the behaviour was first proposed/created (ISO string; proposals
+    # list newest first). None for stores written before this field.
+    created_at: str | None = None
 
     def __post_init__(self) -> None:
         if not self.id:
@@ -163,6 +166,7 @@ class Behaviour:
             "status": self.status.value,
             "cooldown_seconds": self.cooldown_seconds,
             "custom_name": self.custom_name,
+            "created_at": self.created_at,
         }
 
     @classmethod
@@ -183,4 +187,5 @@ class Behaviour:
             status=BehaviourStatus(data.get("status", BehaviourStatus.CANDIDATE.value)),
             cooldown_seconds=int(data.get("cooldown_seconds", 3600)),
             custom_name=bool(data.get("custom_name", False)),
+            created_at=str(data["created_at"]) if data.get("created_at") else None,
         )

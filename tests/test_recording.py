@@ -504,3 +504,30 @@ def test_clear_kind_empties_one_bucket_without_touching_the_rest() -> None:
     assert session.mode == "action" and session.notes == "weekdays only"
     assert session.clear_kind("trigger") == 0  # idempotent
     assert session.clear_kind("action") == 1
+
+
+# -- proposals live in the behaviours list as stable candidates --------------
+
+
+def test_proposal_to_behaviour_keeps_a_given_id() -> None:
+    """Refines and list-confirmations must rewrite the same candidate."""
+    proposal: dict = {
+        "name": "Evening handoff",
+        "steps": [{"entity_id": DESK, "to_state": "on"}],
+        "actions": [],
+    }
+    assert proposal_to_behaviour(proposal, behaviour_id="rec-fixed").id == "rec-fixed"
+    fresh = proposal_to_behaviour(proposal)
+    assert fresh.id.startswith("rec-") and fresh.id != "rec-fixed"
+    assert fresh.status.value == "confirmed"  # save path stays confirmed
+
+
+def test_session_persists_the_pending_candidate_id() -> None:
+    session = RecordingSession()
+    session.proposal_id = "rec-abc123"
+    assert session.to_dict()["proposal_id"] == "rec-abc123"
+    assert RecordingSession.from_dict(session.to_dict()).proposal_id == "rec-abc123"
+    assert RecordingSession.from_dict({}).proposal_id is None  # lenient load
+
+    session.clear()
+    assert session.proposal_id is None  # discard forgets the candidate too

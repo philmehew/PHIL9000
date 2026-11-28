@@ -143,6 +143,18 @@ class Phil9000Runtime:
         if behaviour.status is not status:
             behaviour.status = status
             await _async_save(hass, self)
+        if (
+            status is BehaviourStatus.CONFIRMED
+            and behaviour.id == self.recording.proposal_id
+            and self.recording.mode is not None
+        ):
+            # Confirming a recorded proposal where it surfaced (the behaviour
+            # list) completes the demonstration: disarm the session so the
+            # Record card empties, however it was confirmed (panel or the
+            # phil9000.confirm service).
+            self.recording.clear()
+            await self.async_persist_recording(hass)
+            self.push_recording()
         return behaviour
 
     async def async_set_actions(

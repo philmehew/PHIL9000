@@ -308,9 +308,17 @@ class Phil9000Panel extends HTMLElement {
     });
     // Notes are saved as you go: clicking/tabbing out of the textarea
     // commits them (blur does not bubble; focusout does — the shadow tree
-    // listens on itself). The old "Save notes" button became redundant.
+    // listens on itself). The flush must NOT run synchronously while the
+    // focus target is still inside the card: the server push that follows
+    // would rebuild the recording card between mousedown and mouseup and
+    // swallow the click (live report: Propose did nothing). When focus
+    // leaves the page entirely there is no click to protect, so flush now;
+    // otherwise defer past the click. The old "Save notes" button became
+    // redundant.
     this.shadow.addEventListener("focusout", (ev) => {
-      if (ev.target.id === "rec-notes") this._flushNotes();
+      if (ev.target.id !== "rec-notes") return;
+      if (ev.relatedTarget === null) this._flushNotes();
+      else setTimeout(() => this._flushNotes(), 0);
     });
     this.shadow.addEventListener("change", (ev) => {
       const box = ev.target.closest("input[data-act='set-observed']");
@@ -634,6 +642,9 @@ class Phil9000Panel extends HTMLElement {
     }
     this._proposing = false;
     await this._loadRecording();
+    // The proposal is now also a pending candidate in the behaviour list —
+    // refresh it so it appears (newest first) like any analysis proposal.
+    await this._refresh();
     this._renderBanner();
   }
 
@@ -753,6 +764,7 @@ class Phil9000Panel extends HTMLElement {
         cooldown ${Math.round((p.cooldown_seconds || 3600) / 60)} min</div>
       ${actions.length ? `<ul class="actions-list">${actions.map((a) => `<li>${actionLabel(a)}</li>`).join("")}</ul>` : `<div class="lines">no actions proposed</div>`}
       ${p.reply ? `<div class="lines">“${esc(p.reply)}”</div>` : ""}
+      <div class="rec-hint">also listed below among the pending proposals — confirm or dismiss it there; Create automation here does the same</div>
       <div class="refine-row">
         <input class="refine-input" value="${esc(this._refineDraft)}" ${busy ? "disabled" : ""}
           placeholder="tell me to change it — e.g. only on weekdays, and add 5 minutes…" />
@@ -1102,7 +1114,10 @@ class Phil9000Panel extends HTMLElement {
     const sorted = [...this._behaviours].sort(
       (a, b) =>
         STATUS_RANK[a.status] - STATUS_RANK[b.status] ||
-        b.confidence - a.confidence ||
+        // Proposals read oldest→newest downward; the newest sits on top.
+        (a.status === "candidate"
+          ? (b.created_at || "").localeCompare(a.created_at || "")
+          : b.confidence - a.confidence) ||
         b.occurrences - a.occurrences,
     );
     body.innerHTML = sorted.map((b) => this._card(b)).join("");
