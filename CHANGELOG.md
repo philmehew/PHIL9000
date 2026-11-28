@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.14.2 — 2026-11-28
+
+### Tabs beside the title; Settings side-by-side
+
+- The **Record / Learn / Settings** tabs now sit directly after the
+  **PHIL9000** title instead of pushed to the far right.
+- In **Settings**, **Domains** and **Entities** render as two panels side
+  by side (stacking automatically on narrow screens); the **Analysis log**
+  stays full-width below.
+
 ## v0.14.1 — 2026-11-28
 
 ### Header tidied; observing count explained in Settings

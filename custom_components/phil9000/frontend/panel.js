@@ -75,7 +75,7 @@ const STYLE = `
     header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 4px;
              flex-wrap: wrap; }
     header h1 { font-size: 20px; font-weight: 500; margin: 0; }
-    .tabs { margin-left: auto; display: flex; gap: 6px; }
+    .tabs { display: flex; gap: 6px; }
     button.tab { background: var(--secondary-background-color);
                  color: var(--primary-text-color); }
     button.tab.active { background: var(--primary-color); color: #fff; }
@@ -156,7 +156,9 @@ const STYLE = `
     .section-head input { font-size: 12px; padding: 3px 8px; width: 230px;
       margin-right: -4px; }
     #activity-col { min-width: 320px; }
-    #manage-col { max-width: 720px; }
+    .settings-grid { display: flex; gap: 24px; align-items: flex-start;
+                     flex-wrap: wrap; }
+    .settings-col { flex: 1 1 340px; min-width: 300px; }
     .mute-btn { flex: 0 0 auto; margin-left: auto; padding: 0 9px; font-size: 13px;
                 line-height: 1.5; opacity: .65; }
     .mute-btn:hover { opacity: 1; }
@@ -295,14 +297,20 @@ class Phil9000Panel extends HTMLElement {
       </div>
       <div id="tab-settings" class="tab-page" hidden>
         <p class="meta" id="observe-note"></p>
-        <h2 class="section">Domains</h2>
-        <div class="card"><div class="domain-grid" id="domain-list">
-          <p class="empty">Loading…</p>
-        </div></div>
-        <h2 class="section">Entities</h2>
-        <div class="card">
-          <input class="entity-search" placeholder="Search — tick to observe, untick to mute…" />
-          <div class="ent-list" id="entity-list"><p class="empty">Loading…</p></div>
+        <div class="settings-grid">
+          <div class="settings-col">
+            <h2 class="section">Domains</h2>
+            <div class="card"><div class="domain-grid" id="domain-list">
+              <p class="empty">Loading…</p>
+            </div></div>
+          </div>
+          <div class="settings-col">
+            <h2 class="section">Entities</h2>
+            <div class="card">
+              <input class="entity-search" placeholder="Search — tick to observe, untick to mute…" />
+              <div class="ent-list" id="entity-list"><p class="empty">Loading…</p></div>
+            </div>
+          </div>
         </div>
         <h2 class="section">Analysis log</h2>
         <div class="card"><ul class="log-list" id="analysis-log">
