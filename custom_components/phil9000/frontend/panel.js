@@ -140,9 +140,17 @@ const STYLE = `
     .act-list li:last-child { border-bottom: none; }
     .act-list .empty { border-bottom: none; }
     .act-time { font-family: monospace; font-size: 12px; color: var(--secondary-text-color);
-                flex: 0 0 86px; }
+                flex: 0 0 auto; min-width: 60px; }
     .act-entity { font-family: monospace; font-size: 12px; overflow-wrap: anywhere; }
     .act-change { color: var(--secondary-text-color); }
+    /* Narrow screens (the companion app): let the row wrap instead of
+       squeezing — states get their own full-width line under the entity. */
+    @media (max-width: 520px) {
+      .act-list li, .rec-list li { flex-wrap: wrap; }
+      .act-entity { flex: 1 1 110px; }
+      .act-change { flex: 1 1 100%; }
+      .act-list .mute-btn { margin-left: 0; }
+    }
     .log-list { list-style: none; margin: 0; padding: 0; font-size: 13px;
                 overflow-y: auto; }
     #analysis-log { height: calc(100vh - 200px); min-height: 320px; }
