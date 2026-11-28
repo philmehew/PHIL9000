@@ -135,7 +135,7 @@ const STYLE = `
                    stable whether the day was quiet or busy. A wrapped row
                    (long entity id) would exceed the budget, so it scrolls. */
                 height: calc(25 * 23px); box-sizing: border-box; overflow-y: auto; }
-    .act-list li { display: flex; gap: 10px; padding: 3px 0; align-items: baseline;
+    .act-list li { display: flex; gap: 6px; padding: 3px 0; align-items: baseline;
                    border-bottom: 1px solid var(--divider-color); }
     .act-list li:last-child { border-bottom: none; }
     .act-list .empty { border-bottom: none; }
@@ -148,7 +148,7 @@ const STYLE = `
     .log-list { list-style: none; margin: 0; padding: 0; font-size: 13px;
                 overflow-y: auto; }
     #analysis-log { height: calc(100vh - 200px); min-height: 320px; }
-    .log-list li { display: flex; gap: 10px; padding: 3px 0; align-items: baseline;
+    .log-list li { display: flex; gap: 6px; padding: 3px 0; align-items: baseline;
                    border-bottom: 1px solid var(--divider-color); }
     .log-list li:last-child { border-bottom: none; }
     .log-list .log-msg { flex: 1 1 auto; overflow-wrap: anywhere; }
@@ -204,7 +204,7 @@ const STYLE = `
     .rec-heading .clear-all:hover { color: var(--error-color); }
     .rec-list { list-style: none; margin: 0; padding: 0; font-size: 13px;
                 max-height: 190px; overflow-y: auto; }
-    .rec-list li { display: flex; gap: 10px; padding: 3px 0;
+    .rec-list li { display: flex; gap: 6px; padding: 3px 0;
                    align-items: baseline; border-bottom: 1px solid var(--divider-color); }
     .rec-list li:last-child { border-bottom: none; }
     .rec-hint { font-size: 12px; color: var(--secondary-text-color); }
