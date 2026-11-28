@@ -199,9 +199,9 @@ def test_validator_refuses_hallucinated_entities() -> None:
     result = validate_native_automation(
         {
             "triggers": [{"platform": "state", "entity_id": "light.hallway_ghost"}],
-            "actions": [{"action": "light.turn_on", "target": {"entity_id": _ALLOWED.pop()}}],
+            "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.kitchen"}}],
         },
-        allowed_entities=_ALLOWED | {"light.kitchen"},
+        allowed_entities=_ALLOWED,
         service_exists=_service_exists,
     )
     assert not result.ok
@@ -253,6 +253,22 @@ def test_validator_checks_template_entity_references() -> None:
     )
     assert not result.ok
     assert any("light.hallway_ghost" in err for err in result.errors)
+
+
+def test_validator_converts_integer_weekdays() -> None:
+    """HA's time conditions want mon..sun strings; models hand ISO ints."""
+    result = validate_native_automation(
+        {
+            "triggers": [{"platform": "state", "entity_id": "light.kitchen"}],
+            "conditions": [{"condition": "time", "after": "19:00:00", "weekday": [1, 5, 6]}],
+            "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.kitchen"}}],
+        },
+        allowed_entities=_ALLOWED,
+        service_exists=_service_exists,
+    )
+    assert result.ok and result.adjusted
+    assert result.config["conditions"][0]["weekday"] == ["mon", "fri", "sat"]
+    assert any("Home Assistant needs mon..sun" in warning for warning in result.warnings)
 
 
 # -- the registry store ----------------------------------------------------------

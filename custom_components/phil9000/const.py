@@ -120,6 +120,11 @@ DEFAULT_COOLDOWN_DEFAULT = 3600
 # Behaviour definitions live in <HA config>/phil9000/behaviours.yaml
 CONFIG_DIR = DOMAIN
 BEHAVIOURS_FILE = "behaviours.yaml"
+
+# Registry of automations PHIL9000 created natively in HA
+# (docs/native-automations-migration.md).
+NATIVE_AUTOMATIONS_FILE = "native_automations.yaml"
+
 # Ring buffer of recent analysis runs shown in the panel (newest last).
 ANALYSIS_LOG_FILE = "analysis_log.yaml"
 ANALYSIS_LOG_LIMIT = 50

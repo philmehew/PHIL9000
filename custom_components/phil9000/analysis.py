@@ -17,6 +17,8 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+import yaml
+
 from .activity import DEFAULT_LIMIT, dedupe_activity, ring_history
 from .analyser import (
     DEFAULT_LOOKBACK_DAYS,
@@ -25,6 +27,7 @@ from .analyser import (
     parse_analysis_reply,
     summarise_history,
 )
+from .automation_validate import automation_entities, validate_native_automation
 from .const import (
     ANALYSIS_LOG_LIMIT,
     CONF_ENTITIES,
@@ -34,15 +37,16 @@ from .const import (
     OPTION_ANALYSIS_DAYS,
     OPTION_CUSTOM_PROMPT,
 )
-from .models import BehaviourStatus
 from .notifier import async_notify
 from .recording import (
     BEHAVIOUR_ID_PREFIX,
     build_behaviour_refine_prompt,
-    build_recording_prompt,
+    build_native_recording_prompt,
+    build_native_refine_prompt,
+    extract_automation_yaml,
     parse_automation_reply,
-    proposal_to_behaviour,
     refine_session_from_behaviour,
+    summarise_automation,
 )
 from .subscriptions import Subscriptions, registry_is_noise
 
@@ -567,6 +571,11 @@ def _names(behaviours: list[Any]) -> str:
 # -- recording proposal (the Record flow's LLM step) --------------------------
 
 
+def _observed_entities(runtime: Phil9000Runtime, hass: HomeAssistant) -> set[str]:
+    """The concrete entities the household observes — the proposal whitelist."""
+    return set(runtime.subscriptions.expand(hass.states.async_entity_ids(), runtime.is_noise))
+
+
 async def async_run_recording_pass(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -575,17 +584,20 @@ async def async_run_recording_pass(
     message: str | None = None,
     agent_call: AgentCall | None = None,
 ) -> dict[str, Any]:
-    """One LLM turn over the recorded demonstration.
+    """One LLM turn over the recorded demonstration → a staged NATIVE proposal.
 
-    ``message=None`` asks for a first proposal from the recorded triggers,
-    actions and notes; a message refines the existing proposal (the panel's
-    chat box). The validated proposal lands on the session, ready for
-    ``record_save``. When the session's proposal is a parked revision of a
-    live automation (no demonstration left), the message rewrites THAT
-    definition instead — still parked, never touching the automation until
-    ``record_save`` applies it. Reuses the analysis single-flight guard and
-    analysis log, so proposal progress and guardrail drops are visible like
-    nightly runs.
+    The migration runs recordings onto Home Assistant's own automation
+    platform (docs/native-automations-migration.md): the reply is
+    automation YAML, validated against the household whitelist (entities
+    observed/recorded; template references included) and checked for real
+    services, then staged on the recording session for the panel to show.
+    NOTHING is written to Home Assistant at this stage — Create
+    automation (record_save) is the gate that applies it through the
+    writer. A reply that is not YAML, or that fails the whitelist, gets
+    one repair retry with the failure stated; a second failure fails the
+    run loudly with the evidence. ``message`` (the legacy in-card refine)
+    is not supported for native proposals yet — the staged proposal is
+    replaced by re-proposing with updated notes instead.
     """
     if not ai_enabled(entry):
         raise AnalysisUnavailableError(
@@ -594,36 +606,50 @@ async def async_run_recording_pass(
     session = runtime.recording
     if runtime.analysis_running:
         raise AnalysisUnavailableError("a PHIL9000 LLM run is already in progress")
-    # Revision mode: refining a parked revision of a live automation — no
-    # demonstration is left, the current proposal (the parked revision) IS
-    # the definition being edited.
-    revision_mode = message is not None and session.proposal is not None and not session.triggers
-    if message is None and not session.triggers:
-        raise AnalysisUnavailableError("record at least one trigger before asking for a proposal")
-    if message is None and not session.actions and not session.notes.strip():
-        raise AnalysisUnavailableError(
-            "record an action (or add notes describing one) before asking for a proposal"
-        )
-    if message is not None and session.proposal is None:
-        raise AnalysisUnavailableError("no proposal to refine yet — press Propose first")
 
+    # Refines edit the STAGED native proposal when one exists; without one the
+    # message has nowhere to land (fresh recordings go through Propose first).
+    anchor: dict[str, Any] | None = None
+    automation_id = ""
+    name = description = ""
+    if message is not None:
+        if not isinstance(session.proposal, dict) or not session.proposal.get("native"):
+            raise AnalysisUnavailableError(
+                "no native proposal staged to refine — press Propose automation first"
+            )
+        anchor = dict(session.proposal.get("config") or {})
+        automation_id = str(session.proposal.get("automation_id") or "")
+        name = str(session.proposal.get("name") or "")
+        description = str(session.proposal.get("description") or "")
+    else:
+        if not session.triggers:
+            raise AnalysisUnavailableError(
+                "record at least one trigger before asking for a proposal"
+            )
+        if not session.actions and not session.notes.strip():
+            raise AnalysisUnavailableError(
+                "record an action (or add notes describing one) before asking for a proposal"
+            )
+
+    allowed = set(_observed_entities(runtime, hass))
+    # The demonstration's own entities are always in the whitelist: they were
+    # observed to record them (and the panel can propose right after a state
+    # machine restart, before HA republishes every state).
+    allowed.update(item.entity_id for item in session.triggers)
+    allowed.update(item.entity_id for item in session.actions)
+    if anchor is not None:
+        allowed.update(automation_entities(anchor))
+    prompt = (
+        build_native_refine_prompt(anchor, message=str(message), allowed_entities=allowed)
+        if anchor is not None
+        else build_native_recording_prompt(session, allowed_entities=allowed)
+    )
+    agent_id = entry.options.get(OPTION_AGENT_ID)
     runtime.analysis_running = True
     started = time.monotonic()
-    kind = "revision" if revision_mode else ("refinement" if message is not None else "proposal")
-    if message is not None and not revision_mode:
-        session.add_turn("user", message.strip())
-    _log_run(runtime, "info", f"Recording {kind} started")
+    kind = "refine" if message is not None else "proposal"
+    _log_run(runtime, "info", f"Recording {kind} started (native)")
     try:
-        if revision_mode:
-            anchor = proposal_to_behaviour(session.proposal or {})
-            prompt = build_behaviour_refine_prompt(anchor, message or "")
-        else:
-            prompt = build_recording_prompt(
-                session, message=message, known=list(runtime.engine.behaviours.values())
-            )
-        agent_id = entry.options.get(OPTION_AGENT_ID)
-        # Parity with nightly runs: the submission itself is visible in the
-        # analysis log, so a slow/pending proposal is never mysterious.
         _log_run(
             runtime,
             "info",
@@ -633,77 +659,271 @@ async def async_run_recording_pass(
         )
         call = agent_call or async_call_agent
         try:
-            reply = await _call_agent_with_json_repair(runtime, hass, agent_id, prompt, call)
+            reply = await call(hass, agent_id, prompt)
         except AnalysisUnavailableError:
             raise
         except Exception as err:  # noqa: BLE001 — surface as a friendly error
             raise AnalysisUnavailableError(f"agent call failed: {err}") from err
-        result = parse_automation_reply(
-            reply, refine_session_from_behaviour(anchor) if revision_mode else session
-        )
-        if result is None:
+
+        config = extract_automation_yaml(reply)
+        if config is None:
+            _log_run(
+                runtime, "info", "The reply was not automation YAML — asking again (one retry)"
+            )
+            repair = (
+                f"{prompt}\n\n"
+                "IMPORTANT: your previous reply was not valid automation YAML. Reply with "
+                "ONLY one Home Assistant automation as YAML — a single mapping with "
+                "`triggers` and `actions`, no prose, no analysis.\n\n"
+                f"Previous reply:\n{reply.strip()[:800]}"
+            )
+            reply = await call(hass, agent_id, repair)
+            config = extract_automation_yaml(reply)
+        if config is None:
             head = " ".join(reply.split())[:160]
             raise AnalysisUnavailableError(
-                f"the agent reply was not JSON (starts: “{head}”) — check the agent's "
-                "model and max-tokens settings"
+                f"the agent reply was not automation YAML (starts: “{head}”) — "
+                "check the agent's model and max-tokens settings"
             )
-        for what, why in result.dropped:
-            _log_run(runtime, "info", f"Recording {kind}: dropped {what}: {why}")
-        for warning in result.warnings:
-            _log_run(runtime, "info", f"Recording {kind}: {warning}")
-        if result.proposal is None:
-            raise AnalysisUnavailableError(
-                "the proposal used none of the recorded triggers — press Propose again"
+
+        report = validate_native_automation(
+            config,
+            allowed_entities=allowed,
+            service_exists=lambda domain, service: hass.services.has_service(domain, service),
+        )
+        for warning in report.warnings:
+            _log_run(runtime, "info", f"Recording proposal: {warning}")
+        if not report.ok:
+            detail = "; ".join(report.errors[:3])
+            _log_run(runtime, "info", f"Recording proposal refused: {detail} — asking again")
+            repair = (
+                f"{prompt}\n\n"
+                "IMPORTANT: your previous automation was refused: "
+                f"{detail}. Write it again with ONLY the demonstrated entities "
+                "and the suggested service calls.\n\n"
+                f"Previous reply:\n{reply.strip()[:800]}"
             )
-        session.proposal = result.proposal
-        if revision_mode:
-            # Parked revision of a LIVE automation: only Create (record_save)
-            # may apply it — the automation keeps running its current
-            # definition until then, so nothing lands on the engine here.
-            existing = runtime.engine.behaviours.get(session.proposal_id or "")
-            if existing is not None and existing.status is not BehaviourStatus.CANDIDATE:
-                # Terminal lines log the post-event state: running must be
-                # False in this final entry, or the panel's live status (the
-                # banner) sticks after a staged revision.
-                runtime.analysis_running = False
-                _log_run(
-                    runtime,
-                    "info",
-                    f"Recording revision finished in {time.monotonic() - started:.0f}s — "
-                    "staged for Create",
+            reply = await call(hass, agent_id, repair)
+            config = extract_automation_yaml(reply)
+            if config is None:
+                head = " ".join(reply.split())[:160]
+                raise AnalysisUnavailableError(
+                    f"the agent reply was not automation YAML (starts: “{head}”)"
                 )
-                return dict(result.proposal)
-        session.add_turn("assistant", result.proposal.get("reply") or "Proposal updated.")
-        # The proposal surfaces in the behaviour list just like a nightly
-        # analysis candidate — same lifecycle: confirm or dismiss it there;
-        # refines rewrite this same candidate, discarding removes it.
-        candidate_id = session.proposal_id or f"{BEHAVIOUR_ID_PREFIX}{uuid.uuid4().hex[:12]}"
-        session.proposal_id = candidate_id
-        candidate = proposal_to_behaviour(result.proposal, behaviour_id=candidate_id)
-        candidate.status = BehaviourStatus.CANDIDATE
-        candidate.created_at = datetime.now(UTC).isoformat()
-        runtime.engine.add_behaviour(candidate)
-        runtime.schedule_save(hass)
+            report = validate_native_automation(
+                config,
+                allowed_entities=allowed,
+                service_exists=lambda domain, service: hass.services.has_service(domain, service),
+            )
+            if not report.ok:
+                raise AnalysisUnavailableError(
+                    "the automation was refused twice: "
+                    + "; ".join(report.errors[:3])
+                    + " — teaching stops there rather than creating something "
+                    "PHIL9000 cannot vouch for"
+                )
+
+        name = str(config.pop("alias", "")).strip() or (name or "Recorded routine")
+        description = str(config.pop("description", "")).strip() or description
+        proposal_id = (
+            automation_id
+            if anchor is not None and automation_id
+            else f"{BEHAVIOUR_ID_PREFIX}{uuid.uuid4().hex[:12]}"
+        )
+        summary = summarise_automation(report.config)
+        staged = {
+            "native": True,
+            "automation_id": proposal_id,
+            "name": name[:120],
+            "description": description[:500],
+            "config": report.config,
+            "summary": summary,
+            "yaml": yaml.safe_dump(report.config, allow_unicode=True, sort_keys=False),
+        }
+        session.proposal = staged
+        session.proposal_id = proposal_id
         runtime.analysis_running = False
+        for line in summary[:6]:
+            _log_run(runtime, "info", f"Staged: {line}")
         _log_run(
             runtime,
             "info",
-            f"Recording {kind} finished in {time.monotonic() - started:.0f}s — "
-            f"{result.proposal['name']}",
+            f"Recording {kind} finished in {time.monotonic() - started:.0f}s — staged "
+            f"“{name}” for Create (nothing written to Home Assistant yet)",
         )
-        return dict(result.proposal)
+        return staged
     except AnalysisUnavailableError as err:
         runtime.analysis_running = False
-        _log_run(runtime, "error", f"Recording {kind} failed: {err}")
+        _log_run(runtime, "error", f"Recording proposal failed: {err}")
         raise
     except Exception as err:  # noqa: BLE001 — log, then let the caller surface it
         runtime.analysis_running = False
-        _log_run(runtime, "error", f"Recording {kind} failed: {type(err).__name__}: {err}")
+        _log_run(runtime, "error", f"Recording proposal failed: {type(err).__name__}: {err}")
         raise
     finally:
         runtime.analysis_running = False
         await _async_persist_log(hass, runtime)
         await runtime.async_persist_recording(hass)
+
+
+async def async_run_native_refine(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    runtime: Phil9000Runtime,
+    automation_id: str,
+    message: str,
+    agent_call: AgentCall | None = None,
+) -> dict[str, Any]:
+    """Stage the user's wording as a pending revision of a NATIVE automation.
+
+    The created automation is fetched from automations.yaml (HA's storage) —
+    the file's item plays the role the demonstration's proposal played: the
+    model edits it, the reply is validated and parked on the recording
+    session, and record_save applies it to the SAME id (Create automation
+    overwrites — the live automation runs unchanged until then). Everything
+    about the flow (logging, single-flight, [actual: …]-style grounding via
+    summaries) matches the other passes.
+    """
+    if not ai_enabled(entry):
+        raise AnalysisUnavailableError(
+            "AI is disabled in PHIL9000's settings — enable it to use Refine"
+        )
+    message = message.strip()
+    if not message:
+        raise AnalysisUnavailableError("type what to change first")
+    if runtime.analysis_running:
+        raise AnalysisUnavailableError("a PHIL9000 LLM run is already in progress")
+
+    from homeassistant.core import StateMachine  # function-local: typing nudge
+
+    from custom_components.phil9000.automation_writer import async_get_item
+
+    _ = StateMachine
+    record = next(
+        (r for r in runtime.native_automations if r.id == automation_id),
+        None,
+    )
+    if record is None:
+        raise AnalysisUnavailableError(f"no automation {automation_id} to refine")
+    current = async_get_item(hass, automation_id)
+    if current is None:
+        raise AnalysisUnavailableError(
+            f"automation {automation_id} is no longer in Home Assistant "
+            "(deleted or disabled there) — nothing to refine"
+        )
+
+    session = runtime.recording
+    holds_work = (
+        session.mode is not None
+        or session.triggers
+        or session.actions
+        or bool(session.notes.strip())
+        or bool(session.conversation)
+        or (
+            isinstance(session.proposal, dict)
+            and session.proposal.get("native")
+            and session.proposal.get("automation_id") != automation_id
+        )
+        or (
+            isinstance(session.proposal, dict)
+            and not session.proposal.get("native")
+            and session.proposal is not None
+        )
+    )
+    if holds_work:
+        raise AnalysisUnavailableError(
+            "the recording card already holds work — create or discard it first"
+        )
+
+    allowed = set(_observed_entities(runtime, hass))
+    allowed |= set(record.demo.get("entities") or ())
+    allowed |= automation_entities(current)
+    allowed.add(automation_id and "")  # normalise set
+    allowed.discard("")
+
+    prompt = build_native_refine_prompt(current, message=message, allowed_entities=allowed)
+    agent_id = entry.options.get(OPTION_AGENT_ID)
+    runtime.analysis_running = True
+    started = time.monotonic()
+    _log_run(runtime, "info", f"Refining native automation “{record.name}” ({automation_id})")
+    try:
+        _log_run(
+            runtime,
+            "info",
+            f"Sending the change request ({len(prompt)} chars) to "
+            f"{agent_id or 'the default conversation agent'} — a refine can "
+            "take a minute or two",
+        )
+        call = agent_call or async_call_agent
+        try:
+            reply = await call(hass, agent_id, prompt)
+        except AnalysisUnavailableError:
+            raise
+        except Exception as err:  # noqa: BLE001 — surface as a friendly error
+            raise AnalysisUnavailableError(f"agent call failed: {err}") from err
+
+        config = extract_automation_yaml(reply)
+        if config is None:
+            _log_run(runtime, "info", "The reply was not automation YAML — asking again")
+            repair = (
+                f"{prompt}\n\n"
+                "IMPORTANT: your previous reply was not valid automation YAML. Reply with "
+                "ONLY one Home Assistant automation as YAML.\n\n"
+                f"Previous reply:\n{reply.strip()[:800]}"
+            )
+            reply = await call(hass, agent_id, repair)
+            config = extract_automation_yaml(reply)
+        if config is None:
+            head = " ".join(reply.split())[:160]
+            raise AnalysisUnavailableError(
+                f"the agent reply was not automation YAML (starts: “{head}”) — "
+                "check the agent's model and max-tokens settings"
+            )
+        report = validate_native_automation(
+            config,
+            allowed_entities=allowed,
+            service_exists=lambda domain, service: hass.services.has_service(domain, service),
+        )
+        for warning in report.warnings:
+            _log_run(runtime, "info", f"Refine: {warning}")
+        if not report.ok:
+            raise AnalysisUnavailableError(
+                "the revised automation was refused: " + "; ".join(report.errors[:3])
+            )
+
+        # Park on the session — the live automation is never touched here:
+        # only Create automation (record_save) applies the revision.
+        staged = {
+            "native": True,
+            "automation_id": automation_id,
+            "name": record.name,
+            "description": record.description,
+            "config": report.config,
+            "summary": summarise_automation(report.config),
+            "yaml": yaml.safe_dump(report.config, allow_unicode=True, sort_keys=False),
+        }
+        session.proposal = staged
+        session.proposal_id = automation_id
+        await runtime.async_persist_recording(hass)
+        runtime.analysis_running = False
+        _log_run(
+            runtime,
+            "info",
+            f"Refine staged for Create in {time.monotonic() - started:.0f}s "
+            "(the automation runs unchanged until Create)",
+        )
+        return staged
+    except AnalysisUnavailableError as err:
+        runtime.analysis_running = False
+        _log_run(runtime, "error", f"Refine failed: {err}")
+        raise
+    except Exception as err:  # noqa: BLE001 — log, then let the caller surface it
+        runtime.analysis_running = False
+        _log_run(runtime, "error", f"Refine failed: {type(err).__name__}: {err}")
+        raise
+    finally:
+        runtime.analysis_running = False
+        await _async_persist_log(hass, runtime)
 
 
 async def async_run_behaviour_refine(

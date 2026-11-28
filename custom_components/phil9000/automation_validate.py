@@ -32,6 +32,9 @@ _SERVICE_KEYS = ("service", "action")
 _NON_SERVICES = ("delay", "wait_template", "wait_for_trigger", "repeat", "stop")
 
 _MAX_CHARS = 10000
+# HA's time triggers/conditions take 3-letter weekday strings; small models
+# like to hand over ISO integers (1=Mon…7=Sun) — normalise, never refuse.
+_WEEKDAY_STRINGS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _MAX_TRIGGERS = 50
 _MAX_ACTIONS = 100
 _STATE_IN_TEMPLATE_RE = re.compile(r"states?\(\s*'([a-z0-9_]+\.[a-z0-9_]+)'\s*\)")
@@ -53,6 +56,37 @@ class NativeValidation:
         return not self.errors
 
 
+def _normalise_weekdays(config: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Convert ISO weekday integers (1=Mon..7=Sun) to HA's day-name strings.
+
+    Only ``weekday`` keys (in time triggers/conditions) are touched: that is
+    the sole place HA wants ``mon``..``sun`` and small models hand over
+    integers. Other small ints — ``for``/``minutes``, ``offset`` — are left
+    alone. Returns the (copied) config and whether anything was converted.
+    """
+    changed = False
+
+    def conv(value: Any) -> Any:
+        nonlocal changed
+        if isinstance(value, list):
+            return [conv(item) for item in value]
+        if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 7:
+            changed = True
+            return _WEEKDAY_STRINGS[value - 1]
+        return value
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, dict):
+            return {
+                key: conv(value) if key == "weekday" else walk(value) for key, value in node.items()
+            }
+        if isinstance(node, list):
+            return [walk(item) for item in node]
+        return node
+
+    return walk(config), changed
+
+
 def _walk(node: Any, path: str, visit: Any) -> None:  # noqa: ANN001
     """Depth-first walk of the config tree with dotted paths."""
     if isinstance(node, dict):
@@ -64,6 +98,30 @@ def _walk(node: Any, path: str, visit: Any) -> None:  # noqa: ANN001
             _walk(item, f"{path}[{index}]", visit)
     elif isinstance(node, str) and node.strip().startswith("{{"):
         visit(f"{path}", None, node)
+
+
+def automation_entities(config: dict[str, Any]) -> set[str]:
+    """Every entity id referenced anywhere in the config (values + templates)."""
+    found: set[str] = set()
+
+    def visit(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "entity_id":
+                    values = value if isinstance(value, list) else [value]
+                    for entity in values:
+                        if isinstance(entity, str) and _ENTITY_ID_RE.match(entity.strip()):
+                            found.add(entity.strip())
+                visit(value)
+        elif isinstance(node, list):
+            for item in node:
+                visit(item)
+        elif isinstance(node, str):
+            found.update(_STATE_IN_TEMPLATE_RE.findall(node))
+        return
+
+    visit(config)
+    return found
 
 
 def validate_native_automation(
@@ -112,7 +170,14 @@ def validate_native_automation(
     if report.errors:
         return report
 
-    # Normalise: id/alias/description are PHIL9000's to set; mode defaults.
+    # Normalise: weekday integers → strings (HA refuses ints); id/alias/
+    # description are PHIL9000's to set; mode defaults.
+    config, weekday_fixed = _normalise_weekdays(config)
+    if weekday_fixed:
+        report.warnings.append(
+            "weekday numbers were converted to day names (Home Assistant needs mon..sun)"
+        )
+        report.adjusted = True
     normalized = {k: v for k, v in config.items() if k not in ("id", "alias", "description")}
     if config.get("mode") != "single" and "mode" not in normalized:
         normalized["mode"] = "single"

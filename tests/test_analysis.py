@@ -556,11 +556,21 @@ async def test_presses_alone_are_enough_history(hass: HomeAssistant) -> None:
 # -- the recorded proposal surfaces like an analysis candidate ----------------
 
 
-async def test_recording_proposal_becomes_a_listed_candidate(hass: HomeAssistant) -> None:
-    """Propose → a CANDIDATE in the engine, newest-first material for the list."""
+NATIVE_YAML = (
+    "alias: Evening handoff\n"
+    "triggers:\n  - platform: state\n    entity_id: " + OFFICE + "\n"
+    '    to: "on"\n'
+    "actions:\n  - action: switch.turn_on\n    target:\n      entity_id: switch.desk\n"
+)
+
+
+async def test_recording_proposal_stages_a_native_automation(hass: HomeAssistant) -> None:
+    """Propose → a staged NATIVE automation: nothing enters the engine and
+    nothing is written to HA — Create is the only door."""
     entry = await setup_entry(hass)
     runtime = hass.data[DOMAIN][entry.entry_id]
     runtime.recording.clear()
+    capture_calls(hass, "switch", "turn_on")  # the service must exist to be allowed
     at = datetime(2026, 11, 25, 18, 0, tzinfo=UTC)
     runtime.recording.set_mode("trigger")
     runtime.recording.capture("trigger", OFFICE, "off", "on", at)
@@ -568,78 +578,54 @@ async def test_recording_proposal_becomes_a_listed_candidate(hass: HomeAssistant
     runtime.recording.capture("action", "switch.desk", "off", "on", at)
     runtime.recording.notes = "evenings"
 
-    reply = json.dumps(
-        {
-            "name": "Evening handoff",
-            "steps": [{"entity_id": OFFICE, "to_state": "on", "max_gap_seconds": 240}],
-            "actions": [{"domain": "switch", "service": "turn_on", "entity_id": "switch.desk"}],
-            "reply": "here you go",
-        }
-    )
-    agent = FakeAgent(f"```json\n{reply}\n```")
-
+    agent = FakeAgent(NATIVE_YAML)
     proposal = await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
     await hass.async_block_till_done()
 
-    assert proposal["name"] == "Evening handoff"
-    candidate_id = runtime.recording.proposal_id
-    assert candidate_id and candidate_id.startswith("rec-")
-    candidate = runtime.engine.behaviours[candidate_id]
-    assert candidate.status is BehaviourStatus.CANDIDATE
-    assert candidate.created_at  # ordering: newest proposals first
-    assert candidate.steps[0].entity_id == OFFICE
-    assert candidate.steps[0].max_gap_seconds == 240
-    assert candidate.actions[0].service == "turn_on"
+    assert proposal["native"] is True
+    assert proposal["name"] == "Evening handoff"  # from the YAML's alias
+    assert runtime.recording.proposal_id == proposal["automation_id"]
+    assert str(runtime.recording.proposal_id).startswith("rec-")
+    assert any(OFFICE in line for line in proposal["summary"])
+    assert "triggers:" in proposal["yaml"]
+    # HA will run it — nothing engine-side, no rec- rows pile up.
+    assert not [bid for bid in runtime.engine.behaviours if bid.startswith("rec-")]
 
     messages = [e["message"] for e in runtime.analysis_log]
     assert any(m.startswith("Sending the demonstration") for m in messages)
     assert any(m.startswith("Recording proposal started") for m in messages)
     assert any(m.startswith("Recording proposal finished") for m in messages)
 
-    # A refinement rewrites the same candidate: no piling up of rec- rows.
+    # A refinement rewrites the SAME staged proposal: no piling up.
+    proposal_id = runtime.recording.proposal_id
     await async_run_recording_pass(hass, entry, runtime, message="only weekdays", agent_call=agent)
-    assert runtime.recording.proposal_id == candidate_id
-    assert [bid for bid in runtime.engine.behaviours if bid.startswith("rec-")] == [candidate_id]
-
-    # Confirming it where it surfaced (panel button or confirm service)
-    # completes the demonstration: disarm and clear the recording session.
-    await runtime.async_set_status(hass, candidate_id, BehaviourStatus.CONFIRMED)
-    await hass.async_block_till_done()
-    assert runtime.engine.behaviours[candidate_id].status is BehaviourStatus.CONFIRMED
-    assert runtime.recording.mode is None and runtime.recording.proposal is None
-    assert runtime.recording.proposal_id is None
+    assert runtime.recording.proposal_id == proposal_id
+    assert "only weekdays" in agent.calls[-1][1]  # the wording reached the model
+    assert not [bid for bid in runtime.engine.behaviours if bid.startswith("rec-")]
 
 
 # -- the AI master switch -----------------------------------------------------
 
 
-async def test_recording_propose_retries_when_the_reply_is_not_json(
+async def test_recording_propose_retries_when_the_reply_is_not_yaml(
     hass: HomeAssistant,
 ) -> None:
     """A prose reply (HA's ai_task persona makes small models analyze instead
-    of emitting JSON) gets one reformat retry that re-sends the FULL original
-    instructions with the failure stated — a truncated JSON tail can be
+    of emitting YAML) gets one reformat retry that re-sends the FULL original
+    instructions with the failure stated — a truncated YAML tail can be
     re-derived that way, unlike a bare "fix this text" prompt."""
     entry = await setup_entry(hass)
     runtime = hass.data[DOMAIN][entry.entry_id]
     runtime.recording.clear()
+    capture_calls(hass, "switch", "turn_on")
     at = datetime(2026, 11, 25, 18, 0, tzinfo=UTC)
     runtime.recording.set_mode("trigger")
     runtime.recording.capture("trigger", OFFICE, "off", "on", at)
     runtime.recording.set_mode("action")
     runtime.recording.capture("action", "switch.desk", "off", "on", at)
 
-    good = json.dumps(
-        {
-            "name": "Evening handoff",
-            "steps": [{"entity_id": OFFICE, "to_state": "on", "max_gap_seconds": 240}],
-            "actions": [{"domain": "switch", "service": "turn_on", "entity_id": "switch.desk"}],
-            "reply": "here you go",
-        }
-    )
-
     class TwoStepAgent:
-        """First call babbles like a reasoning model, second returns JSON."""
+        """First call babbles like a reasoning model, second returns YAML."""
 
         def __init__(self) -> None:
             self.calls: list[str] = []
@@ -649,7 +635,7 @@ async def test_recording_propose_retries_when_the_reply_is_not_json(
             return (
                 "Let me analyze the demonstration carefully.\n\n**Triggers recorded:** 1. …"
                 if len(self.calls) == 1
-                else good
+                else NATIVE_YAML
             )
 
     agent = TwoStepAgent()
@@ -659,11 +645,11 @@ async def test_recording_propose_retries_when_the_reply_is_not_json(
     assert proposal["name"] == "Evening handoff"
     assert len(agent.calls) == 2
     # The retry carries the failure note AND the full original instructions.
-    assert "not valid JSON" in agent.calls[1]
+    assert "not valid automation YAML" in agent.calls[1]
     assert "Recorded TRIGGERS" in agent.calls[1]
     # The recovery is visible in the analysis log, not silent.
     messages = [e["message"] for e in runtime.analysis_log]
-    assert any("asking the agent to reformat" in m for m in messages)
+    assert any("The reply was not automation YAML — asking again" in m for m in messages)
 
 
 async def test_recording_propose_two_bad_replies_fail_with_evidence(
@@ -673,11 +659,18 @@ async def test_recording_propose_two_bad_replies_fail_with_evidence(
     second reply's head as the diagnostic evidence."""
     entry = await setup_entry(hass)
     runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+    capture_calls(hass, "switch", "turn_on")
+    at = datetime(2026, 11, 25, 18, 0, tzinfo=UTC)
+    runtime.recording.set_mode("trigger")
+    runtime.recording.capture("trigger", OFFICE, "off", "on", at)
+    runtime.recording.set_mode("action")
+    runtime.recording.capture("action", "switch.desk", "off", "on", at)
 
     agent = FakeAgent("I'm not sure what you demonstrated, honestly.")
     with pytest.raises(AnalysisUnavailableError) as excinfo:
         await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
-    assert "not JSON" in str(excinfo.value)
+    assert "not automation YAML" in str(excinfo.value)
     assert "I'm not sure what you demonstrated" in str(excinfo.value)
     assert len(agent.calls) == 2  # first reply + reformat retry, then give up
 

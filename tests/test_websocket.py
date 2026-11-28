@@ -29,6 +29,7 @@ from tests.helpers import (
     flush_saves,
     reload_behaviours,
     seed_behaviours,
+    set_state,
     setup_entry,
 )
 
@@ -784,163 +785,188 @@ async def _record_morning_demo(hass: HomeAssistant, client: object, base: int) -
     await hass.async_block_till_done()
 
 
-async def test_record_propose_refine_and_create(
-    hass: HomeAssistant, hass_ws_client, monkeypatch
+async def test_record_native_propose_and_create(
+    hass: HomeAssistant, hass_ws_client, tmp_path, monkeypatch
 ) -> None:
+    """The migration end to end: demonstrate → propose → a staged NATIVE
+    proposal → Create → a real HA automation, live and firing — no restart."""
+    from homeassistant.setup import async_setup_component
+
     calls = capture_calls(hass, "switch", "turn_on")
-    seed_behaviours(hass)  # shared config dir: start with no behaviours at all
-    await setup_entry(hass)
-    agent = _FakeRecordAgent(RECORD_REPLY)
+    seed_behaviours(hass)
+    _native_env(hass, tmp_path)
+    assert await async_setup_component(hass, "automation", {"automation": []})
+    await hass.async_block_till_done()
+    await setup_entry(hass, data={CONF_ENTITIES: [OFFICE, KITCHEN, "switch.desk"]})
+    agent = _FakeRecordAgent(NATIVE_REPLY)
     monkeypatch.setattr(analysis, "async_call_agent", agent)
     client = await hass_ws_client(hass)
-    assert (await _send(client, 3, {"type": "phil9000/record_clear"}))["success"] is True
+    runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
 
-    # An empty session fails friendly, without spending an agent call.
-    out = await _send(client, 4, {"type": "phil9000/record_propose"})
-    assert out["success"] is False and out["error"]["code"] == "not_supported"
-    assert agent.calls == []
+    def engine_behaviours() -> dict:
+        return runtime.engine.behaviours
+
+    assert (await _send(client, 3, {"type": "phil9000/record_clear"}))["success"] is True
 
     await _record_morning_demo(hass, client, base=5)
 
     out = await _send(client, 10, {"type": "phil9000/record_propose"})
     assert out["success"] is True, out
     proposal = out["result"]["proposal"]
-    assert proposal["name"] == "Desk work start"
-    assert proposal["weekdays"] == [1, 2, 3, 4, 5]
-    # The prompt really showed the model the demonstration.
-    assert "switch.desk off -> on" in agent.calls[0]
-    assert "(+120s)" in agent.calls[0]
+    assert proposal["native"] is True
+    assert proposal["name"] == "Recorded routine"
+    assert any(OFFICE in line for line in proposal["summary"])  # the demo trigger
 
-    # Refine: the model replies with the weekday constraint removed.
-    agent.reply = json.dumps({**json.loads(RECORD_REPLY), "weekdays": [], "reply": "Any day now."})
-    out = await _send(client, 11, {"type": "phil9000/record_refine", "message": "any day please"})
+    # In-card refine: the user narrows the routine; the reply is YAML again.
+    agent.reply = (
+        f"triggers:\n  - platform: state\n    entity_id: {OFFICE}\n"
+        '    to: "on"\n'
+        "actions:\n  - action: switch.turn_on\n    target:\n"
+        "      entity_id: switch.desk\n"
+        "conditions:\n  - condition: state\n"
+        f"    entity_id: {OFFICE}\n"
+        '    state: "on"\n'
+    )
+    out = await _send(
+        client, 11, {"type": "phil9000/record_refine", "message": "only while occupied"}
+    )
     assert out["success"] is True, out
-    assert out["result"]["proposal"]["weekdays"] == []
-    assert "any day please" in agent.calls[1]
-    assert "Desk work start" in agent.calls[1]  # the current proposal was included
+    snapshot = await _send(client, 12, {"type": "phil9000/record_status"})
+    refined = snapshot["result"]["proposal"]
+    assert refined["native"] is True and refined["config"].get("conditions")
 
-    out = await _send(client, 12, {"type": "phil9000/record_save"})
+    # Create automation is the gate: nothing existed in HA before it.
+    out = await _send(client, 13, {"type": "phil9000/record_save"})
     assert out["success"] is True, out
-    behaviour_id = out["result"]["behaviour_id"]
-    assert behaviour_id.startswith("rec-")
+    automation_id = out["result"]["behaviour_id"]
+    assert automation_id.startswith("rec-")
+    assert out["result"]["entity_id"] and out["result"]["entity_id"].startswith("automation.")
 
-    created = {b.id: b for b in reload_behaviours(hass)}[behaviour_id]
-    assert created.status is BehaviourStatus.CONFIRMED
-    assert created.confidence == 1.0
-    assert created.actions[0].entity_id == "switch.desk"
+    # A real native automation landed: file, entity, registry.
+    with open(hass.config.path("automations.yaml"), encoding="utf-8") as fh:
+        stored = fh.read()
+    assert "alias: Recorded routine" in stored
+    assert engine_behaviours() == {}  # nothing engine-side; HA runs it
+    assert runtime.recording.proposal is None  # session cleared
 
-    # The session was discarded…
-    out = await _send(client, 13, {"type": "phil9000/record_status"})
-    assert out["result"]["triggers"] == [] and out["result"]["proposal"] is None
-
-    # …and the taught rule is live: replay the morning, the desk is switched.
-    _fire_state_changed(hass, OFFICE, "off", "on", datetime(2026, 11, 26, 8, 50, tzinfo=UTC))
-    _fire_state_changed(hass, KITCHEN, "off", "on", datetime(2026, 11, 26, 8, 52, tzinfo=UTC))
+    # ...and it fires live: native triggers need genuine state-machine
+    # events, so move OFFICE for real (reset first — the capture left it
+    # on) and the desk is switched on by the REAL automation.
+    replay_entity = out["result"]["entity_id"]
+    assert replay_entity and hass.states.get(replay_entity) is not None
+    set_state(hass, OFFICE, "off")
+    await hass.async_block_till_done()
+    set_state(hass, OFFICE, "on")
     await hass.async_block_till_done()
     assert len(calls) == 1
 
 
-async def test_refine_behaviour_command(hass: HomeAssistant, hass_ws_client, monkeypatch) -> None:
-    """Refining a created recorded automation STAGES a revision: the live
+async def test_refine_behaviour_command(
+    hass: HomeAssistant,
+    hass_ws_client,
+    tmp_path,
+    monkeypatch,  # noqa: ANN001
+) -> None:
+    """Refining a created NATIVE automation stages a revision: the live
     automation is untouched until Create automation applies it in place."""
-    seed_behaviours(hass, end_of_work_day())  # a non-rec- behaviour for the refusal case
-    entry = await setup_entry(hass)
-    runtime = hass.data[DOMAIN][entry.entry_id]
-    from custom_components.phil9000.recording import proposal_to_behaviour
+    from homeassistant.setup import async_setup_component
 
-    behaviour = proposal_to_behaviour(json.loads(RECORD_REPLY), behaviour_id="rec-abc123")
-    behaviour.occurrences = 7
-    runtime.engine.add_behaviour(behaviour)
+    from custom_components.phil9000.automation_writer import async_get_item
 
-    agent = _FakeRecordAgent(
-        json.dumps({**json.loads(RECORD_REPLY), "weekdays": [], "reply": "Any day now."})
-    )
+    _native_env(hass, tmp_path)  # first: seed_behaviours follows config_dir
+    seed_behaviours(hass, end_of_work_day())  # a legacy id for the refusal case
+    assert await async_setup_component(hass, "automation", {"automation": []})
+    await hass.async_block_till_done()
+    await setup_entry(hass, data={CONF_ENTITIES: [OFFICE, KITCHEN, "switch.desk"]})
+    capture_calls(hass, "switch", "turn_on")
+    agent = _FakeRecordAgent(NATIVE_REPLY)
     monkeypatch.setattr(analysis, "async_call_agent", agent)
     client = await hass_ws_client(hass)
+    runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
+    assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True
 
-    out = await _send(
-        client,
-        3,
-        {
-            "type": "phil9000/refine_behaviour",
-            "behaviour_id": "rec-abc123",
-            "message": "any day please",
-        },
+    # Create the automation end to end first: demonstration → propose → Create.
+    automation_id = await _recording_with_native_proposal(
+        hass, client, start_id=2, agent_reply=NATIVE_REPLY
     )
-    assert out["success"] is True, out
-    assert out["result"]["reply"] == "Any day now."
-    # The prompt showed the existing definition, and the request.
-    assert "Desk work start" in agent.calls[0]
-    assert "any day please" in agent.calls[0]
-    # Parked, not applied: the automation runs unchanged (history intact).
-    live = runtime.engine.behaviours["rec-abc123"]
-    assert live.weekdays == {1, 2, 3, 4, 5} and live.occurrences == 7
-    assert runtime.recording.proposal_id == "rec-abc123"
-    assert runtime.recording.proposal is not None
-    # The recording card announces the parked revision.
-    out = await _send(client, 4, {"type": "phil9000/record_status"})
-    assert out["result"]["proposal_revises"] == "Desk work start"
-
-    # A further refine works straight from the card (no demonstration left):
-    # it edits the parked revision, still without touching the automation.
-    agent.reply = json.dumps(
-        {
-            **json.loads(RECORD_REPLY),
-            "name": "Desk work anytime",
-            "weekdays": [],
-            "cooldown_seconds": 600,
-            "reply": "Any day, shorter cooldown.",
-        }
-    )
-    out = await _send(client, 5, {"type": "phil9000/record_refine", "message": "shorter cooldown"})
-    assert out["success"] is True, out
-    assert out["result"]["proposal"]["name"] == "Desk work anytime"
-    assert live.name == "Desk work start"  # still untouched
-    # The terminal log entry carries running=False: the panel's banner must
-    # clear right after the revision is staged.
-    assert runtime.analysis_log[-1]["running"] is False
-
-    # Create applies the staged revision in place: identity, history and
-    # status survive, the revised definition lands.
     out = await _send(client, 6, {"type": "phil9000/record_save"})
-    assert out["success"] is True and out["result"]["behaviour_id"] == "rec-abc123"
-    applied = {b.id: b for b in reload_behaviours(hass)}["rec-abc123"]
-    assert applied.name == "Desk work anytime"  # custom_name was never set
-    assert applied.weekdays == set()
-    assert applied.cooldown_seconds == 600
-    assert applied.actions[0].entity_id == "switch.desk"
-    assert applied.status is BehaviourStatus.CONFIRMED
-    assert applied.occurrences == 7  # detection history preserved by the apply
-    assert runtime.recording.proposal is None and runtime.recording.proposal_id is None
+    assert out["success"] is True, out
+    baseline = async_get_item(hass, automation_id)
+    assert baseline is not None and "conditions" not in baseline
 
-    # Discarding a parked revision must NOT delete the live automation.
-    agent.reply = json.dumps({**json.loads(RECORD_REPLY), "weekdays": [6], "reply": "Saturdays."})
+    # Refine sends the STORED config and the request; the reply is staged.
+    agent.reply = NATIVE_REPLY + (
+        f'conditions:\n  - condition: state\n    entity_id: {OFFICE}\n    state: "on"\n'
+    )
     out = await _send(
         client,
         7,
         {
             "type": "phil9000/refine_behaviour",
-            "behaviour_id": "rec-abc123",
-            "message": "saturday",
+            "behaviour_id": automation_id,
+            "message": "only while occupied",
         },
     )
     assert out["success"] is True, out
-    out = await _send(client, 8, {"type": "phil9000/record_clear"})
-    assert out["success"] is True
-    assert runtime.recording.proposal is None
-    assert "rec-abc123" in runtime.engine.behaviours  # not removed by the discard
-    assert runtime.engine.behaviours["rec-abc123"].weekdays == set()  # definition unchanged
+    assert "only while occupied" in agent.calls[-1]
+    assert "switch.desk" in agent.calls[-1]  # HA's stored config was shown
+    assert async_get_item(hass, automation_id) == baseline  # untouched
+    assert runtime.recording.proposal_id == automation_id
+    out = await _send(client, 8, {"type": "phil9000/record_status"})
+    assert out["result"]["proposal_revises"] == "Recorded routine"
 
-    # Unknown and non-recorded ids refuse with the evidence.
+    # A further refine works straight from the card: it edits the staged
+    # revision, still without touching the automation.
+    agent.reply = NATIVE_REPLY + (
+        f"conditions:\n  - condition: state\n    entity_id: {OFFICE}\n"
+        '    state: "on"\n    for:\n      minutes: 5\n'
+    )
+    out = await _send(
+        client, 9, {"type": "phil9000/record_refine", "message": "hold on 5 minutes first"}
+    )
+    assert out["success"] is True, out
+    staged = out["result"]["proposal"]
+    assert staged["native"] is True and staged["automation_id"] == automation_id
+    assert staged["config"]["conditions"][0]["for"] == {"minutes": 5}
+    assert async_get_item(hass, automation_id) == baseline  # still untouched
+
+    # Create applies the staged revision in place: same id, one registry row.
+    out = await _send(client, 10, {"type": "phil9000/record_save"})
+    assert out["success"] is True, out
+    assert out["result"]["behaviour_id"] == automation_id
+    applied = async_get_item(hass, automation_id)
+    assert applied is not None and applied != baseline and applied["id"] == automation_id
+    assert applied["conditions"][0]["for"] == {"minutes": 5}
+    assert len(runtime.native_automations) == 1
+    assert runtime.recording.proposal is None and runtime.recording.proposal_id is None
+
+    # Discarding a parked revision must NOT touch the live automation.
+    agent.reply = NATIVE_REPLY
     out = await _send(
         client,
-        9,
+        11,
+        {
+            "type": "phil9000/refine_behaviour",
+            "behaviour_id": automation_id,
+            "message": "back to basics",
+        },
+    )
+    assert out["success"] is True, out
+    out = await _send(client, 12, {"type": "phil9000/record_clear"})
+    assert out["success"] is True
+    assert runtime.recording.proposal is None
+    assert async_get_item(hass, automation_id) == applied  # the discard changed nothing
+
+    # Unknown and legacy ids refuse with the evidence.
+    out = await _send(
+        client,
+        13,
         {"type": "phil9000/refine_behaviour", "behaviour_id": "rec-missing", "message": "x"},
     )
     assert out["success"] is False and "no behaviour" in out["error"]["message"]
     out = await _send(
         client,
-        10,
+        14,
         {"type": "phil9000/refine_behaviour", "behaviour_id": "end_of_work_day", "message": "x"},
     )
     assert out["success"] is False and "only recorded automations" in out["error"]["message"]
@@ -968,27 +994,44 @@ async def test_delete_behaviour_command(hass: HomeAssistant, hass_ws_client) -> 
     assert out["success"] is False and "no behaviour" in out["error"]["message"]
 
 
-async def test_record_save_direct_maps_on_off_actions(hass: HomeAssistant, hass_ws_client) -> None:
+async def test_record_save_direct_builds_a_native_automation(
+    hass: HomeAssistant, hass_ws_client, tmp_path
+) -> None:
+    """Agent-less households: Create automation writes an HA automation that
+    reproduces the demonstration exactly — no LLM involved."""
+    from homeassistant.setup import async_setup_component
+
     calls = capture_calls(hass, "switch", "turn_on")
-    seed_behaviours(hass)  # shared config dir: start with no behaviours at all
-    await setup_entry(hass)
+    seed_behaviours(hass)
+    _native_env(hass, tmp_path)
+    assert await async_setup_component(hass, "automation", {"automation": []})
+    await hass.async_block_till_done()
+    await setup_entry(hass, data={CONF_ENTITIES: [OFFICE, KITCHEN, "switch.desk"]})
     client = await hass_ws_client(hass)
     assert (await _send(client, 3, {"type": "phil9000/record_clear"}))["success"] is True
 
     await _record_morning_demo(hass, client, base=5)
 
-    # Without a proposal, plain save refuses and points at the options.
+    # Without a proposal, plain save refuses and points at the panel flow.
     out = await _send(client, 20, {"type": "phil9000/record_save"})
     assert out["success"] is False and out["error"]["code"] == "not_supported"
 
     out = await _send(client, 21, {"type": "phil9000/record_save", "direct": True})
     assert out["success"] is True, out
-    created = {b.id: b for b in reload_behaviours(hass)}[out["result"]["behaviour_id"]]
-    assert created.status is BehaviourStatus.CONFIRMED
-    assert [s.entity_id for s in created.steps] == [OFFICE, KITCHEN]
-    assert created.actions[0].service == "turn_on"
+    automation_id = out["result"]["behaviour_id"]
+    assert automation_id.startswith("rec-")
 
-    # No time windows or weekday constraints in direct mode: fire any evening.
+    # The native item reproduces the demonstration: both triggers, one action.
+    with open(hass.config.path("automations.yaml"), encoding="utf-8") as fh:
+        stored = fh.read()
+    import yaml as yaml_mod
+
+    items = yaml_mod.safe_load(stored)
+    ours = next(i for i in items if i["id"] == automation_id)
+    assert [t["entity_id"] for t in ours["triggers"]] == [OFFICE, KITCHEN]
+    assert [a.get("action") for a in ours["actions"]] == ["switch.turn_on"]
+
+    # ...and it runs live: replay the morning, the desk is switched on.
     _fire_state_changed(hass, OFFICE, "off", "on", datetime(2026, 11, 26, 18, 0, tzinfo=UTC))
     _fire_state_changed(hass, KITCHEN, "off", "on", datetime(2026, 11, 26, 18, 1, tzinfo=UTC))
     await hass.async_block_till_done()
@@ -1082,8 +1125,34 @@ async def test_activity_feed_hides_muted_and_stale_presses(
     assert [(r["entity_id"], r["new_state"]) for r in items] == [("event.bedside_button", "toggle")]
 
 
-async def _recording_with_proposal(hass: HomeAssistant, client, start_id: int) -> str:
-    """Capture a real trigger + action, propose, return the candidate id."""
+# The reply matches the demonstration exactly: one recorded trigger
+# (the office presence), the recorded action. A trigger never demonstrated
+# (e.g. the kitchen sensor) is refused by the whitelist — that is the point.
+NATIVE_REPLY = (
+    "triggers:\n"
+    f"  - platform: state\n    entity_id: {OFFICE}\n"
+    '    to: "on"\n'
+    "actions:\n"
+    "  - action: switch.turn_on\n"
+    "    target:\n"
+    "      entity_id: switch.desk\n"
+    "mode: single\n"
+)
+
+
+def _native_env(hass, tmp_path) -> None:  # noqa: ANN001
+    """Config dir (standard include layout) + the automation component."""
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / "configuration.yaml").write_text("automation: !include automations.yaml\n")
+    (config_dir / "automations.yaml").write_text("[]\n")
+    hass.config.config_dir = str(config_dir)
+
+
+async def _recording_with_native_proposal(
+    hass: HomeAssistant, client, start_id: int, agent_reply: str
+) -> str:
+    """Capture a real trigger + action, propose natively, return the id."""
     await _send(client, start_id, {"type": "phil9000/record_mode", "mode": "trigger"})
     _fire_state_changed(hass, OFFICE, "off", "on", datetime(2026, 11, 25, 18, 0, tzinfo=UTC))
     await hass.async_block_till_done()
@@ -1093,69 +1162,71 @@ async def _recording_with_proposal(hass: HomeAssistant, client, start_id: int) -
     out = await _send(client, start_id + 2, {"type": "phil9000/record_propose"})
     assert out["success"] is True, out
     runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
-    return runtime.recording.proposal_id
+    return str(runtime.recording.proposal_id)
 
 
-async def test_record_save_confirms_the_listed_candidate(
-    hass: HomeAssistant, hass_ws_client, monkeypatch
+async def test_record_save_gates(
+    hass: HomeAssistant, hass_ws_client, tmp_path, monkeypatch
 ) -> None:
-    await setup_entry(hass)
+    """Save refuses without a staged proposal; after Create the session is
+    spent (a second save fails instead of double-applying)."""
+    from homeassistant.setup import async_setup_component
+
+    seed_behaviours(hass)
+    _native_env(hass, tmp_path)
+    assert await async_setup_component(hass, "automation", {"automation": []})
+    await hass.async_block_till_done()
+    await setup_entry(hass, data={CONF_ENTITIES: [OFFICE, KITCHEN, "switch.desk"]})
+    capture_calls(hass, "switch", "turn_on")
+    assert (await _send(await hass_ws_client(hass), 1, {"type": "phil9000/record_clear"}))[
+        "success"
+    ] is True
+    client = await hass_ws_client(hass)
+
+    out = await _send(client, 20, {"type": "phil9000/record_save"})
+    assert out["success"] is False and "no proposal" in out["error"]["message"]
+
+    agent = _FakeRecordAgent(NATIVE_REPLY)
+    monkeypatch.setattr(analysis, "async_call_agent", agent)
+    automation_id = await _recording_with_native_proposal(
+        hass, client, start_id=21, agent_reply=NATIVE_REPLY
+    )
+    out = await _send(client, 30, {"type": "phil9000/record_save"})
+    assert out["success"] is True and out["result"]["behaviour_id"] == automation_id
+
+    out = await _send(client, 31, {"type": "phil9000/record_save"})
+    assert out["success"] is False and "no proposal" in out["error"]["message"]
+
+
+async def test_record_discard_clears_the_staged_proposal(
+    hass: HomeAssistant, hass_ws_client, tmp_path, monkeypatch
+) -> None:  # noqa: ANN001
+    """Discard throws the staged native proposal away; nothing is written."""
+    from homeassistant.setup import async_setup_component
+
+    seed_behaviours(hass)
+    _native_env(hass, tmp_path)
+    assert await async_setup_component(hass, "automation", {"automation": []})
+    await hass.async_block_till_done()
+    await setup_entry(hass, data={CONF_ENTITIES: [OFFICE, KITCHEN, "switch.desk"]})
+    capture_calls(hass, "switch", "turn_on")  # registration: the validator checks it
+    agent = _FakeRecordAgent(NATIVE_REPLY)
+    monkeypatch.setattr(analysis, "async_call_agent", agent)
     client = await hass_ws_client(hass)
     runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
     assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True
 
-    async def fake_agent(hass_, agent_id, prompt):  # noqa: ANN001, ARG001
-        return json.dumps(
-            {
-                "name": "Evening handoff",
-                "steps": [{"entity_id": OFFICE, "to_state": "on"}],
-                "actions": [{"domain": "switch", "service": "turn_on", "entity_id": "switch.desk"}],
-                "reply": "ok",
-            }
-        )
-
-    monkeypatch.setattr(analysis, "async_call_agent", fake_agent)
-    # The shared phpc config dir may carry rec- rows recorded by other tests.
-    for bid in [b for b in runtime.engine.behaviours if b.startswith("rec-")]:
-        runtime.engine.remove_behaviour(bid)
-    proposal_id = await _recording_with_proposal(hass, client, start_id=2)
-
-    out = await _send(client, 5, {"type": "phil9000/record_save"})
-    assert out["success"] is True
-    behaviour = runtime.engine.behaviours[proposal_id]  # same id: no duplicate rows
-    assert behaviour.status is BehaviourStatus.CONFIRMED
-    assert [bid for bid in runtime.engine.behaviours if bid.startswith("rec-")] == [proposal_id]
-    assert runtime.recording.mode is None and runtime.recording.proposal is None
-
-
-async def test_record_discard_removes_the_pending_candidate(
-    hass: HomeAssistant, hass_ws_client, monkeypatch
-) -> None:
-    await setup_entry(hass)
-    client = await hass_ws_client(hass)
-    runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
-    assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True
-
-    async def fake_agent(hass_, agent_id, prompt):  # noqa: ANN001, ARG001
-        return json.dumps(
-            {
-                "name": "Evening handoff",
-                "steps": [{"entity_id": OFFICE, "to_state": "on"}],
-                "actions": [],
-                "reply": "ok",
-            }
-        )
-
-    monkeypatch.setattr(analysis, "async_call_agent", fake_agent)
-    for bid in [b for b in runtime.engine.behaviours if b.startswith("rec-")]:
-        runtime.engine.remove_behaviour(bid)
-    proposal_id = await _recording_with_proposal(hass, client, start_id=2)
-    assert proposal_id in runtime.engine.behaviours
+    proposal_id = await _recording_with_native_proposal(
+        hass, client, start_id=2, agent_reply=NATIVE_REPLY
+    )
+    assert runtime.recording.proposal is not None
 
     out = await _send(client, 5, {"type": "phil9000/record_clear"})
     assert out["success"] is True
-    assert proposal_id not in runtime.engine.behaviours  # the proposal left the list too
-    assert runtime.recording.proposal_id is None and runtime.recording.mode is None
+    assert runtime.recording.proposal is None and runtime.recording.proposal_id is None
+    with open(hass.config.path("automations.yaml"), encoding="utf-8") as fh:
+        stored = fh.read()
+    assert proposal_id not in stored  # nothing was ever written to HA
 
 
 # -- no-LLM households: the simplified record flow ----------------------------
@@ -1185,31 +1256,6 @@ async def test_record_status_flags_a_configured_agent(hass: HomeAssistant, hass_
     client = await hass_ws_client(hass)
     out = await _send(client, 1, {"type": "phil9000/record_status"})
     assert out["result"]["llm_available"] is True
-
-
-async def test_record_direct_save_builds_without_llm(hass: HomeAssistant, hass_ws_client) -> None:
-    """Agent-less households: Create automation converts exactly as shown."""
-    await setup_entry(hass)
-    client = await hass_ws_client(hass)
-    runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
-    assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True
-
-    await _send(client, 2, {"type": "phil9000/record_mode", "mode": "trigger"})
-    _fire_state_changed(hass, OFFICE, "off", "on", datetime(2026, 11, 25, 18, 0, tzinfo=UTC))
-    await hass.async_block_till_done()
-    await _send(client, 3, {"type": "phil9000/record_mode", "mode": "action"})
-    _fire_state_changed(hass, "switch.desk", "off", "on", datetime(2026, 11, 25, 18, 2, tzinfo=UTC))
-    await hass.async_block_till_done()
-
-    out = await _send(client, 4, {"type": "phil9000/record_save", "direct": True})
-    assert out["success"] is True
-    rec_ids = [bid for bid in runtime.engine.behaviours if bid.startswith("rec-")]
-    assert len(rec_ids) == 1
-    behaviour = runtime.engine.behaviours[rec_ids[0]]
-    assert behaviour.status is BehaviourStatus.CONFIRMED
-    assert behaviour.steps[0].entity_id == OFFICE
-    assert behaviour.actions[0].service == "turn_on"
-    assert runtime.recording.mode is None and runtime.recording.proposal_id is None
 
 
 async def test_record_card_respects_the_ai_master_switch(

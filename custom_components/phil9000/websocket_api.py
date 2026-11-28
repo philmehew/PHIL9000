@@ -12,6 +12,10 @@ from typing import TYPE_CHECKING, Any
 
 from . import analysis
 from .activity import DEFAULT_LIMIT, merge_event_history
+from .automation_validate import automation_entities
+from .automation_writer import (
+    automation_state,
+)
 from .const import (
     ATTR_BEHAVIOUR_ID,
     BEHAVIOURS_FILE,
@@ -23,7 +27,7 @@ from .const import (
     domain_label_parts,
 )
 from .models import BehaviourAction, BehaviourStatus
-from .recording import apply_refined_definition, direct_behaviour, proposal_to_behaviour
+from .recording import direct_native_automation, summarise_automation
 from .subscriptions import is_valid_entity_id
 
 if TYPE_CHECKING:
@@ -63,9 +67,13 @@ def _recording_snapshot(runtime) -> dict[str, Any]:  # noqa: ANN001 — duck-typ
     # When the pending proposal is a parked revision of a LIVE automation,
     # the recording card must say so: Create applies it to that automation;
     # until then the automation runs unchanged.
-    target = runtime.engine.behaviours.get(runtime.recording.proposal_id or "")
+    proposal_id = runtime.recording.proposal_id or ""
+    target = runtime.engine.behaviours.get(proposal_id)
     if target is not None and target.status is not BehaviourStatus.CANDIDATE:
         snapshot["proposal_revises"] = target.name
+    native = next((r for r in runtime.native_automations if r.id == proposal_id), None)
+    if native is not None:
+        snapshot["proposal_revises"] = native.name
     return snapshot
 
 
@@ -150,6 +158,16 @@ def async_setup(hass: HomeAssistant) -> None:
                         "last_detection": runtime.last_detections.get(behaviour.id),
                     }
                     for behaviour in runtime.engine.behaviours.values()
+                ],
+                "native_automations": [
+                    {
+                        "id": record.id,
+                        "name": record.name,
+                        "description": record.description,
+                        "created_at": record.created_at,
+                        **automation_state(hass, record.id),
+                    }
+                    for record in runtime.native_automations
                 ],
             },
         )
@@ -680,42 +698,149 @@ def async_setup(hass: HomeAssistant) -> None:
     async def handle_record_save(
         hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
     ) -> None:
-        """Create a CONFIRMED behaviour from the recording (proposal, or direct)."""
+        """The gate: create the NATIVE Home Assistant automation from the staging.
+
+        The staged proposal (or the mechanical direct build) is validated again
+        against the household whitelist, then applied through HA's own
+        machinery (validate → write automations.yaml → targeted reload). The
+        registry row stores the id, description and the demo evidence; the
+        session clears exactly as it did for old confirmations.
+        """
         if (runtime := _require(hass, connection, msg, admin=True)) is None:
             return
-        try:
-            if msg["direct"]:
-                behaviour = direct_behaviour(runtime.recording)
-            elif runtime.recording.proposal is not None:
-                # Same identity as the pending proposal — or the parked
-                # revision of a live automation: rewrite in place so the
-                # user's rename (custom_name), detection history and
-                # created_at survive, and a revision applies ONLY here —
-                # this confirm is the gate, exactly as for a fresh proposal.
-                existing = runtime.engine.behaviours.get(runtime.recording.proposal_id or "")
-                if existing is not None:
-                    apply_refined_definition(
-                        existing,
-                        proposal_to_behaviour(runtime.recording.proposal, behaviour_id=existing.id),
-                    )
-                    existing.status = BehaviourStatus.CONFIRMED
-                    behaviour = existing
-                else:
-                    behaviour = proposal_to_behaviour(runtime.recording.proposal)
-            else:
-                raise ValueError("no proposal to create — press Propose automation first")
-        except ValueError as err:
-            connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
+        import uuid
+        from datetime import UTC, datetime
+
+        from custom_components.phil9000.automation_validate import validate_native_automation
+        from custom_components.phil9000.automation_writer import (
+            async_get_item,
+            async_lookup_entity_id,
+            async_set_automation,
+        )
+        from custom_components.phil9000.models import NativeAutomationRecord
+
+        session = runtime.recording
+        if msg["direct"]:
+            try:
+                config = direct_native_automation(session)
+            except ValueError as err:
+                connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
+                return
+            name = "Recorded routine"
+            description = (
+                "; ".join(summarise_automation(config))[:300]
+                or (f"Recorded: {session.notes.strip()}"[:300])
+            )
+            automation_id = f"rec-{uuid.uuid4().hex[:12]}"
+        elif session.proposal and session.proposal.get("native"):
+            config = dict(session.proposal.get("config") or {})
+            name = str(session.proposal.get("name") or "Recorded routine")[:120]
+            description = str(session.proposal.get("description") or "")[:500]
+            automation_id = str(session.proposal.get("automation_id") or "")
+            if not automation_id:
+                connection.send_error(
+                    msg["id"], websocket_api.ERR_NOT_SUPPORTED, "the staged proposal has no id"
+                )
+                return
+        else:
+            connection.send_error(
+                msg["id"],
+                websocket_api.ERR_NOT_SUPPORTED,
+                "no proposal to create — press Propose automation first",
+            )
             return
-        runtime.engine.add_behaviour(behaviour)
-        await hass.async_add_executor_job(
-            runtime.store.save, list(runtime.engine.behaviours.values())
+
+        allowed = set(_observed_entities(hass))
+        for capture in session.triggers:
+            allowed.add(capture.entity_id)
+        for capture in session.actions:
+            allowed.add(capture.entity_id)
+        existing = (
+            None
+            if msg["direct"]
+            else next((r for r in runtime.native_automations if r.id == automation_id), None)
+        )
+        if existing is not None:
+            # A revision of an existing automation: its entities were taught
+            # once already, so they stay legitimate even though the demo
+            # session that created them is long spent.
+            current = async_get_item(hass, automation_id)
+            if current is not None:
+                allowed |= automation_entities(current)
+            allowed |= set(existing.demo.get("entities") or ())
+        report = validate_native_automation(
+            config,
+            allowed_entities=allowed,
+            service_exists=hass.services.has_service,
+        )
+        if not report.ok:
+            connection.send_error(
+                msg["id"],
+                websocket_api.ERR_NOT_SUPPORTED,
+                "the staged automation was refused: " + "; ".join(report.errors[:3]),
+            )
+            return
+        item: dict[str, Any] = {"id": automation_id, "alias": name, **report.config}
+        if description:
+            item["description"] = description
+        try:
+            await async_set_automation(hass, item)
+        except Exception as err:  # noqa: BLE001 — surface HA's refusal as panel error
+            connection.send_error(
+                msg["id"],
+                websocket_api.ERR_NOT_SUPPORTED,
+                f"Home Assistant could not apply the automation: {err}",
+            )
+            return
+        if existing is not None:
+            demo = existing.demo  # the original teaching evidence survives
+        else:
+            demo = {
+                "triggers": [t.to_dict() for t in session.triggers],
+                "actions": [a.to_dict() for a in session.actions],
+                "notes": session.notes.strip(),
+                "entities": sorted(
+                    {t.entity_id for t in session.triggers} | {a.entity_id for a in session.actions}
+                ),
+            }
+        await runtime.async_upsert_native(
+            hass,
+            NativeAutomationRecord(
+                id=automation_id,
+                name=name,
+                description=description,
+                config=item,
+                demo=demo,
+                created_at=(
+                    existing.created_at if existing is not None else datetime.now(UTC).isoformat()
+                ),
+            ),
         )
         runtime.recording.clear()
         await runtime.async_persist_recording(hass)
         runtime.push_recording()
-        _LOGGER.info("Created recorded behaviour %r (%s)", behaviour.name, behaviour.id)
-        connection.send_result(msg["id"], {"behaviour_id": behaviour.id})
+        _LOGGER.info("Created native automation %r (%s)", name, automation_id)
+        connection.send_result(
+            msg["id"],
+            {
+                "behaviour_id": automation_id,
+                "entity_id": async_lookup_entity_id(hass, automation_id),
+            },
+        )
+
+    @websocket_api.websocket_command({"type": "phil9000/native_delete", "automation_id": str})
+    @websocket_api.async_response
+    async def handle_native_delete(
+        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+    ) -> None:
+        """Delete the native automation in HA and drop the registry row."""
+        if (runtime := _require(hass, connection, msg, admin=True)) is None:
+            return
+        from custom_components.phil9000.automation_writer import async_delete_automation
+
+        deleted_in_ha = await async_delete_automation(hass, msg["automation_id"])
+        await runtime.async_remove_native(hass, msg["automation_id"])
+        connection.send_result(msg["id"], {"deleted_in_ha": deleted_in_ha})
 
     @websocket_api.websocket_command(
         {
@@ -728,11 +853,28 @@ def async_setup(hass: HomeAssistant) -> None:
     async def handle_refine_behaviour(
         hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
     ) -> None:
-        """Apply the user's wording to an already-created recorded automation."""
+        """Apply the user's wording to an already-created automation.
+
+        Native rows (the registry) refine against HA's stored config and
+        stage a revision the record_save gate applies to the same id. Legacy
+        engine-behaviour rows (pre-migration leftovers) keep the dormant
+        engine path until they are deleted.
+        """
         if (runtime := _require(hass, connection, msg, admin=True)) is None:
             return
         entry = _entry(hass)
+        is_native = any(r.id == msg["behaviour_id"] for r in runtime.native_automations)
         try:
+            if is_native:
+                staged = await analysis.async_run_native_refine(
+                    hass, entry, runtime, msg["behaviour_id"], msg["message"]
+                )
+                runtime.push_recording()
+                connection.send_result(
+                    msg["id"],
+                    {"automation_id": staged["automation_id"], "reply": staged["summary"]},
+                )
+                return
             reply = await analysis.async_run_behaviour_refine(
                 hass, entry, runtime, msg["behaviour_id"], msg["message"]
             )
@@ -785,6 +927,7 @@ def async_setup(hass: HomeAssistant) -> None:
         handle_record_propose,
         handle_record_refine,
         handle_record_save,
+        handle_native_delete,
         handle_refine_behaviour,
         handle_subscribe_recording,
     ):

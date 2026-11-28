@@ -87,6 +87,17 @@ def _fire_state_changed(
     )
 
 
+def set_state(hass: HomeAssistant, entity_id: str, new: str) -> None:
+    """Change state through HA's real state machine.
+
+    Native automations only fire on genuine state_changed events, so replay
+    tests must move the state machine itself — the synthetic
+    ``_fire_state_changed`` events above suit the legacy engine but native
+    triggers ignore them.
+    """
+    hass.states.async_set(entity_id, new)
+
+
 async def fire_evening(hass: HomeAssistant, day: int) -> None:
     """Office off at 17:30, kitchen on at 17:32 on a November 2026 weekday."""
     evening = datetime(2026, 11, day, 17, 30, tzinfo=UTC)

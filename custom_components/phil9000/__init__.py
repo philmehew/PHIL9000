@@ -36,6 +36,7 @@ from .const import (
     EVENT_BEHAVIOUR_DETECTED,
     EVENT_RING_FILE,
     EVENT_RING_LIMIT,
+    NATIVE_AUTOMATIONS_FILE,
     OPTION_ANALYSIS_ENABLED,
     PANEL_URL_PATH,
     PANEL_WEBCOMPONENT,
@@ -54,11 +55,18 @@ from .models import (
     BehaviourAction,
     BehaviourStatus,
     BehaviourStep,
+    NativeAutomationRecord,
     Observation,
 )
 from .recording import RecordingSession, is_actionable_capture
 from .subscriptions import Subscriptions, registry_is_noise
-from .yaml_store import AnalysisLogStore, BehaviourStore, EventRingStore, RecordingStore
+from .yaml_store import (
+    AnalysisLogStore,
+    BehaviourStore,
+    EventRingStore,
+    NativeAutomationStore,
+    RecordingStore,
+)
 
 __all__ = [
     "Behaviour",
@@ -118,6 +126,11 @@ class Phil9000Runtime:
     # Panel subscribers for the live recording session (same contract: one
     # full session snapshot per change, callbacks never raising).
     recording_subscribers: list[Callable[[dict], None]] = field(default_factory=list)
+    # Registry of automations PHIL9000 created natively in HA
+    # (docs/native-automations-migration.md): the panel's "description and
+    # shortcut" rows. HA owns the runtime; this is PHIL9000's record.
+    native_automations: list[NativeAutomationRecord] = field(default_factory=list)
+    native_store: NativeAutomationStore | None = None
     # Rolling buffer of event-entity firings (buttons, remotes): rows like
     # {"entity_id", "at", "old_state": None, "new_state": <event type>,
     # "event": True}, oldest first. Events are not state changes, so the
@@ -187,6 +200,39 @@ class Phil9000Runtime:
             await hass.async_add_executor_job(self.recording_store.save, self.recording)
         except OSError:
             _LOGGER.warning("PHIL9000 could not persist the recording session", exc_info=True)
+
+    async def async_upsert_native(
+        self, hass: HomeAssistant, record: NativeAutomationRecord
+    ) -> list[NativeAutomationRecord]:
+        """Insert/replace one native-automation registry row and save."""
+        self.native_automations = [r for r in self.native_automations if r.id != record.id]
+        self.native_automations.append(record)
+        if self.native_store is not None:
+            try:
+                await hass.async_add_executor_job(
+                    self.native_store.save, list(self.native_automations)
+                )
+            except OSError:
+                _LOGGER.warning(
+                    "PHIL9000 could not persist %s", "native_automations.yaml", exc_info=True
+                )
+        return list(self.native_automations)
+
+    async def async_remove_native(
+        self, hass: HomeAssistant, automation_id: str
+    ) -> list[NativeAutomationRecord]:
+        """Drop one native-automation registry row and save."""
+        self.native_automations = [r for r in self.native_automations if r.id != automation_id]
+        if self.native_store is not None:
+            try:
+                await hass.async_add_executor_job(
+                    self.native_store.save, list(self.native_automations)
+                )
+            except OSError:
+                _LOGGER.warning(
+                    "PHIL9000 could not persist %s", "native_automations.yaml", exc_info=True
+                )
+        return list(self.native_automations)
 
     def push_recording(self) -> None:
         """Push the current session snapshot to every recording subscriber."""
@@ -284,6 +330,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     analysis_log_store = AnalysisLogStore(hass.config.path(CONFIG_DIR, ANALYSIS_LOG_FILE))
     recording_store = RecordingStore(hass.config.path(CONFIG_DIR, RECORDING_FILE))
     event_store = EventRingStore(hass.config.path(CONFIG_DIR, EVENT_RING_FILE))
+    native_store = NativeAutomationStore(hass.config.path(CONFIG_DIR, NATIVE_AUTOMATIONS_FILE))
     runtime = Phil9000Runtime(
         engine=engine,
         store=store,
@@ -296,6 +343,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         recording_store=recording_store,
         event_rows=await hass.async_add_executor_job(event_store.load),
         event_store=event_store,
+        native_automations=await hass.async_add_executor_job(native_store.load),
+        native_store=native_store,
     )
     hass.data[DOMAIN][entry.entry_id] = runtime
 

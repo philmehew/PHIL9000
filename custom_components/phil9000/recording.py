@@ -495,6 +495,46 @@ Reply with ONLY the automation YAML — no fences needed, no prose, no code comm
 """
 
 
+RECORDED_REFINE_NATIVE = """You are a smart-home automation designer. The user wants \
+to change a Home Assistant automation that PHIL9000 manages:
+
+Current automation:
+{current}
+
+The user now says:
+{message}
+
+Apply the request and return the FULL revised automation — same YAML form; \
+use only entity ids already present in the automation (plus the whitelist \
+below when a note asks for an addition). The user's latest message \
+outranks everything.
+
+Entity whitelist — additional entities only when the notes ask for them:
+{allowed}
+
+Reply with ONLY the revised automation YAML — no fences needed, no prose, \
+no comments.
+"""
+
+
+def build_native_refine_prompt(
+    config: dict[str, Any],
+    *,
+    message: str,
+    allowed_entities: set[str],
+) -> str:
+    """The refine prompt for a native (HA automation) proposal or creation.
+
+    ``config`` is the automation being edited — the staged proposal's config
+    for in-card refines, the current automations.yaml item for created ones.
+    """
+    return LLM_YAML_OUTPUT_RULE + RECORDED_REFINE_NATIVE.format(
+        current=yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
+        message=message.strip(),
+        allowed="\n".join(f"- {e}" for e in sorted(allowed_entities)) or "(none)",
+    )
+
+
 def build_native_recording_prompt(
     session: RecordingSession,
     *,

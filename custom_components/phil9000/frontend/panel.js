@@ -98,6 +98,7 @@ const STYLE = `
     .pill.confirmed { background: rgba(46,125,50,.15); color: #2e7d32; }
     .pill.candidate { background: rgba(239,108,0,.15); color: #ef6c00; }
     .pill.dismissed { background: rgba(120,120,120,.18); color: #757575; }
+    .pill.missing { background: rgba(198,40,40,.14); color: #c62828; }
     .id { font-family: monospace; font-size: 11px; color: var(--secondary-text-color); }
     .conf { display: flex; align-items: center; gap: 8px; margin: 8px 0 4px;
             font-size: 12px; color: var(--secondary-text-color); }
@@ -216,6 +217,12 @@ const STYLE = `
     .proposal { border: 1px dashed var(--divider-color); border-radius: 8px;
                 padding: 10px 12px; margin: 10px 0; font-size: 13px; }
     .refine-row { display: flex; gap: 8px; margin-top: 8px; }
+    .yaml { margin-top: 8px; font-size: 12px; }
+    .yaml summary { cursor: pointer; color: var(--secondary-text-color); }
+    .yaml pre { margin: 6px 0 0; padding: 8px; overflow-x: auto; font-size: 12px;
+      background: var(--code-background-color, var(--secondary-background-color));
+      border-radius: 6px; }
+    a.ha-link { text-decoration: none; display: inline-block; text-align: center; }
     .refine-row input { flex: 1; padding: 6px 8px; border: 1px solid var(--divider-color);
                 border-radius: 6px; background: var(--card-background-color);
                 color: var(--primary-text-color); font-size: 12px; min-width: 0; }
@@ -237,6 +244,7 @@ class Phil9000Panel extends HTMLElement {
     if (this._initialized) return;
     this._initialized = true;
     this._behaviours = null;
+    this._nativeAutomations = null;
     this._meta = { path: "", observed_entities: [] };
     this._error = null;
     this._busy = false;
@@ -715,7 +723,7 @@ class Phil9000Panel extends HTMLElement {
       // automations immediately (there is no live behaviours subscription,
       // so re-rendering alone would keep showing the stale list and the new
       // automation seemed lost).
-      this._analysisNote = `Automation created from the recording (${res.behaviour_id}) — rename or edit its actions in Recorded automations below.`;
+      this._analysisNote = `Automation created in Home Assistant (${res.behaviour_id}) — it appears in Recorded automations below; “Open in HA” edits it there.`;
       await this._refresh();
       // The decision UI is spent: proposal box and card boxes reset.
       this._refineOpen = false;
@@ -748,9 +756,13 @@ class Phil9000Panel extends HTMLElement {
       this._refiningId = null;
       // The revision is staged on the recording card, not applied: the
       // automation keeps running its current definition until Create.
+      // Native refines answer with summary lines (an array); legacy ones
+      // with the model's reply string.
       this._refinedNote = {
         id,
-        text: `Revised — not applied yet: “${res.reply || "…"}”. Press Create automation in the recording card above to apply it.`,
+        text: Array.isArray(res.reply)
+          ? "Revised — not applied yet. Press Create automation in the recording card above to apply it."
+          : `Revised — not applied yet: “${res.reply || "…"}”. Press Create automation in the recording card above to apply it.`,
       };
       await this._loadRecording();
       await this._refresh();
@@ -882,6 +894,35 @@ class Phil9000Panel extends HTMLElement {
 
 
   _proposalCard(p, revises) {
+    const busy = this._readOnly || this._busy || this._proposing;
+    const refineRow = this._refineOpen
+      ? `<div class="refine-row">
+          <input class="refine-input" value="${esc(this._refineDraft)}" ${busy ? "disabled" : ""}
+            placeholder="tell me what to change — e.g. only weekdays, add 5 minutes…" />
+          <button data-act="rec-refine" ${busy ? "disabled" : ""}
+            title="Send the change request to the model">Send</button>
+        </div>`
+      : "";
+    if (p.native) {
+      // The native proposal: deterministic summary lines (not the model's
+      // prose) plus the exact YAML Create hands to Home Assistant.
+      return `<div class="proposal">
+        ${
+          revises
+            ? `<div class="rec-hint">Revises the live automation “${esc(revises)}” — it keeps running unchanged until you press Create automation.</div>`
+            : ""
+        }
+        <div class="rec-heading">Proposed automation</div>
+        <h4>${esc(p.name)}</h4>
+        ${p.description ? `<div class="lines">${esc(p.description)}</div>` : ""}
+        <ul class="actions-list">${(p.summary || []).map((line) => `<li>${esc(line)}</li>`).join("")}</ul>
+        <details class="yaml">
+          <summary>YAML Home Assistant will run</summary>
+          <pre>${esc(p.yaml || "")}</pre>
+        </details>
+        ${refineRow}
+      </div>`;
+    }
     const steps = (p.steps || [])
       .map(
         (s, i) =>
@@ -892,7 +933,6 @@ class Phil9000Panel extends HTMLElement {
     const actions = p.actions || [];
     const window =
       p.time_start && p.time_end ? `${p.time_start}–${p.time_end} UTC` : "any time";
-    const busy = this._readOnly || this._busy || this._proposing;
     return `<div class="proposal">
       ${revises
         ? `<div class="rec-hint">Revises the live automation “${esc(revises)}” — it keeps running unchanged until you press Create automation.</div>`
@@ -905,15 +945,53 @@ class Phil9000Panel extends HTMLElement {
         cooldown ${Math.round((p.cooldown_seconds || 3600) / 60)} min</div>
       ${actions.length ? `<ul class="actions-list">${actions.map((a) => `<li>${actionLabel(a)}</li>`).join("")}</ul>` : `<div class="lines">no actions proposed</div>`}
       ${p.reply ? `<div class="lines">“${esc(p.reply)}”</div>` : ""}
-      ${this._refineOpen
-        ? `<div class="refine-row">
-            <input class="refine-input" value="${esc(this._refineDraft)}" ${busy ? "disabled" : ""}
-              placeholder="tell me what to change — e.g. only weekdays, add 5 minutes…" />
-            <button data-act="rec-refine" ${busy ? "disabled" : ""}
-              title="Send the change request to the model">Send</button>
-          </div>`
-        : ""}
+      ${refineRow}
     </div>`;
+  }
+
+  _nativeCard(r) {
+    // A created native automation: Home Assistant runs it. This card is the
+    // shortcut — live state, the HA editor, Refine (stages a revision here)
+    // and Delete (removes it there and the registry row here).
+    const locked = this._busy || this._readOnly;
+    const badge = r.missing
+      ? `<span class="pill missing">missing in HA</span>`
+      : r.enabled
+        ? `<span class="pill confirmed">on</span>`
+        : `<span class="pill dismissed">off</span>`;
+    const parts = [
+      `<div class="card">`,
+      `<h3>${esc(r.name)}${badge}</h3>`,
+      `<div class="id">${esc(r.id)} · runs in Home Assistant</div>`,
+      r.description ? `<div class="lines">${esc(r.description)}</div>` : "",
+      r.last_fired
+        ? `<div class="lines">last fired ${esc(formatWhen(r.last_fired))}</div>`
+        : `<div class="lines">has not fired yet</div>`,
+    ];
+    if (r.missing)
+      parts.push(
+        `<div class="warn lines">Home Assistant no longer has this automation — deleted or renamed there. Delete forgets the stale row here too.</div>`,
+      );
+    if (this._refiningId === r.id) {
+      const draft = this._behRefineDrafts[r.id] ?? "";
+      parts.push(`<div class="refine-row">
+        <input class="beh-refine-input" value="${esc(draft)}" ${locked ? "disabled" : ""}
+          placeholder="tell me what to change — e.g. only weekdays, also dim the lamp…" />
+        <button data-act="beh-refine-send" data-id="${esc(r.id)}" ${locked ? "disabled" : ""}
+          title="Send the change request to the model">Send</button>
+      </div>`);
+    }
+    if (this._refinedNote && this._refinedNote.id === r.id)
+      parts.push(`<div class="lines">“${esc(this._refinedNote.text)}”</div>`);
+    parts.push(`<div class="row">
+      <button class="secondary" data-act="beh-refine" data-id="${esc(r.id)}" ${locked ? "disabled" : ""}
+        title="Rewrite the automation with the model — Create applies it">Refine</button>
+      <a class="secondary ha-link" href="/config/automation/edit/${encodeURIComponent(r.id)}"
+        target="_blank" rel="noopener">Open in HA</a>
+      <button class="danger" data-act="native-delete" data-id="${esc(r.id)}" ${locked ? "disabled" : ""}
+        title="Delete the automation in Home Assistant and forget it here">Delete</button>
+    </div></div>`);
+    return parts.join("");
   }
 
   async _loadMonitoring() {
@@ -1061,6 +1139,9 @@ class Phil9000Panel extends HTMLElement {
         type: "phil9000/behaviours",
       });
       this._behaviours = result.behaviours;
+      // Native automations: Home Assistant runs them; these rows are the
+      // shortcuts (state + entry points), joined server-side.
+      this._nativeAutomations = result.native_automations || [];
       this._meta = { path: result.path, observed_entities: result.observed_entities };
       this._error = null;
     } catch (err) {
@@ -1205,6 +1286,16 @@ class Phil9000Panel extends HTMLElement {
       if (!window.confirm(`Delete “${behaviour?.name || id}” permanently? This cannot be undone.`)) return undefined;
       return this._send({ type: "phil9000/delete_behaviour", behaviour_id: id });
     }
+    if (act === "native-delete") {
+      const row = (this._nativeAutomations || []).find((r) => r.id === id);
+      if (
+        !window.confirm(
+          `Delete “${row?.name || id}”? Home Assistant stops running it and PHIL9000 forgets it. This cannot be undone.`,
+        )
+      )
+        return undefined;
+      return this._send({ type: "phil9000/native_delete", automation_id: id });
+    }
     if (act === "edit-actions") {
       const behaviour = this._behaviours.find((b) => b.id === id);
       this._editing = id;
@@ -1309,16 +1400,17 @@ class Phil9000Panel extends HTMLElement {
         b.occurrences - a.occurrences,
     );
     // Two tabs, two homes: teaching demonstrations (rec- ids) live in the
-    // Record tab, nightly-analysis learning lives in Learn. Confirmed,
-    // dismissed — and candidate — rec- rows all show: the staged proposal
-    // lives only in the recording card (the native pipeline never writes a
-    // candidate to the engine), so here every recorded row is managed.
-    // A candidate rec- row can only be legacy state; Confirm re-enables it.
-    this._renderBehaviourList(
-      bodyRecord,
-      sorted.filter((b) => b.id.startsWith("rec-")),
-      "No recorded automations yet — press ● Record trigger to teach one.",
-    );
+    // Record tab, nightly-analysis learning lives in Learn. Created native
+    // automations head the Record list — Home Assistant runs them and this
+    // panel only shortcuts in. Legacy rec- engine rows (pre-migration
+    // leftovers) list below until they are deleted.
+    const native = this._nativeAutomations || [];
+    const legacyRec = sorted.filter((b) => b.id.startsWith("rec-"));
+    bodyRecord.innerHTML =
+      native.length || legacyRec.length
+        ? native.map((r) => this._nativeCard(r)).join("") +
+          legacyRec.map((b) => this._card(b)).join("")
+        : `<p class="empty">No recorded automations yet — press ● Record trigger to teach one.</p>`;
     this._renderBehaviourList(
       bodyLearn,
       sorted.filter((b) => !b.id.startsWith("rec-")),
