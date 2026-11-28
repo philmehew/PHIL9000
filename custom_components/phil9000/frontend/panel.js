@@ -521,7 +521,7 @@ class Phil9000Panel extends HTMLElement {
       .map((row) => {
         const mark = marks.get(`${row.at}|${row.entity_id}`);
         return `<li>
-          ${mark ? `<span class="rec-mark ${mark}" title="captured as a recorded ${mark}">${mark === "trigger" ? "●" : "⚡"}</span>` : '<span class="rec-mark"></span>'}
+          ${mark ? `<span class="rec-mark ${mark}" title="captured as a recorded ${mark}">${mark === "trigger" ? "●" : "⚡"}</span>` : ""}
           <span class="act-time">${esc(formatClock(row.at))}</span>
           <span class="act-entity">${esc(row.entity_id)}</span>
           <span class="act-change">${
