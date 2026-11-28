@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.11.0 — 2026-11-28
+
+### Record fixes: sensor-proof action capture + clear-all
+
+- **Action-mode capture now respects what a demonstration can be.** Live
+  testing filled the Recorded actions list with sensor data: while the user
+  demonstrated real devices, every chatty sensor and presence change was
+  captured too (action mode deliberately also captures *unobserved*
+  entities, but until now that widened the net to every domain). Sensing-only
+  domains — sensor, binary_sensor, device_tracker, person, event presses,
+  sun/weather/update and friends — are never replayable actions, so they are
+  now skipped (allow-by-default remains for unknown domains, and trigger
+  capture is untouched: sensing is what triggers are made of).
+  `state_to_action` gained the same guard so sessions recorded before this
+  release cannot direct-save into nonexistent services.
+- **Clear all, per bucket.** The Recorded triggers and Recorded actions
+  headings gained a *clear all* button (with confirm), and
+  `phil9000/record_clear` accepts an optional `kind` to empty one capture
+  list without disarming the session — much faster than pruning row by row
+  after a noisy recording.
+
 ## v0.10.1 — 2026-11-28
 
 ### Fix: virtual `button.*` entities are no longer observed as presses

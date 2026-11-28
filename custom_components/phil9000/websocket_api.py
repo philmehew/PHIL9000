@@ -556,15 +556,23 @@ def async_setup(hass: HomeAssistant) -> None:
         runtime.push_recording()
         connection.send_result(msg["id"], runtime.recording.to_dict())
 
-    @websocket_api.websocket_command({"type": "phil9000/record_clear"})
+    @websocket_api.websocket_command(
+        {
+            "type": "phil9000/record_clear",
+            vol.Optional("kind"): vol.In(["trigger", "action"]),
+        }
+    )
     @websocket_api.async_response
     async def handle_record_clear(
         hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
     ) -> None:
-        """Discard the recording session."""
+        """Discard the recording session — or one capture bucket when kind is given."""
         if (runtime := _require(hass, connection, msg, admin=True)) is None:
             return
-        runtime.recording.clear()
+        if "kind" in msg:
+            runtime.recording.clear_kind(msg["kind"])  # panel clear-all
+        else:
+            runtime.recording.clear()
         await runtime.async_persist_recording(hass)
         runtime.push_recording()
         connection.send_result(msg["id"], runtime.recording.to_dict())

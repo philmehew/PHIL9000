@@ -13,6 +13,7 @@ from custom_components.phil9000.recording import (
     RecordingSession,
     build_recording_prompt,
     direct_behaviour,
+    is_actionable_capture,
     parse_automation_reply,
     proposal_to_behaviour,
     state_to_action,
@@ -450,3 +451,56 @@ def test_parser_keeps_exact_event_types() -> None:
     assert result is not None and result.proposal is not None
     assert result.proposal["steps"][0]["to_state"] == "toggle"
     assert result.warnings == []
+
+
+# -- action-capture domain rule (sensors are not demonstrations) ------------
+
+
+def test_sensing_domains_are_never_actionable() -> None:
+    for entity_id in [
+        "sensor.workbench_power",
+        "binary_sensor.office_motion",  # presence/motion chatter during a demo
+        "device_tracker.phone",
+        "person.gemma",
+        "event.front_room_remote_action",  # presses are triggers, not actions
+        "sun.sun",
+        "update.home_assistant",
+        "weather.home",
+    ]:
+        assert not is_actionable_capture(entity_id), entity_id
+
+
+def test_actuator_domains_are_actionable_including_unobserved() -> None:
+    # The action-mode widening exists for devices outside the observe list —
+    # anything a human can deliberately set must stay demonstrable.
+    for entity_id in [
+        "light.desk",
+        "switch.kettle",
+        "media_player.tv",
+        "climate.bedroom",
+        "cover.blinds",
+        "lock.front_door",
+        "scene.movie",  # not in OBSERVABLE_DOMAINS at all
+        "vacuum.robot",
+        "input_boolean.flag",
+        "some_custom_thing.device",  # unknown domains stay open, like detection
+    ]:
+        assert is_actionable_capture(entity_id), entity_id
+
+
+def test_sensing_states_never_map_to_a_service() -> None:
+    # Guards sessions recorded before capture learned to skip sensing domains:
+    # no binary_sensor.turn_on service exists, so a direct save must refuse.
+    assert state_to_action("binary_sensor.office_motion", "on") is None
+    assert state_to_action("device_tracker.phone", "home") is None
+    assert state_to_action("event.front_room_remote_action", "toggle") is None
+
+
+def test_clear_kind_empties_one_bucket_without_touching_the_rest() -> None:
+    session = _session()
+    assert session.clear_kind("trigger") == 2
+    assert session.triggers == []
+    assert [i.entity_id for i in session.actions] == [DESK]  # actions survive
+    assert session.mode == "action" and session.notes == "weekdays only"
+    assert session.clear_kind("trigger") == 0  # idempotent
+    assert session.clear_kind("action") == 1

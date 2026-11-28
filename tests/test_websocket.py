@@ -650,6 +650,13 @@ async def test_record_flow_capture_prune_notes_and_persist(
 
     # switch.desk is not an observed entity — actions capture it anyway.
     _fire_state_changed(hass, "switch.desk", "off", "on", datetime(2026, 11, 25, 18, 2, tzinfo=UTC))
+    # But action capture respects what a demonstration can be: sensing-only
+    # domains never fill the list, observed or not (live-report bug: an action
+    # recording "filled with sensor data").
+    _fire_state_changed(
+        hass, "sensor.workbench_power", "low", "high", datetime(2026, 11, 25, 18, 2, 30, tzinfo=UTC)
+    )
+    _fire_state_changed(hass, OFFICE, "on", "off", datetime(2026, 11, 25, 18, 2, 40, tzinfo=UTC))
     await hass.async_block_till_done()
     out = await _send(client, 5, {"type": "phil9000/record_status"})
     assert [i["entity_id"] for i in out["result"]["actions"]] == ["switch.desk"]
@@ -676,6 +683,31 @@ async def test_record_flow_capture_prune_notes_and_persist(
 
     out = await _send(client, 9, {"type": "phil9000/record_clear"})
     assert out["result"]["triggers"] == [] and out["result"]["mode"] is None
+
+
+async def test_record_clear_kind_empties_only_its_bucket(
+    hass: HomeAssistant, hass_ws_client
+) -> None:
+    await setup_entry(hass)
+    client = await hass_ws_client(hass)
+    assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True
+
+    await _send(client, 2, {"type": "phil9000/record_mode", "mode": "trigger"})
+    _fire_state_changed(hass, OFFICE, "off", "on", datetime(2026, 11, 25, 18, 0, tzinfo=UTC))
+    _fire_state_changed(hass, KITCHEN, "off", "on", datetime(2026, 11, 25, 18, 1, tzinfo=UTC))
+    await hass.async_block_till_done()
+    await _send(client, 3, {"type": "phil9000/record_mode", "mode": "action"})
+    _fire_state_changed(hass, "switch.desk", "off", "on", datetime(2026, 11, 25, 18, 2, tzinfo=UTC))
+    await hass.async_block_till_done()
+
+    out = await _send(client, 4, {"type": "phil9000/record_clear", "kind": "trigger"})
+    assert out["success"] is True
+    assert out["result"]["triggers"] == []
+    assert [i["entity_id"] for i in out["result"]["actions"]] == ["switch.desk"]
+    assert out["result"]["mode"] == "action"  # the session keeps running
+
+    out = await _send(client, 5, {"type": "phil9000/record_clear", "kind": "everything"})
+    assert out["success"] is False  # schema rejects anything but a bucket
 
 
 async def test_subscribe_recording_pushes_snapshots(hass: HomeAssistant, hass_ws_client) -> None:

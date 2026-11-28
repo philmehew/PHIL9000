@@ -56,7 +56,7 @@ from .models import (
     BehaviourStep,
     Observation,
 )
-from .recording import RecordingSession
+from .recording import RecordingSession, is_actionable_capture
 from .subscriptions import Subscriptions, registry_is_noise
 from .yaml_store import AnalysisLogStore, BehaviourStore, EventRingStore, RecordingStore
 
@@ -688,6 +688,14 @@ def _capture_recording(
     Saved immediately with the push: a crash mid-demonstration must not
     lose what the user deliberately showed it.
     """
+    if kind == "action" and not is_actionable_capture(observation.entity_id):
+        # Sensing-only domains (temperature, motion, doors, presence) and the
+        # press stream are never a demonstrated action — nothing replays them,
+        # and while the user demonstrates real devices they would bury the
+        # capture list in noise (live report: action recording "filled with
+        # sensor data"). Trigger capture is untouched: sensing is what
+        # triggers are made of.
+        return
     if not skip_noise and is_feed_noise(
         {"old_state": observation.old_state, "new_state": observation.new_state}
     ):

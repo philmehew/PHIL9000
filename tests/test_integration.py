@@ -410,9 +410,11 @@ async def test_recording_captures_observed_triggers_and_any_actions(
     _fire_state_changed(
         hass, "switch.desk", "off", "on", datetime(2026, 11, 25, 18, 2, tzinfo=UTC)
     )  # the point of action mode: unobserved target devices count too
-    _fire_state_changed(hass, OFFICE, "on", "off", datetime(2026, 11, 25, 18, 3, tzinfo=UTC))
+    _fire_state_changed(
+        hass, OFFICE, "on", "off", datetime(2026, 11, 25, 18, 3, tzinfo=UTC)
+    )  # but sensing domains are never a demonstrated action
     await hass.async_block_till_done()
-    assert [i.entity_id for i in runtime.recording.actions] == ["switch.desk", OFFICE]
+    assert [i.entity_id for i in runtime.recording.actions] == ["switch.desk"]
 
     # Nothing armed: plain events are not captured.
     runtime.recording.set_mode("off")
@@ -432,9 +434,15 @@ async def test_action_capture_never_leaks_into_detection(hass: HomeAssistant) ->
     runtime.recording.clear()  # shared phpc config dir: known starting state
     runtime.recording.set_mode("action")
     await fire_evening(hass, day=25)  # office observed, kitchen excluded
+    _fire_state_changed(
+        hass, "switch.desk", "off", "on", datetime(2026, 11, 25, 18, 30, tzinfo=UTC)
+    )  # a capturable unobserved target: still must not reach the engine
+    await hass.async_block_till_done()
 
     assert detections == []  # the excluded step never reached the engine
-    assert [i.entity_id for i in runtime.recording.actions] == [OFFICE, KITCHEN]
+    # Sensing domains (office, kitchen) are no longer captured as actions at
+    # all; the capturable one proves capture still happens without detection.
+    assert [i.entity_id for i in runtime.recording.actions] == ["switch.desk"]
 
 
 async def test_recording_survives_entry_reload(hass: HomeAssistant) -> None:
@@ -724,3 +732,48 @@ async def test_state_triggers_are_never_attached(hass: HomeAssistant, monkeypatc
 
     await setup_entry(hass, data={CONF_ENTITIES: ["event"]})
     assert [c["type"] for c in attached] == ["action"]
+
+
+async def test_press_is_not_a_demonstrated_action(hass: HomeAssistant, monkeypatch) -> None:
+    """Armed for actions, a button firing must not pollute the capture list."""
+    import custom_components.phil9000.device_triggers as press_watcher
+
+    device_id = await _make_remote(hass)
+    attached: dict = {}
+
+    async def fake_get(hass_, automation_type, device_ids=None):  # noqa: ANN001, ARG001
+        return {
+            device_id: [
+                {
+                    "platform": "device",
+                    "domain": "mqtt",
+                    "device_id": device_id,
+                    "type": "action",
+                    "subtype": "toggle",
+                }
+            ]
+        }
+
+    async def fake_attach(hass_, config, action, trigger_info):  # noqa: ANN001, ARG001
+        attached["fire"] = action
+        return lambda: None
+
+    monkeypatch.setattr(press_watcher.device_automation, "async_get_device_automations", fake_get)
+    monkeypatch.setattr(press_watcher.device_trigger_platform, "async_attach_trigger", fake_attach)
+
+    await setup_entry(hass, data={CONF_ENTITIES: ["event"]})
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+
+    # Trigger mode: the press belongs (this is the v0.9/v0.10 feature).
+    runtime.recording.set_mode("trigger")
+    await attached["fire"]()
+    await hass.async_block_till_done()
+    assert [i.entity_id for i in runtime.recording.triggers] == ["event.front_room_remote_action"]
+
+    # Action mode: a press is not something the automation could replay.
+    runtime.recording.set_mode("action")
+    await attached["fire"]()
+    await hass.async_block_till_done()
+    assert runtime.recording.actions == []

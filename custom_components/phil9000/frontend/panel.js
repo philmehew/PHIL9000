@@ -186,6 +186,11 @@ const STYLE = `
     .rec-heading { font-size: 12px; font-weight: 500; text-transform: uppercase;
                    letter-spacing: .05em; color: var(--secondary-text-color);
                    margin: 10px 0 4px; }
+    .rec-heading .clear-all { float: right; background: none; border: none;
+                   color: var(--secondary-text-color); cursor: pointer;
+                   font-size: 11px; padding: 0 2px; text-transform: none;
+                   letter-spacing: 0; }
+    .rec-heading .clear-all:hover { color: var(--error-color); }
     .rec-list { list-style: none; margin: 0; padding: 0; font-size: 13px;
                 max-height: 190px; overflow-y: auto; }
     .rec-list li { display: flex; gap: 10px; padding: 3px 0;
@@ -666,14 +671,22 @@ class Phil9000Panel extends HTMLElement {
       (items || []).length
         ? `<ul class="rec-list">${items.map((i) => itemRow(i, kind)).join("")}</ul>`
         : `<div class="rec-hint">nothing captured yet</div>`;
+    const heading = (label, items, kind) =>
+      `<div class="rec-heading">${label}${
+        (items || []).length && !this._readOnly
+          ? `<button class="clear-all" data-act="rec-clear-kind" data-kind="${kind}"
+               ${this._busy ? "disabled" : ""}
+               title="Remove every recorded ${kind}">clear all</button>`
+          : ""
+      }</div>`;
     const notes = this._notesDraft !== null ? this._notesDraft : s.notes || "";
     let html = `<div class="rec-card">`;
     if (mode === "trigger")
       html += `<div class="running">Recording triggers — go and do the thing that should set the automation off.</div>`;
     if (mode === "action")
       html += `<div class="running">Recording actions — now change what the automation should replay later.</div>`;
-    html += `<div class="rec-heading">Recorded triggers</div>${list(s.triggers, "trigger")}`;
-    html += `<div class="rec-heading">Recorded actions</div>${list(s.actions, "action")}`;
+    html += `${heading("Recorded triggers", s.triggers, "trigger")}${list(s.triggers, "trigger")}`;
+    html += `${heading("Recorded actions", s.actions, "action")}${list(s.actions, "action")}`;
     html += `<div class="rec-heading">Notes for the proposal</div>
       <textarea id="rec-notes" class="rec-notes" ${locked ? "disabled" : ""}
         placeholder="What should the LLM know? e.g. weekdays only; dim the strip to 30% warm…">${esc(notes)}</textarea>
@@ -961,6 +974,11 @@ class Phil9000Panel extends HTMLElement {
     }
     if (act === "rec-save") return this._recordSave(false);
     if (act === "rec-save-direct") return this._recordSave(true);
+    if (act === "rec-clear-kind") {
+      const label = btn.dataset.kind === "trigger" ? "triggers" : "actions";
+      if (!window.confirm(`Remove all recorded ${label}?`)) return undefined;
+      return this._recordSend({ type: "phil9000/record_clear", kind: btn.dataset.kind });
+    }
     if (act === "rec-clear") {
       if (!window.confirm("Discard the recorded demonstration?")) return undefined;
       return this._recordClear();

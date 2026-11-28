@@ -136,10 +136,14 @@ user-editable and versionable. Observation data itself stays in HA's recorder.
 - **Record — teach a rule by demonstration.** Press **● Record trigger** by the feed
   title and do the thing (motion, a switch, a door — anything the feed sees); press
   **● Record action** and then change what the automation should replay later (the
-  target device does *not* need to be observed — action capture takes every real state
-  change). Captured rows appear under **Recorded triggers** / **Recorded actions**
-  headings, marked with ●/⚡ in the feed itself; remove anything irrelevant with × and
-  add **notes** the model should know ("weekdays only", "dim it to 30% warm"). Then
+  target device does *not* need to be observed — but capture only keeps things a
+  replay makes sense for: actuators like lights, switches, media players, covers…
+  sensing-only domains — temperature, motion, presence, button presses — are never
+  demonstrated *actions* and stay out of the list). Captured rows appear under
+  **Recorded triggers** / **Recorded actions**
+  headings, marked with ●/⚡ in the feed itself; remove anything irrelevant with ×,
+  sweep a whole list with **clear all**, and add **notes** the model should know
+  ("weekdays only", "dim it to 30% warm"). Then
   **✨ Propose automation** asks the LLM to generalise the demonstration into a full
   automation (steps, gaps, schedule, service calls enriched from your notes); refine it
   through the chat box ("actually, only weekdays") until it's right, and **✔ Create

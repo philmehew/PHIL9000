@@ -42,6 +42,40 @@ _NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 # to_state wildcard: match any new state (entities whose state never repeats).
 ANY_CHANGE = "*"
 
+# Domains that only *sense* the world (or are press streams). A change here
+# is never a demonstration of an action: nobody replays "temperature was
+# 22.5" or "the door sensor read on", so action-mode capture skips them even
+# for unobserved entities — otherwise a recording session fills with sensor
+# chatter while the user is busy demonstrating real devices. Triggers are
+# unaffected: sensing domains are exactly what trigger capture is for.
+SENSING_DOMAINS = frozenset(
+    {
+        "assist_satellite",
+        "binary_sensor",
+        "camera",
+        "date",
+        "datetime",
+        "device_tracker",
+        "event",
+        "image",
+        "location",
+        "person",
+        "sensor",
+        "stt",
+        "sun",
+        "time",
+        "tts",
+        "update",
+        "wake_word",
+        "weather",
+    }
+)
+
+
+def is_actionable_capture(entity_id: str) -> bool:
+    """Whether a state change to entity_id may be captured as a demonstrated action."""
+    return entity_id.partition(".")[0] not in SENSING_DOMAINS
+
 
 def _looks_like_timestamp(state: str) -> bool:
     """True for datetime-shaped states (input_button helpers report press time)."""
@@ -132,6 +166,13 @@ class RecordingSession:
                 del bucket[index]
                 return True
         return False
+
+    def clear_kind(self, kind: str) -> int:
+        """Empty one capture bucket (the panel's clear-all); rows removed."""
+        bucket = self.triggers if kind == "trigger" else self.actions
+        count = len(bucket)
+        bucket.clear()
+        return count
 
     def add_turn(self, role: str, text: str) -> None:
         self.conversation.append({"role": role, "text": text})
@@ -597,6 +638,11 @@ _DOMAIN_STATE_SERVICES: dict[str, dict[str, str]] = {
 def state_to_action(entity_id: str, to_state: str) -> BehaviourAction | None:
     """Best mechanical service call to bring entity_id to to_state (None if none)."""
     domain = entity_id.partition(".")[0]
+    if domain in SENSING_DOMAINS:
+        # No service can push a sensor back to a value — even an on/off
+        # binary state (binary_sensor.turn_on does not exist). Guards
+        # sessions recorded before action capture learned to skip these.
+        return None
     if domain == "input_button":
         # A helper button's state is the press time: replaying it means pressing.
         return BehaviourAction(domain=domain, service="press", entity_id=entity_id)
