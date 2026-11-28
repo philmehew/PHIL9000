@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.11.1 — 2026-11-28
+
+### Record notes auto-save — no "Save notes" button any more
+
+Notes were only persisted when you pressed **Save notes**, so notes typed
+and then sent straight to **✨ Propose automation** were silently ignored
+by the model (the server reads notes off the session, not the message).
+The textarea now saves itself:
+
+- on **focus-out** (clicking or tabbing away — including onto any button,
+  since focus leaves the textarea before a click lands);
+- before **Propose/Refine** runs, as a belt-on-the-autosave guarantee;
+- best-effort when the **panel unmounts** (navigating away keeps them; a
+  browser reload at that exact moment still drops an unfocused draft).
+
+Saves are change-detected, so idle focus changes cost nothing. The
+redundant **Save notes** button is gone; the heading now reads "Notes for
+the proposal (auto-saved)".
+
 ## v0.11.0 — 2026-11-28
 
 ### Record fixes: sensor-proof action capture + clear-all

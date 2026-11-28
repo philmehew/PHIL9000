@@ -306,6 +306,12 @@ class Phil9000Panel extends HTMLElement {
       if (ev.target.id === "rec-notes") this._notesDraft = ev.target.value;
       if (ev.target.classList.contains("refine-input")) this._refineDraft = ev.target.value;
     });
+    // Notes are saved as you go: clicking/tabbing out of the textarea
+    // commits them (blur does not bubble; focusout does — the shadow tree
+    // listens on itself). The old "Save notes" button became redundant.
+    this.shadow.addEventListener("focusout", (ev) => {
+      if (ev.target.id === "rec-notes") this._flushNotes();
+    });
     this.shadow.addEventListener("change", (ev) => {
       const box = ev.target.closest("input[data-act='set-observed']");
       if (box) {
@@ -395,6 +401,10 @@ class Phil9000Panel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    // Notes typed but never focused-out are still the user's intent: flush
+    // best-effort — the shared websocket usually outlives panel navigation
+    // (a browser reload drops it, as everything ephemeral does).
+    this._flushNotes();
     (this._unsubscribes || []).forEach((promise) => {
       promise.then((unsub) => unsub && unsub()).catch(() => {});
     });
@@ -584,10 +594,25 @@ class Phil9000Panel extends HTMLElement {
     });
   }
 
-  _recordNotes() {
+  _flushNotes() {
+    // Persist the notes textarea if it differs from the server snapshot.
+    // Fired on focus-out, before Propose/Refine (the server reads notes off
+    // the session, not the message) and on panel unload; idempotent.
+    if (!this._hass || !this._hass.connection || this._readOnly) return Promise.resolve();
     const el = this.shadow.querySelector("#rec-notes");
+    const text = el ? el.value : this._notesDraft;
+    if (text === null || text === undefined) return Promise.resolve();
+    const saved = (this._recording && this._recording.notes) || "";
+    if (text.trim() === saved) return Promise.resolve();
     this._notesDraft = null;
-    return this._recordSend({ type: "phil9000/record_notes", notes: el ? el.value : "" });
+    return this._hass.connection
+      .sendMessagePromise({ type: "phil9000/record_notes", notes: text })
+      .then((result) => {
+        if (result) this._recording = result;
+      })
+      .catch(() => {
+        /* next flush or Save-on-blur will retry; nothing catastrophic */
+      });
   }
 
   async _recordPropose(message) {
@@ -595,6 +620,9 @@ class Phil9000Panel extends HTMLElement {
     this._error = null;
     this._renderRecording();
     try {
+      // Belt on top of the focus-out autosave: never let typed-but-unfocused
+      // notes be silently ignored by the model.
+      await this._flushNotes();
       await this._hass.connection.sendMessagePromise(
         message
           ? { type: "phil9000/record_refine", message }
@@ -687,10 +715,9 @@ class Phil9000Panel extends HTMLElement {
       html += `<div class="running">Recording actions — now change what the automation should replay later.</div>`;
     html += `${heading("Recorded triggers", s.triggers, "trigger")}${list(s.triggers, "trigger")}`;
     html += `${heading("Recorded actions", s.actions, "action")}${list(s.actions, "action")}`;
-    html += `<div class="rec-heading">Notes for the proposal</div>
+    html += `<div class="rec-heading">Notes for the proposal (auto-saved)</div>
       <textarea id="rec-notes" class="rec-notes" ${locked ? "disabled" : ""}
-        placeholder="What should the LLM know? e.g. weekdays only; dim the strip to 30% warm…">${esc(notes)}</textarea>
-      <div class="row"><button class="secondary" data-act="rec-notes-save" ${locked ? "disabled" : ""}>Save notes</button></div>`;
+        placeholder="What should the LLM know? e.g. weekdays only; dim the strip to 30% warm…">${esc(notes)}</textarea>`;
     if (s.proposal) html += this._proposalCard(s.proposal);
     const busy = locked || this._proposing;
     html += `<div class="row">
@@ -964,7 +991,6 @@ class Phil9000Panel extends HTMLElement {
         kind: btn.dataset.kind,
         item_id: btn.dataset.item,
       });
-    if (act === "rec-notes-save") return this._recordNotes();
     if (act === "rec-propose") return this._recordPropose(null);
     if (act === "rec-refine") {
       const input = this.shadow.querySelector(".refine-input");
