@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.14.12 — 2026-11-28
+
+### Refine button wording
+
+- The proposal card's **Refine automation** button is now just **Refine**
+  (the refine input's placeholder wording follows).
+
 ## v0.14.11 — 2026-11-28
 
 ### Proposals appear only after Create
