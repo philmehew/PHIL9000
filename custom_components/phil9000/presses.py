@@ -1,0 +1,91 @@
+"""Naming and filtering rules for presses delivered by device triggers.
+
+Pure Python — no Home Assistant imports (guarded by tests/test_purity.py).
+
+Legacy button devices (MQTT/Zigbee2MQTT remotes, older ZHA and deconz
+devices) deliver presses through Home Assistant's *device-trigger* platform —
+the mechanism automations use — rather than the state machine or the event
+bus. PHIL9000 attaches to those triggers (see device_triggers.py) and needs a
+stable identity for them, because presses have no entity: they become
+pseudo ``event.<device>_<action>`` rows, so the observable ``event`` domain,
+the panel, Record, detection and the digest all treat a legacy press exactly
+like a native event entity.
+
+Naming mirrors what integrations do when they *do* expose event entities:
+MQTT-style remotes report one stream of typed actions ("the action entity"),
+while button-per-subtype platforms (ZHA, deconz, Shelly) report one identity
+per button with the press kind as the event type.
+"""
+
+from __future__ import annotations
+
+import re
+
+# Trigger types worth observing: deliberate human actions on a device.
+# Compared as word-prefixes, so "button_short_press", "double_tap",
+# "rotate_left", "gesture_swipe" all match. State-ish triggers
+# ("turned_on", "changed_states") and sensor events a motion sensor exposes
+# as triggers (already covered by the sensor's state changes) do not.
+PRESS_HINTS = (
+    "action",
+    "press",
+    "tap",
+    "click",
+    "hold",
+    "rotat",
+    "shake",
+    "flip",
+    "swipe",
+    "gesture",
+    "drag",
+    "toggle",
+    "knob",
+    "dial",
+    "long",
+    "short",
+    "double",
+    "triple",
+    "multi",
+    "button",
+)
+
+# Whole-string exclusions: power/state triggers that duplicate plain state
+# changes and would bury real presses.
+STATE_TRIGGER_TYPES = frozenset({"changed_states", "turned_on", "turned_off", "is_on", "is_off"})
+
+
+def _words(text: str) -> list[str]:
+    return [word for word in re.split(r"[_\s\-]+", text.lower()) if word]
+
+
+def is_press_trigger(trigger_type: str, subtype: str = "") -> bool:
+    """Whether a device trigger describes a human action worth observing."""
+    text = f"{trigger_type} {subtype}".strip().lower()
+    if not text or trigger_type.lower() in STATE_TRIGGER_TYPES:
+        return False
+    return any(word.startswith(hint) for word in _words(text) for hint in PRESS_HINTS)
+
+
+def slugify(name: str) -> str:
+    """Entity-id-safe slug: "Front Room Remote" -> "front_room_remote"."""
+    return re.sub(r"[^a-z0-9]+", "_", (name or "").lower()).strip("_")
+
+
+def press_identity(device_name: str, trigger_type: str, subtype: str = "") -> tuple[str, str]:
+    """``(entity_id, event_type)`` for one device-trigger firing.
+
+    ``trigger_type == "action"`` is the MQTT/Zigbee2MQTT shape, where the
+    *subtype* is the action itself (``toggle``, ``press_middle``): the device
+    gets one identity ``event.<device>_action`` and the subtype is the event
+    type — exactly how Zigbee2MQTT names its native event entities.
+    Everything else (``button_short_press`` + ``button_1`` in ZHA, deconz,
+    Shelly) is per-button: the subtype names the button, the type (minus its
+    boilerplate prefix) names the press kind.
+    """
+    base = slugify(device_name) or "device"
+    ttype = (trigger_type or "").lower()
+    if ttype == "action":
+        return f"event.{base}_action", subtype or "action"
+    event_type = re.sub(r"^(?:remote_)?(?:button_)+", "", ttype) or subtype or "press"
+    entity_id = f"event.{base}_{slugify(subtype or ttype)}"
+    return entity_id, event_type

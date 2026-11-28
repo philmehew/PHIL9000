@@ -67,6 +67,15 @@ user-editable and versionable. Observation data itself stays in HA's recorder.
   (`phil9000/events_ring.yaml`, last 1000 firings) for the feed and the digest.
   Chatty producer (a camera's motion events, a wake word)? Mute its entity with ⊘ —
   muting hides the history it left behind as well.
+  **Legacy device-trigger buttons work too, with no setup at all**: remotes that
+  deliver presses through HA's device-trigger platform instead of event entities
+  (MQTT/Zigbee2MQTT remotes paired before event entities existed, older ZHA/deconz)
+  are attached at startup exactly the way automations attach to them, and each press
+  arrives as `event.<device>_action` (MQTT-style) or `event.<device>_<button>` —
+  same feed, same Record capture, same engine. Nothing per-button to configure;
+  enabling an integration's native event entities simply retires the synthesized
+  name. Only press-like triggers are attached (no `turned_on`/`changed_states`
+  duplication of plain state changes).
 
 - **Noisy entity? Mute it.** Every activity row has a ⊘ button: the entity is added to
   the integration's exclusion list (persisted), stops being observed immediately — no

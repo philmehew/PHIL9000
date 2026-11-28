@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.10.0 — 2026-11-28
+
+### Every button is now visible — including legacy device-trigger remotes
+
+- Remotes that deliver presses through Home Assistant's **device-trigger
+  platform** rather than event entities (MQTT/Zigbee2MQTT remotes paired
+  before event entities existed, older ZHA/deconz devices) are now observed
+  with **zero per-device setup**: at startup PHIL9000 enumerates device
+  triggers and attaches to every press-like one — exactly the mechanism
+  automations use — and rescans (debounced) when devices or entities come
+  and go. A press arrives as `event.<device>_action` (MQTT-style, one
+  identity per remote, subtype as the event type) or
+  `event.<device>_<button>` (button-per-subtype platforms), flowing into
+  the same ring, feed, Record and detection pipeline as native event
+  entities. Devices that expose real event entities are skipped, so
+  enabling that option cleanly retires the synthesized name.
+- Only human-action triggers attach (`action`, `*_press`, `*_tap`, `shake`,
+  `rotate`, `gesture`, …); state-shaped triggers (`turned_on`,
+  `changed_states`) never duplicate plain state changes. Naming and
+  filtering live in the pure module `presses.py`.
+- The **analysis agent picker** now prefers task agents: when any
+  `ai_task.*` entity exists the options form lists only those (HA validates
+  the reply against PHIL9000's schema before we parse it); conversation
+  agents appear only when no task agent exists, and a previously saved
+  conversation agent always stays selectable.
+
 ## v0.9.1 — 2026-11-28
 
 ### Helper domains tell each other apart

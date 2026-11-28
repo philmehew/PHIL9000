@@ -13,6 +13,7 @@ from custom_components.phil9000.const import (
     CONF_EXCLUDE_ENTITIES,
     DEFAULT_OBSERVABLE_DOMAINS,
     DOMAIN,
+    OPTION_AGENT_ID,
     OPTION_ANALYSIS_DAYS,
     OPTION_ANALYSIS_ENABLED,
     OPTION_COOLDOWN_DEFAULT,
@@ -198,3 +199,51 @@ async def test_options_flow_rejects_bad_custom_prompts(hass: HomeAssistant) -> N
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options[OPTION_CUSTOM_PROMPT] is None
+
+
+# -- the analysis agent picker --------------------------------------------------
+
+
+def _agent_field(result):
+    schema = result["data_schema"]
+    for key, validator in schema.schema.items():
+        name = key if isinstance(key, str) else key.schema
+        if name == OPTION_AGENT_ID:
+            return validator
+    raise AssertionError("no agent_id field on the options form")
+
+
+async def test_agent_picker_prefers_task_agents(hass: HomeAssistant) -> None:
+    seed_behaviours(hass, end_of_work_day())
+    entry = await setup_entry(hass)
+    hass.states.async_set("conversation.default", "0", {})
+    hass.states.async_set("ai_task.openai", "unknown", {})
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    config = _agent_field(result).config
+    assert config["domain"] == ["ai_task"]  # conversation hidden while a task agent exists
+
+
+async def test_agent_picker_falls_back_to_conversation(hass: HomeAssistant) -> None:
+    seed_behaviours(hass, end_of_work_day())
+    entry = await setup_entry(hass)
+    hass.states.async_set("conversation.default", "0", {})
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    config = _agent_field(result).config
+    assert config["domain"] == ["conversation"]
+
+
+async def test_agent_picker_keeps_a_saved_conversation_agent(hass: HomeAssistant) -> None:
+    seed_behaviours(hass, end_of_work_day())
+    entry = await setup_entry(hass, options={OPTION_AGENT_ID: "conversation.default"})
+    hass.states.async_set("conversation.default", "0", {})
+    hass.states.async_set("ai_task.openai", "unknown", {})
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    config = _agent_field(result).config
+    # The saved value stays selectable even though task agents now win.
+    listed = sorted(
+        e if isinstance(e, str) else e.get("entity", str(e)) for e in config["include_entities"]
+    )
+    assert listed == ["ai_task.openai", "conversation.default"]

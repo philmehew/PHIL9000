@@ -72,6 +72,8 @@ __all__ = [
 ]
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import Event, HomeAssistant, ServiceCall
 
@@ -187,8 +189,6 @@ class Phil9000Runtime:
         if self._save_pending:
             return
         self._save_pending = True
-        from datetime import datetime  # function-local: purity guard
-
         from homeassistant.helpers.event import (  # function-local: purity guard
             async_call_later,
         )
@@ -204,8 +204,6 @@ class Phil9000Runtime:
         if self._event_save_pending:
             return
         self._event_save_pending = True
-        from datetime import datetime  # function-local: purity guard
-
         from homeassistant.helpers.event import (  # function-local: purity guard
             async_call_later,
         )
@@ -290,6 +288,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # the detection engine and the analysis digest.
     unsub_events = hass.bus.async_listen("event", _event_bus_handler(hass, entry, runtime))
     entry.async_on_unload(unsub_events)
+    # Legacy button devices (MQTT/Z2M remotes, older ZHA/deconz) deliver
+    # presses through the device-trigger platform — no bus event, no state
+    # change. Attach the way automations do so every button is visible with
+    # zero per-device setup (see device_triggers.py and presses.py).
+    from homeassistant.util import dt as dt_util  # function-local: purity guard
+
+    from .device_triggers import async_start_press_watch  # function-local: purity guard
+
+    async def _handle_trigger_press(entity_id: str, event_name: str) -> None:
+        if not runtime.subscriptions.matches(entity_id, runtime.is_noise):
+            return
+        _ingest_press(hass, entry, runtime, entity_id, event_name, dt_util.utcnow())
+
+    stop_press_watch = await async_start_press_watch(hass, _handle_trigger_press)
+    entry.async_on_unload(stop_press_watch)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
     behaviour_id_schema = vol.Schema({vol.Required(ATTR_BEHAVIOUR_ID): str})
@@ -570,6 +583,43 @@ def _advance_engine(
                 hass.async_create_task(_notify_suggestion(hass, entry, behaviour))
 
 
+def _ingest_press(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    runtime: Phil9000Runtime,
+    entity_id: str,
+    event_name: str,
+    when: datetime,
+) -> None:
+    """Feed one press (event entity or legacy device trigger) into everything.
+
+    Ring buffer (history), live feed, recording capture and the detection
+    engine, with ``new_state = event type`` (single/double/toggle/…).
+    """
+    observation = Observation(
+        entity_id=entity_id,
+        new_state=event_name,
+        old_state=None,  # an event has no previous state
+        timestamp=when,
+    )
+    row = {
+        "entity_id": entity_id,
+        "at": observation.timestamp.isoformat(),
+        "old_state": None,
+        "new_state": event_name,
+        "event": True,
+    }
+    runtime.event_rows.append(row)
+    del runtime.event_rows[:-EVENT_RING_LIMIT]
+    runtime.schedule_event_save(hass)
+    _push_activity_row(runtime, row)
+    if runtime.recording.mode is not None:
+        # Presses are always real activity: skip the state-transition
+        # noise rules (there is no previous state to compare against).
+        _capture_recording(hass, runtime, runtime.recording.mode, observation, skip_noise=True)
+    _advance_engine(hass, entry, runtime, observation)
+
+
 def _event_bus_handler(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -579,9 +629,7 @@ def _event_bus_handler(
 
     HA's event-entity contract fires a bus event of type "event" carrying
     ``{entity_id, event_type}`` — the press never touches the state machine,
-    so this listener is the only way PHIL9000 can see it. Rows go to the
-    ring buffer (history), the live feed, recording capture and the engine,
-    with ``new_state = event_type`` (single/double/toggle/…).
+    so this listener is the only way PHIL9000 can see it.
     """
     from homeassistant.core import callback  # function-local: purity guard
 
@@ -596,28 +644,7 @@ def _event_bus_handler(
             return
         if not runtime.subscriptions.matches(entity_id, runtime.is_noise):
             return
-        observation = Observation(
-            entity_id=entity_id,
-            new_state=event_name,
-            old_state=None,  # an event has no previous state
-            timestamp=event.time_fired,
-        )
-        row = {
-            "entity_id": entity_id,
-            "at": observation.timestamp.isoformat(),
-            "old_state": None,
-            "new_state": event_name,
-            "event": True,
-        }
-        runtime.event_rows.append(row)
-        del runtime.event_rows[:-EVENT_RING_LIMIT]
-        runtime.schedule_event_save(hass)
-        _push_activity_row(runtime, row)
-        if runtime.recording.mode is not None:
-            # Presses are always real activity: skip the state-transition
-            # noise rules (there is no previous state to compare against).
-            _capture_recording(hass, runtime, runtime.recording.mode, observation, skip_noise=True)
-        _advance_engine(hass, entry, runtime, observation)
+        _ingest_press(hass, entry, runtime, entity_id, event_name, event.time_fired)
 
     return handle_event
 

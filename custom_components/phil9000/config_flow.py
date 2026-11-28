@@ -14,7 +14,7 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.selector import (
     BooleanSelector,
     EntitySelector,
@@ -59,6 +59,24 @@ def _domain_picker() -> SelectSelector:
             mode=SelectSelectorMode.LIST,
         )
     )
+
+
+def _agent_selector(hass: HomeAssistant | None, current: str | None) -> EntitySelector:
+    """Prefer ai_task agents; fall back to conversation agents when none.
+
+    ai_task entities answer PHIL9000's structured prompt directly, and Home
+    Assistant validates the reply against our schema before we parse it.
+    Conversation agents add their own system prompt and style rules — real
+    installs have silently lost analysis results that way — so they are only
+    offered when no ai_task entity exists (older or conversation-only
+    providers), and a previously saved conversation agent stays selectable.
+    """
+    ai_tasks = sorted(hass.states.async_entity_ids("ai_task")) if hass is not None else []
+    if not ai_tasks:
+        return EntitySelector(EntitySelectorConfig(domain="conversation"))
+    if current and not current.startswith("ai_task."):
+        return EntitySelector(EntitySelectorConfig(include_entities=[current, *ai_tasks]))
+    return EntitySelector(EntitySelectorConfig(domain="ai_task"))
 
 
 class Phil9000ConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -118,7 +136,7 @@ class Phil9000OptionsFlow(OptionsFlow):
                 vol.Optional(
                     OPTION_AGENT_ID,
                     default=current.get(OPTION_AGENT_ID) or vol.UNDEFINED,
-                ): EntitySelector(EntitySelectorConfig(domain=["conversation", "ai_task"])),
+                ): _agent_selector(self.hass, current.get(OPTION_AGENT_ID)),
                 vol.Optional(
                     OPTION_CUSTOM_PROMPT,
                     default=values.get(OPTION_CUSTOM_PROMPT) or PROMPT_TEMPLATE,
