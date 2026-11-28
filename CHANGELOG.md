@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.14.10 — 2026-11-28
+
+### Proposals survive HA's ai_task "expert" persona
+
+- **Fixed: "the agent reply was not JSON" on Propose.** HA's ai_task service
+  injects a hard-coded system message ("You are a Home Assistant expert…")
+  into every agent call, under which small models abandon the JSON
+  instruction and write a chatty analysis instead. Reproduced against the
+  live agent — the identical prompt without that system line returned clean
+  JSON, so the persona was the sole trigger.
+- Every prompt we send — Propose, refine and nightly analysis — now opens
+  with an output rule that overrides the persona: exactly one JSON object,
+  first character `{`. Verified 3/3 clean replies against the live agent.
+- One-shot reformat retry: when a reply carries no JSON, the full original
+  instructions are re-sent with the failure stated (which also recovers
+  truncated JSON tails); the retry and its outcome appear in the Analysis
+  log, and only a second failure raises the old evidence-carrying error.
+
 ## v0.14.9 — 2026-11-28
 
 ### Fixed: deleting a capture hid the notes box
