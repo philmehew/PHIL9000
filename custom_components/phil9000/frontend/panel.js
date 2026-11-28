@@ -299,12 +299,16 @@ class Phil9000Panel extends HTMLElement {
         <p class="meta" id="observe-note"></p>
         <div class="settings-grid">
           <div class="settings-col">
+            <h2 class="section">Analysis log</h2>
+            <div class="card"><ul class="log-list" id="analysis-log">
+              <li class="empty">Loading…</li>
+            </ul></div>
+          </div>
+          <div class="settings-col">
             <h2 class="section">Domains</h2>
             <div class="card"><div class="domain-grid" id="domain-list">
               <p class="empty">Loading…</p>
             </div></div>
-          </div>
-          <div class="settings-col">
             <h2 class="section">Entities</h2>
             <div class="card">
               <input class="entity-search" placeholder="Search — tick to observe, untick to mute…" />
@@ -312,10 +316,6 @@ class Phil9000Panel extends HTMLElement {
             </div>
           </div>
         </div>
-        <h2 class="section">Analysis log</h2>
-        <div class="card"><ul class="log-list" id="analysis-log">
-          <li class="empty">Loading…</li>
-        </ul></div>
       </div>`;
     this.shadow.addEventListener("click", (ev) => this._onClick(ev));
     this.shadow.addEventListener("input", (ev) => {
