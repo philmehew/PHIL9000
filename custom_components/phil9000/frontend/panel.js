@@ -75,6 +75,7 @@ const STYLE = `
     header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 4px;
              flex-wrap: wrap; }
     header h1 { font-size: 20px; font-weight: 500; margin: 0; }
+    .record-row { margin-top: 4px; }
     .meta { color: var(--secondary-text-color); font-size: 12px; margin: 0 0 16px; }
     .meta code { font-size: 11px; }
     button { border: none; border-radius: 6px; padding: 6px 14px; cursor: pointer;
@@ -118,6 +119,9 @@ const STYLE = `
             border-radius: 8px; margin-bottom: 12px; font-size: 13px; }
     .running { background: rgba(96,125,139,.12); color: #607d8b; padding: 10px 14px;
                border-radius: 8px; margin-bottom: 12px; font-size: 13px; }
+    .running.stop-row { display: flex; align-items: center;
+               justify-content: space-between; gap: 10px; }
+    .running.stop-row span { flex: 1; }
     .running::before { content: "◌ "; display: inline-block;
                animation: phil-spin 1.2s linear infinite; }
     @keyframes phil-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
@@ -258,13 +262,13 @@ class Phil9000Panel extends HTMLElement {
     this._readOnly = hass.user && hass.user.is_admin === false;
 
     this.shadow.innerHTML = `${STYLE}<header><h1>PHIL9000</h1>
-      <button data-act="analyse" ${this._analysing || this._readOnly ? "disabled" : ""}>Analyse now</button>
-      <button data-act="record-arm" data-mode="trigger" ${this._readOnly ? "disabled" : ""}
-        title="Capture the state changes that should trigger the automation">● Record trigger</button>
-      <button data-act="record-arm" data-mode="action" ${this._readOnly ? "disabled" : ""}
-        title="Capture the changes the automation should replay">● Record action</button>
-      <button class="secondary" data-act="record-arm" data-mode="off" ${this._readOnly ? "disabled" : ""}
-        title="Stop capturing">Stop</button></header>
+      <button data-act="analyse" ${this._analysing || this._readOnly ? "disabled" : ""}>Analyse now</button></header>
+      <div class="row record-row">
+        <button data-act="record-arm" data-mode="trigger" ${this._readOnly ? "disabled" : ""}
+          title="Capture the state changes that should trigger the automation — click again to stop">● Record trigger</button>
+        <button data-act="record-arm" data-mode="action" ${this._readOnly ? "disabled" : ""}
+          title="Capture the changes the automation should replay — click again to stop">● Record action</button>
+      </div>
       <p class="meta"></p><div id="banner"></div>
       <div class="top-grid">
         <div id="activity-col">
@@ -721,9 +725,13 @@ class Phil9000Panel extends HTMLElement {
     const notes = this._notesDraft !== null ? this._notesDraft : s.notes || "";
     let html = `<div class="rec-card">`;
     if (mode === "trigger")
-      html += `<div class="running">Recording triggers — go and do the thing that should set the automation off.</div>`;
+      html += `<div class="running stop-row"><span>Recording triggers — go and do the thing that should set the automation off.</span>
+        <button class="secondary" data-act="record-arm" data-mode="off" ${locked ? "disabled" : ""}
+          title="Stop capturing (captured rows and notes stay)">Stop capturing</button></div>`;
     if (mode === "action")
-      html += `<div class="running">Recording actions — now change what the automation should replay later.</div>`;
+      html += `<div class="running stop-row"><span>Recording actions — now change what the automation should replay later.</span>
+        <button class="secondary" data-act="record-arm" data-mode="off" ${locked ? "disabled" : ""}
+          title="Stop capturing (captured rows and notes stay)">Stop capturing</button></div>`;
     html += `${heading("Recorded triggers", s.triggers, "trigger")}${list(s.triggers, "trigger")}`;
     html += `${heading("Recorded actions", s.actions, "action")}${list(s.actions, "action")}`;
     html += `<div class="rec-heading">Notes for the proposal (auto-saved)</div>
