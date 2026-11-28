@@ -219,9 +219,6 @@ const STYLE = `
     .refine-row input { flex: 1; padding: 6px 8px; border: 1px solid var(--divider-color);
                 border-radius: 6px; background: var(--card-background-color);
                 color: var(--primary-text-color); font-size: 12px; min-width: 0; }
-    .rec-mark { flex: 0 0 16px; font-size: 12px; }
-    .rec-mark.trigger { color: #c0392b; }
-    .rec-mark.action { color: #e67e22; }
   </style>`;
 
 class Phil9000Panel extends HTMLElement {
@@ -510,18 +507,12 @@ class Phil9000Panel extends HTMLElement {
         <li class="empty">${esc(message)}</li></ul></div>`;
       return;
     }
-    // Mark rows the recording has captured (● trigger, ⚡ action) so the
-    // demonstration is visible in the context of the raw feed.
-    const marks = new Map();
-    if (this._recording) {
-      for (const i of this._recording.triggers || []) marks.set(`${i.at}|${i.entity_id}`, "trigger");
-      for (const i of this._recording.actions || []) marks.set(`${i.at}|${i.entity_id}`, "action");
-    }
+    // Rows the recording captured used to be marked (● trigger, ⚡ action)
+    // here, but the feed and the recording card live on different tabs now:
+    // the working capture list in the Record tab is the authoritative view.
     el.innerHTML = `<div class="card"><ul class="act-list">${rows
-      .map((row) => {
-        const mark = marks.get(`${row.at}|${row.entity_id}`);
-        return `<li>
-          ${mark ? `<span class="rec-mark ${mark}" title="captured as a recorded ${mark}">${mark === "trigger" ? "●" : "⚡"}</span>` : ""}
+      .map(
+        (row) => `<li>
           <span class="act-time">${esc(formatClock(row.at))}</span>
           <span class="act-entity">${esc(row.entity_id)}</span>
           <span class="act-change">${
@@ -532,8 +523,8 @@ class Phil9000Panel extends HTMLElement {
           <button class="secondary mute-btn" data-act="mute" data-entity="${esc(row.entity_id)}"
             ${this._readOnly ? "disabled" : ""}
             title="Mute ${esc(row.entity_id)} — stop observing it (revert in the Entities panel)">⊘</button>
-        </li>`;
-      })
+        </li>`,
+      )
       .join("")}</ul></div>`;
   }
 
