@@ -840,13 +840,15 @@ async def test_record_propose_refine_and_create(
 
 
 async def test_refine_behaviour_command(hass: HomeAssistant, hass_ws_client, monkeypatch) -> None:
-    """Refining a created recorded automation rewrites it in place."""
+    """Refining a created recorded automation STAGES a revision: the live
+    automation is untouched until Create automation applies it in place."""
     seed_behaviours(hass, end_of_work_day())  # a non-rec- behaviour for the refusal case
     entry = await setup_entry(hass)
     runtime = hass.data[DOMAIN][entry.entry_id]
     from custom_components.phil9000.recording import proposal_to_behaviour
 
     behaviour = proposal_to_behaviour(json.loads(RECORD_REPLY), behaviour_id="rec-abc123")
+    behaviour.occurrences = 7
     runtime.engine.add_behaviour(behaviour)
 
     agent = _FakeRecordAgent(
@@ -865,29 +867,76 @@ async def test_refine_behaviour_command(hass: HomeAssistant, hass_ws_client, mon
         },
     )
     assert out["success"] is True, out
-    assert out["result"]["behaviour_id"] == "rec-abc123"
     assert out["result"]["reply"] == "Any day now."
     # The prompt showed the existing definition, and the request.
     assert "Desk work start" in agent.calls[0]
     assert "any day please" in agent.calls[0]
+    # Parked, not applied: the automation runs unchanged (history intact).
+    live = runtime.engine.behaviours["rec-abc123"]
+    assert live.weekdays == {1, 2, 3, 4, 5} and live.occurrences == 7
+    assert runtime.recording.proposal_id == "rec-abc123"
+    assert runtime.recording.proposal is not None
+    # The recording card announces the parked revision.
+    out = await _send(client, 4, {"type": "phil9000/record_status"})
+    assert out["result"]["proposal_revises"] == "Desk work start"
 
-    # Revised in place: weekdays dropped, identity/status intact, saved.
-    refined = {b.id: b for b in reload_behaviours(hass)}["rec-abc123"]
-    assert refined.weekdays == set()
-    assert refined.status is BehaviourStatus.CONFIRMED
-    assert refined.actions[0].entity_id == "switch.desk"
-    assert runtime.engine.behaviours["rec-abc123"].weekdays == set()
+    # A further refine works straight from the card (no demonstration left):
+    # it edits the parked revision, still without touching the automation.
+    agent.reply = json.dumps(
+        {
+            **json.loads(RECORD_REPLY),
+            "name": "Desk work anytime",
+            "weekdays": [],
+            "cooldown_seconds": 600,
+            "reply": "Any day, shorter cooldown.",
+        }
+    )
+    out = await _send(client, 5, {"type": "phil9000/record_refine", "message": "shorter cooldown"})
+    assert out["success"] is True, out
+    assert out["result"]["proposal"]["name"] == "Desk work anytime"
+    assert live.name == "Desk work start"  # still untouched
+
+    # Create applies the staged revision in place: identity, history and
+    # status survive, the revised definition lands.
+    out = await _send(client, 6, {"type": "phil9000/record_save"})
+    assert out["success"] is True and out["result"]["behaviour_id"] == "rec-abc123"
+    applied = {b.id: b for b in reload_behaviours(hass)}["rec-abc123"]
+    assert applied.name == "Desk work anytime"  # custom_name was never set
+    assert applied.weekdays == set()
+    assert applied.cooldown_seconds == 600
+    assert applied.actions[0].entity_id == "switch.desk"
+    assert applied.status is BehaviourStatus.CONFIRMED
+    assert applied.occurrences == 7  # detection history preserved by the apply
+    assert runtime.recording.proposal is None and runtime.recording.proposal_id is None
+
+    # Discarding a parked revision must NOT delete the live automation.
+    agent.reply = json.dumps({**json.loads(RECORD_REPLY), "weekdays": [6], "reply": "Saturdays."})
+    out = await _send(
+        client,
+        7,
+        {
+            "type": "phil9000/refine_behaviour",
+            "behaviour_id": "rec-abc123",
+            "message": "saturday",
+        },
+    )
+    assert out["success"] is True, out
+    out = await _send(client, 8, {"type": "phil9000/record_clear"})
+    assert out["success"] is True
+    assert runtime.recording.proposal is None
+    assert "rec-abc123" in runtime.engine.behaviours  # not removed by the discard
+    assert runtime.engine.behaviours["rec-abc123"].weekdays == set()  # definition unchanged
 
     # Unknown and non-recorded ids refuse with the evidence.
     out = await _send(
         client,
-        4,
+        9,
         {"type": "phil9000/refine_behaviour", "behaviour_id": "rec-missing", "message": "x"},
     )
     assert out["success"] is False and "no behaviour" in out["error"]["message"]
     out = await _send(
         client,
-        5,
+        10,
         {"type": "phil9000/refine_behaviour", "behaviour_id": "end_of_work_day", "message": "x"},
     )
     assert out["success"] is False and "only recorded automations" in out["error"]["message"]

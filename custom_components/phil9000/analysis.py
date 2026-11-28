@@ -38,7 +38,6 @@ from .models import BehaviourStatus
 from .notifier import async_notify
 from .recording import (
     BEHAVIOUR_ID_PREFIX,
-    apply_refined_definition,
     build_behaviour_refine_prompt,
     build_recording_prompt,
     parse_automation_reply,
@@ -581,8 +580,12 @@ async def async_run_recording_pass(
     ``message=None`` asks for a first proposal from the recorded triggers,
     actions and notes; a message refines the existing proposal (the panel's
     chat box). The validated proposal lands on the session, ready for
-    ``record_save``. Reuses the analysis single-flight guard and analysis log,
-    so proposal progress and guardrail drops are visible like nightly runs.
+    ``record_save``. When the session's proposal is a parked revision of a
+    live automation (no demonstration left), the message rewrites THAT
+    definition instead — still parked, never touching the automation until
+    ``record_save`` applies it. Reuses the analysis single-flight guard and
+    analysis log, so proposal progress and guardrail drops are visible like
+    nightly runs.
     """
     if not ai_enabled(entry):
         raise AnalysisUnavailableError(
@@ -591,9 +594,13 @@ async def async_run_recording_pass(
     session = runtime.recording
     if runtime.analysis_running:
         raise AnalysisUnavailableError("a PHIL9000 LLM run is already in progress")
-    if not session.triggers:
+    # Revision mode: refining a parked revision of a live automation — no
+    # demonstration is left, the current proposal (the parked revision) IS
+    # the definition being edited.
+    revision_mode = message is not None and session.proposal is not None and not session.triggers
+    if message is None and not session.triggers:
         raise AnalysisUnavailableError("record at least one trigger before asking for a proposal")
-    if not session.actions and not session.notes.strip():
+    if message is None and not session.actions and not session.notes.strip():
         raise AnalysisUnavailableError(
             "record an action (or add notes describing one) before asking for a proposal"
         )
@@ -602,14 +609,18 @@ async def async_run_recording_pass(
 
     runtime.analysis_running = True
     started = time.monotonic()
-    kind = "refinement" if message is not None else "proposal"
-    if message is not None:
+    kind = "revision" if revision_mode else ("refinement" if message is not None else "proposal")
+    if message is not None and not revision_mode:
         session.add_turn("user", message.strip())
     _log_run(runtime, "info", f"Recording {kind} started")
     try:
-        prompt = build_recording_prompt(
-            session, message=message, known=list(runtime.engine.behaviours.values())
-        )
+        if revision_mode:
+            anchor = proposal_to_behaviour(session.proposal or {})
+            prompt = build_behaviour_refine_prompt(anchor, message or "")
+        else:
+            prompt = build_recording_prompt(
+                session, message=message, known=list(runtime.engine.behaviours.values())
+            )
         agent_id = entry.options.get(OPTION_AGENT_ID)
         # Parity with nightly runs: the submission itself is visible in the
         # analysis log, so a slow/pending proposal is never mysterious.
@@ -627,7 +638,9 @@ async def async_run_recording_pass(
             raise
         except Exception as err:  # noqa: BLE001 — surface as a friendly error
             raise AnalysisUnavailableError(f"agent call failed: {err}") from err
-        result = parse_automation_reply(reply, session)
+        result = parse_automation_reply(
+            reply, refine_session_from_behaviour(anchor) if revision_mode else session
+        )
         if result is None:
             head = " ".join(reply.split())[:160]
             raise AnalysisUnavailableError(
@@ -643,6 +656,19 @@ async def async_run_recording_pass(
                 "the proposal used none of the recorded triggers — press Propose again"
             )
         session.proposal = result.proposal
+        if revision_mode:
+            # Parked revision of a LIVE automation: only Create (record_save)
+            # may apply it — the automation keeps running its current
+            # definition until then, so nothing lands on the engine here.
+            existing = runtime.engine.behaviours.get(session.proposal_id or "")
+            if existing is not None and existing.status is not BehaviourStatus.CANDIDATE:
+                _log_run(
+                    runtime,
+                    "info",
+                    f"Recording revision finished in {time.monotonic() - started:.0f}s — "
+                    "staged for Create",
+                )
+                return dict(result.proposal)
         session.add_turn("assistant", result.proposal.get("reply") or "Proposal updated.")
         # The proposal surfaces in the behaviour list just like a nightly
         # analysis candidate — same lifecycle: confirm or dismiss it there;
@@ -684,15 +710,17 @@ async def async_run_behaviour_refine(
     message: str,
     agent_call: AgentCall | None = None,
 ) -> str:
-    """Apply the user's wording to an already-created recorded automation.
+    """Stage the user's wording as a pending revision of a created automation.
 
-    Confirming a recording clears the session, so the demonstration is gone
-    by the time a created automation is refined — the behaviour's own
+    Confirming a recording clears the session, so the behaviour's own
     definition is both the context (shown to the model) and the guardrail
-    (the reply's steps may only use its step entities). Identity, status,
-    occurrences and the user's rename survive; the model owns the demoed
-    definition itself (steps, actions, timing, cooldown). Returns the
-    model's reply line for the panel to show.
+    (the reply's steps may only use its step entities). The revision is NOT
+    applied to the live automation — a confirmed automation only changes
+    when the user confirms, so the revised definition is parked on the
+    recording session (``proposal`` + ``proposal_id`` pointing at the
+    behaviour), where the recording card shows it: Create automation
+    applies it, Discard throws it away. Identity, status, occurrences and
+    the user's rename survive the apply. Returns the model's reply line.
     """
     if not ai_enabled(entry):
         raise AnalysisUnavailableError(
@@ -710,6 +738,19 @@ async def async_run_behaviour_refine(
         raise AnalysisUnavailableError(
             "only recorded automations can be refined this way — nightly "
             "candidates are refined through their analysis runs"
+        )
+    session = runtime.recording
+    holds_work = (
+        session.mode is not None
+        or session.triggers
+        or session.actions
+        or bool(session.notes.strip())
+        or bool(session.conversation)
+        or (session.proposal is not None and session.proposal_id != behaviour_id)
+    )
+    if holds_work:
+        raise AnalysisUnavailableError(
+            "the recording card already holds work — create or discard it first"
         )
     runtime.analysis_running = True
     started = time.monotonic()
@@ -746,16 +787,17 @@ async def async_run_behaviour_refine(
             raise AnalysisUnavailableError(
                 "the refined automation kept none of the existing steps — try rewording the request"
             )
-        candidate = proposal_to_behaviour(result.proposal, behaviour_id=behaviour_id)
-        apply_refined_definition(behaviour, candidate)
-        await hass.async_add_executor_job(
-            runtime.store.save, list(runtime.engine.behaviours.values())
-        )
+        # Park on the session — the live automation is never touched here:
+        # only Create automation (record_save) applies the revision.
+        session.proposal = result.proposal
+        session.proposal_id = behaviour_id
+        await runtime.async_persist_recording(hass)
         reply_line = str(result.proposal.get("reply") or "").strip()
         _log_run(
             runtime,
             "info",
-            f"Refine finished in {time.monotonic() - started:.0f}s"
+            f"Refine staged for Create in {time.monotonic() - started:.0f}s "
+            "(the automation runs unchanged until Create)"
             + (f" — “{reply_line}”" if reply_line else ""),
         )
         return reply_line

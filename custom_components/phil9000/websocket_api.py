@@ -23,7 +23,7 @@ from .const import (
     domain_label_parts,
 )
 from .models import BehaviourAction, BehaviourStatus
-from .recording import direct_behaviour, proposal_to_behaviour
+from .recording import apply_refined_definition, direct_behaviour, proposal_to_behaviour
 from .subscriptions import is_valid_entity_id
 
 if TYPE_CHECKING:
@@ -60,6 +60,12 @@ def _recording_snapshot(runtime) -> dict[str, Any]:  # noqa: ANN001 — duck-typ
     """
     snapshot = dict(runtime.recording.to_dict())
     snapshot["llm_available"] = runtime.llm_available
+    # When the pending proposal is a parked revision of a LIVE automation,
+    # the recording card must say so: Create applies it to that automation;
+    # until then the automation runs unchanged.
+    target = runtime.engine.behaviours.get(runtime.recording.proposal_id or "")
+    if target is not None and target.status is not BehaviourStatus.CANDIDATE:
+        snapshot["proposal_revises"] = target.name
     return snapshot
 
 
@@ -511,9 +517,7 @@ def async_setup(hass: HomeAssistant) -> None:
         # Re-evaluate per status: agent integrations can appear (or vanish)
         # after PHIL9000 set up; the flow offered by the panel follows.
         runtime.llm_available = analysis.llm_route_available(hass, _entry(hass))
-        snapshot = dict(runtime.recording.to_dict())
-        snapshot["llm_available"] = runtime.llm_available
-        connection.send_result(msg["id"], snapshot)
+        connection.send_result(msg["id"], _recording_snapshot(runtime))
 
     @websocket_api.websocket_command(
         {
@@ -658,13 +662,21 @@ def async_setup(hass: HomeAssistant) -> None:
             if msg["direct"]:
                 behaviour = direct_behaviour(runtime.recording)
             elif runtime.recording.proposal is not None:
-                behaviour = proposal_to_behaviour(runtime.recording.proposal)
-                # Keep the pending candidate's identity: confirming in the
-                # list or here is the same behaviour, never a duplicate.
+                # Same identity as the pending proposal — or the parked
+                # revision of a live automation: rewrite in place so the
+                # user's rename (custom_name), detection history and
+                # created_at survive, and a revision applies ONLY here —
+                # this confirm is the gate, exactly as for a fresh proposal.
                 existing = runtime.engine.behaviours.get(runtime.recording.proposal_id or "")
                 if existing is not None:
-                    behaviour.id = existing.id
-                    behaviour.created_at = existing.created_at
+                    apply_refined_definition(
+                        existing,
+                        proposal_to_behaviour(runtime.recording.proposal, behaviour_id=existing.id),
+                    )
+                    existing.status = BehaviourStatus.CONFIRMED
+                    behaviour = existing
+                else:
+                    behaviour = proposal_to_behaviour(runtime.recording.proposal)
             else:
                 raise ValueError("no proposal to create — press Propose automation first")
         except ValueError as err:

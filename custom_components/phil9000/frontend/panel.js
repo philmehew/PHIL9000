@@ -720,6 +720,7 @@ class Phil9000Panel extends HTMLElement {
       // The decision UI is spent: proposal box and card boxes reset.
       this._refineOpen = false;
       this._refiningId = null;
+      this._refinedNote = null;
     } catch (err) {
       this._error = err.message || String(err);
     }
@@ -745,7 +746,13 @@ class Phil9000Panel extends HTMLElement {
       });
       delete this._behRefineDrafts[id];
       this._refiningId = null;
-      this._refinedNote = { id, text: res.reply || "updated." };
+      // The revision is staged on the recording card, not applied: the
+      // automation keeps running its current definition until Create.
+      this._refinedNote = {
+        id,
+        text: `Revised — not applied yet: “${res.reply || "…"}”. Press Create automation in the recording card above to apply it.`,
+      };
+      await this._loadRecording();
       await this._refresh();
     } catch (err) {
       this._error = err.message || String(err);
@@ -758,6 +765,7 @@ class Phil9000Panel extends HTMLElement {
     this._notesDraft = null;
     this._refineDraft = "";
     this._refineOpen = false;
+    this._refinedNote = null;
     return this._recordSend({ type: "phil9000/record_clear" });
   }
 
@@ -833,7 +841,8 @@ class Phil9000Panel extends HTMLElement {
         placeholder="What should the LLM know? e.g. weekdays only; dim the strip to 30% warm…">${esc(notes)}</textarea>`;
     else
       html += `<div class="rec-hint">No LLM agent configured — Create automation builds what you demonstrated, exactly as shown. Add an agent in PHIL9000's settings for generalised, refined proposals.</div>`;
-    if (s.proposal && !simple) html += this._proposalCard(s.proposal);
+    if (s.proposal && !simple)
+      html += this._proposalCard(s.proposal, s.proposal_revises || null);
     const busy = locked || this._proposing;
     if (s.proposal && !simple) {
       // One flow, one row: refine rewrites the proposal (the message typed
@@ -864,7 +873,7 @@ class Phil9000Panel extends HTMLElement {
     el.innerHTML = html;
   }
 
-  _proposalCard(p) {
+  _proposalCard(p, revises) {
     const steps = (p.steps || [])
       .map(
         (s, i) =>
@@ -877,6 +886,9 @@ class Phil9000Panel extends HTMLElement {
       p.time_start && p.time_end ? `${p.time_start}–${p.time_end} UTC` : "any time";
     const busy = this._readOnly || this._busy || this._proposing;
     return `<div class="proposal">
+      ${revises
+        ? `<div class="rec-hint">Revises the live automation “${esc(revises)}” — it keeps running unchanged until you press Create automation.</div>`
+        : ""}
       <div class="rec-heading">Proposed automation</div>
       <h4>${esc(p.name)}</h4>
       ${p.description ? `<div class="lines">${esc(p.description)}</div>` : ""}

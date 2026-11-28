@@ -708,9 +708,11 @@ def _seed_confirmed_recording(runtime, behaviour_id: str = "rec-refine01") -> st
 
 
 async def test_refine_existing_recorded_automation(hass: HomeAssistant) -> None:
-    """Refine sends the behaviour's own definition and rewrites it in place."""
+    """Refine sends the behaviour's own definition and STAGES the revision:
+    the live automation is untouched until Create applies it."""
     entry = await setup_entry(hass)
     runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()  # shared config dir: start with an idle session
     behaviour_id = _seed_confirmed_recording(runtime)
 
     agent = FakeAgent(
@@ -737,21 +739,57 @@ async def test_refine_existing_recorded_automation(hass: HomeAssistant) -> None:
     await hass.async_block_till_done()
 
     assert reply == "Now Fridays only, and the desk switches off."
-    # The engine's object was rewritten in place and the store saved.
-    refined = {b.id: b for b in reload_behaviours(hass)}[behaviour_id]
-    assert refined.name == "Front Room TV Pause Light"  # identity intact
-    assert refined.steps[0].max_gap_seconds == 900
-    assert refined.actions[0].service == "turn_off"
-    assert refined.weekdays == {5}
-    assert refined.cooldown_seconds == 600
-    assert refined.status is BehaviourStatus.CONFIRMED
-    assert refined.confidence == 1.0 and refined.occurrences == 0
+    # Nothing applied: the live automation keeps running its definition.
+    live = runtime.engine.behaviours[behaviour_id]
+    assert live.status is BehaviourStatus.CONFIRMED
+    assert live.weekdays == {1, 2, 3, 4, 5}
+    assert live.steps[0].max_gap_seconds == 300
+    assert live.actions[0].service == "turn_on"
+    # …and the revision is parked on the session for the recording card.
+    assert runtime.recording.proposal_id == behaviour_id
+    assert runtime.recording.proposal is not None
+    assert runtime.recording.proposal["weekdays"] == [5]
+    assert runtime.recording.proposal["steps"][0]["max_gap_seconds"] == 900
+    assert runtime.recording.proposal["actions"][0]["service"] == "turn_off"
     # The prompt carried the definition (not the gone demonstration).
     assert "Light follows the TV." in agent.calls[0][1]
     assert "friday evenings, desk off instead" in agent.calls[0][1]
     messages = [e["message"] for e in runtime.analysis_log]
     assert any(m.startswith("Refining recorded automation") for m in messages)
-    assert any(m.startswith("Refine finished") for m in messages)
+    assert any("staged for Create" in m for m in messages)
+
+
+async def test_refine_wont_clobber_the_session(hass: HomeAssistant) -> None:
+    """Refining a second automation while the card holds work (a parked
+    revision) refuses — Create or Discard the first one first."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()  # shared config dir: start with an idle session
+    first = _seed_confirmed_recording(runtime, "rec-first01")
+    second = _seed_confirmed_recording(runtime, "rec-second2")
+
+    agent = FakeAgent(
+        json.dumps(
+            {
+                "name": "Front Room TV Pause Light",
+                "description": "Light follows the TV.",
+                "steps": [{"entity_id": OFFICE, "to_state": "on", "max_gap_seconds": 300}],
+                "actions": [{"domain": "switch", "service": "turn_on", "entity_id": "switch.desk"}],
+                "weekdays": [1, 2, 3, 4, 5],
+                "cooldown_seconds": 3600,
+                "reply": "ok",
+            }
+        )
+    )
+    await async_run_behaviour_refine(hass, entry, runtime, first, "change it", agent_call=agent)
+    with pytest.raises(AnalysisUnavailableError, match="recording card already holds work"):
+        await async_run_behaviour_refine(
+            hass, entry, runtime, second, "change it", agent_call=agent
+        )
+    # Re-refining the SAME automation is allowed (it overwrites the parking).
+    await async_run_behaviour_refine(
+        hass, entry, runtime, first, "change it more", agent_call=agent
+    )
 
 
 async def test_refine_existing_recorded_automation_fails_safely(
@@ -762,6 +800,7 @@ async def test_refine_existing_recorded_automation_fails_safely(
     seed_behaviours(hass, end_of_work_day())
     entry = await setup_entry(hass)
     runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()  # shared config dir: start with an idle session
     behaviour_id = _seed_confirmed_recording(runtime)
     agent = FakeAgent()
 
