@@ -15,7 +15,7 @@ from typing import Any
 
 import yaml
 
-from .models import Behaviour
+from .models import Behaviour, NativeAutomationRecord
 from .recording import RecordingSession
 
 _LOGGER = logging.getLogger(__name__)
@@ -190,3 +190,58 @@ class AnalysisLogStore:
             if os.path.exists(tmp):
                 os.unlink(tmp)
             raise
+
+
+class NativeAutomationStore:
+    """Persists the registry of automations PHIL9000 created natively in HA.
+
+    Same style as BehaviourStore: user-editable YAML, atomic writes. HA owns
+    the runtime (automations.yaml); this file is PHIL9000's record — the
+    demo evidence, the description, the HA automation id.
+    """
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+
+    def load(self) -> list[NativeAutomationRecord]:
+        if not self.path.exists():
+            return []
+        with self.path.open("r", encoding="utf-8") as fh:
+            raw: Any = yaml.safe_load(fh) or {}
+        entries = raw.get("automations", [])
+        records: list[NativeAutomationRecord] = []
+        seen_ids: set[str] = set()
+        for entry in entries:
+            record = NativeAutomationRecord.from_dict(entry)
+            if record.id in seen_ids:
+                raise ValueError(f"duplicate native automation id: {record.id}")
+            seen_ids.add(record.id)
+            records.append(record)
+        return records
+
+    def save(self, records: list[NativeAutomationRecord]) -> None:
+        payload = {
+            "version": _SCHEMA_VERSION,
+            "automations": [r.to_dict() for r in records],
+        }
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                yaml.safe_dump(payload, fh, allow_unicode=True, sort_keys=False)
+            os.replace(tmp, self.path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
+    def upsert(self, record: NativeAutomationRecord) -> list[NativeAutomationRecord]:
+        """Insert or replace the record with the same id, then save."""
+        records = [r for r in self.load() if r.id != record.id]
+        records.append(record)
+        self.save(records)
+        return records
+
+    def remove(self, automation_id: str) -> list[NativeAutomationRecord]:
+        records = [r for r in self.load() if r.id != automation_id]
+        self.save(records)
+        return records

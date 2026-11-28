@@ -189,3 +189,49 @@ class Behaviour:
             custom_name=bool(data.get("custom_name", False)),
             created_at=str(data["created_at"]) if data.get("created_at") else None,
         )
+
+
+@dataclass(slots=True)
+class NativeAutomationRecord:
+    """The registry row for an automation PHIL9000 created natively in HA.
+
+    PHIL9000 is the origin (it wrote the automation through HA's config
+    machinery), but HA owns the runtime: the ``id`` doubles as the HA
+    automation id, and enabled/disabled/last-fired state lives in HA. This
+    record is the panel's "description and shortcut" — demo evidence for
+    future refines plus what the demonstration was.
+
+    The YAML dict is stored verbatim (the source of truth lives in HA's
+    automations.yaml); ``demo`` is the teaching evidence.
+    """
+
+    id: str
+    name: str
+    description: str = ""
+    config: dict[str, Any] = field(default_factory=dict)
+    demo: dict[str, Any] = field(default_factory=dict)
+    created_at: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "type": "native",
+            "id": self.id,
+            "name": self.name,
+            "description": self.description,
+            "config": self.config,
+            "demo": self.demo,
+            "created_at": self.created_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> NativeAutomationRecord:
+        if data.get("type") != "native":
+            raise ValueError("not a native automation record")
+        return cls(
+            id=data["id"],
+            name=data["name"],
+            description=data.get("description", ""),
+            config=dict(data.get("config") or {}),
+            demo=dict(data.get("demo") or {}),
+            created_at=data.get("created_at"),
+        )

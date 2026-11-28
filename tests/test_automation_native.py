@@ -1,0 +1,265 @@
+"""Tests for the native-automation plumbing: HA's own live apply path, the
+pure whitelist validator, and the PHIL9000 registry store.
+
+The writer test is the proof that creating native automations needs no HA
+restart: create/update/delete go through HA's own machinery — automation
+config validated with HA's validator, atomic write into automations.yaml,
+then the targeted `automation.reload {id}` service call (the same post-write
+hook HA's own automation editor runs). The component entity appears, updates
+and disappears live within the running HA.
+"""
+
+from __future__ import annotations
+
+import pytest
+from homeassistant.setup import async_setup_component
+
+from custom_components.phil9000.automation_validate import validate_native_automation
+from custom_components.phil9000.automation_writer import (
+    async_delete_automation,
+    async_get_item,
+    async_lookup_entity_id,
+    async_set_automation,
+    automation_state,
+)
+from custom_components.phil9000.models import NativeAutomationRecord
+from custom_components.phil9000.yaml_store import NativeAutomationStore
+
+pytest.importorskip("pytest_homeassistant_custom_component")
+
+_ALLOWED = {"light.kitchen", "media_player.front_room_appletv"}
+
+
+def _item(alias: str = "Writer test") -> dict:
+    return {
+        "id": "rec-writetest01",
+        "alias": alias,
+        "mode": "single",
+        "triggers": [{"platform": "state", "entity_id": "light.kitchen", "to": "on"}],
+        "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.kitchen"}}],
+    }
+
+
+def _service_exists(domain: str, service: str) -> bool:
+    return (domain, service) in {
+        ("light", "turn_on"),
+        ("light", "turn_off"),
+        ("media_player", "media_pause"),
+    }
+
+
+# -- the writer's live apply path ------------------------------------------------
+
+
+@pytest.fixture
+async def live_automation_hass(hass, tmp_path):  # noqa: ANN001
+    """A running HA with an isolated config dir and the automation component.
+
+    The reload path reads configuration.yaml as well as automations.yaml, so
+    the fixture provides both in the test's own config dir.
+    """
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    # Standard HA layout: the automation domain IS automations.yaml via the
+    # include — the targeted reload re-reads this mapping.
+    (config_dir / "configuration.yaml").write_text("automation: !include automations.yaml\n")
+    (config_dir / "automations.yaml").write_text("[]")
+    hass.config.config_dir = str(config_dir)
+    assert await async_setup_component(hass, "automation", {"automation": []})
+    await hass.async_block_till_done()
+    return hass
+
+
+async def test_writer_creates_updates_and_deletes_live(live_automation_hass) -> None:  # noqa: F821
+    hass = live_automation_hass
+    """Create → the automation entity exists in the RUNNING HA; update and
+    delete apply live too. No restart, no config-entry dance."""
+    item = _item()
+    assert await async_set_automation(hass, item) == item["id"]
+
+    entity_id = async_lookup_entity_id(hass, item["id"])
+    assert entity_id and entity_id.startswith("automation.")
+    state = hass.states.get(entity_id)
+    assert state is not None and state.state == "on"  # enabled
+    assert state.attributes["friendly_name"] == "Writer test"
+
+    # Update in place: the stored config changes under the same id.
+    updated = _item(alias="Writer test v2")
+    await async_set_automation(hass, updated)
+    stored = async_get_item(hass, item["id"])
+    assert stored is not None and stored["alias"] == "Writer test v2"
+
+    # The live state follows HA's own last_triggered/enable attributes.
+    live = automation_state(hass, item["id"])
+    assert live["in_ha"] is True and live["missing"] is False
+    assert live["enabled"] is True and live["entity_id"] == entity_id
+    assert live["last_fired"] is None  # never fired yet
+
+    # Delete: the item leaves automations.yaml and the entity disappears.
+    assert await async_delete_automation(hass, item["id"])
+    assert async_get_item(hass, item["id"]) is None
+    assert (await async_delete_automation(hass, item["id"])) is False  # idempotent
+    # The removed entity leaves a restored snapshot in the state machine —
+    # HA's standard behaviour for deleted registry entities.
+    state = hass.states.get(entity_id)
+    assert state is None or state.state == "unavailable"
+
+
+async def test_writer_refuses_configs_ha_rejects(live_automation_hass) -> None:  # noqa: F821
+    hass = live_automation_hass
+    """HA's own validator runs first: nothing is written when HA would fail."""
+    broken = _item()
+    broken["triggers"] = [{"platform": "not_a_platform", "entity_id": "light.kitchen"}]
+    with pytest.raises(Exception):  # noqa: B017,PT011 — vol.Invalid
+        await async_set_automation(hass, broken)
+    assert async_get_item(hass, broken["id"]) is None  # nothing written
+
+
+# -- the pure whitelist validator ------------------------------------------------
+
+
+def test_validator_accepts_clean_choose_config() -> None:
+    """The toggle-pair as a native choose — entities all demonstrated."""
+    result = validate_native_automation(
+        {
+            "triggers": [
+                {
+                    "platform": "state",
+                    "entity_id": "media_player.front_room_appletv",
+                    "to": "paused",
+                },
+                {
+                    "platform": "state",
+                    "entity_id": "media_player.front_room_appletv",
+                    "to": "playing",
+                },
+            ],
+            "actions": [
+                {
+                    "choose": [
+                        {
+                            "conditions": [
+                                {
+                                    "condition": "state",
+                                    "entity_id": "media_player.front_room_appletv",
+                                    "state": "paused",
+                                }
+                            ],
+                            "sequence": [
+                                {
+                                    "action": "light.turn_on",
+                                    "target": {"entity_id": "light.kitchen"},
+                                }
+                            ],
+                        },
+                        {
+                            "conditions": [
+                                {
+                                    "condition": "state",
+                                    "entity_id": "media_player.front_room_appletv",
+                                    "state": "playing",
+                                }
+                            ],
+                            "sequence": [
+                                {
+                                    "action": "light.turn_off",
+                                    "target": {"entity_id": "light.kitchen"},
+                                }
+                            ],
+                        },
+                    ]
+                }
+            ],
+        },
+        allowed_entities=_ALLOWED,
+        service_exists=_service_exists,
+    )
+    assert result.ok
+    assert result.config["mode"] == "single"  # defaulted
+    assert result.adjusted is True  # mode was absent
+    assert result.warnings == []
+
+
+def test_validator_refuses_hallucinated_entities() -> None:
+    result = validate_native_automation(
+        {
+            "triggers": [{"platform": "state", "entity_id": "light.hallway_ghost"}],
+            "actions": [{"action": "light.turn_on", "target": {"entity_id": _ALLOWED.pop()}}],
+        },
+        allowed_entities=_ALLOWED | {"light.kitchen"},
+        service_exists=_service_exists,
+    )
+    assert not result.ok
+    assert any("light.hallway_ghost" in err for err in result.errors)
+
+
+def test_validator_refuses_device_and_area_targeting() -> None:
+    result = validate_native_automation(
+        {
+            "triggers": [{"platform": "state", "entity_id": "light.kitchen"}],
+            "actions": [{"action": "light.turn_on", "target": {"area_id": "kitchen"}}],
+        },
+        allowed_entities=_ALLOWED,
+        service_exists=_service_exists,
+    )
+    assert not result.ok
+    assert any("area_id" in err for err in result.errors)
+
+
+def test_validator_checks_service_existence() -> None:
+    result = validate_native_automation(
+        {
+            "triggers": [{"platform": "state", "entity_id": "light.kitchen"}],
+            "actions": [
+                {"action": "light.blink_like_2026", "target": {"entity_id": "light.kitchen"}}
+            ],
+        },
+        allowed_entities=_ALLOWED,
+        service_exists=_service_exists,
+    )
+    assert not result.ok
+    assert any("light.blink_like_2026" in err for err in result.errors)
+
+
+def test_validator_checks_template_entity_references() -> None:
+    result = validate_native_automation(
+        {
+            "triggers": [{"platform": "state", "entity_id": "light.kitchen"}],
+            "actions": [
+                {
+                    "action": "light.turn_on",
+                    "target": {"entity_id": "light.kitchen"},
+                    "data": {"brightness": "{{ states('light.hallway_ghost') | int }}"},
+                }
+            ],
+        },
+        allowed_entities=_ALLOWED,
+        service_exists=_service_exists,
+    )
+    assert not result.ok
+    assert any("light.hallway_ghost" in err for err in result.errors)
+
+
+# -- the registry store ----------------------------------------------------------
+
+
+def test_native_automation_store_roundtrip(tmp_path) -> None:  # noqa: ANN001
+    store = NativeAutomationStore(tmp_path / "native.yaml")
+    assert store.load() == []
+    record = NativeAutomationRecord(
+        id="rec-store01",
+        name="Light sync",
+        description="Light follows the TV",
+        config={"alias": "Light sync", "mode": "single"},
+        demo={"triggers": [{"entity_id": "light.kitchen"}]},
+        created_at="2026-11-29T10:00:00+00:00",
+    )
+    assert [r.id for r in store.upsert(record)] == ["rec-store01"]
+    loaded = store.load()
+    assert loaded[0].name == "Light sync" and loaded[0].config["alias"] == "Light sync"
+    loaded[0].description = "v2"
+    assert store.load()[0].description == "Light follows the TV"  # detached copies
+    record.description = "v2"
+    store.upsert(record)
+    assert store.load()[0].description == "v2"
+    assert store.remove("rec-store01") == []
