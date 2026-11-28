@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.10.1 — 2026-11-28
+
+### Fix: virtual `button.*` entities are no longer observed as presses
+
+v0.10.0 attached to every press-shaped device trigger, but Home Assistant
+core's button integration exposes a `pressed` trigger for every `button.*`
+entity (update-install, identify, restart…) — and attaches it as a raw state
+trigger with no to-condition, so every button entity's state restore after a
+restart fired a fake press. On the test household that meant 213 attached
+"buttons" and a startup wave of bogus `…_pressed` rows in the events ring.
+Triggers owned by the `button` domain are now skipped entirely (physical
+presses arrive via the integration domains — mqtt, zha, deconz — never
+`button`), mirroring the long-standing rule that the button domain is
+unobservable in the state path. Delete `phil9000/events_ring.yaml` once to
+clear the bogus rows v0.10.0 recorded.
+
 ## v0.10.0 — 2026-11-28
 
 ### Every button is now visible — including legacy device-trigger remotes

@@ -694,6 +694,16 @@ async def test_state_triggers_are_never_attached(hass: HomeAssistant, monkeypatc
                     "subtype": "",
                 },
                 {
+                    # HA core's button domain: one per button.* entity,
+                    # fires on state restore — must never attach (v0.10.0
+                    # regression: 213 "buttons" and a startup press wave).
+                    "platform": "device",
+                    "domain": "button",
+                    "device_id": device_id,
+                    "entity_id": "button.front_room_remote_identify",
+                    "type": "pressed",
+                },
+                {
                     "platform": "device",
                     "domain": "mqtt",
                     "device_id": device_id,

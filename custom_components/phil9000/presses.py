@@ -53,6 +53,15 @@ PRESS_HINTS = (
 # changes and would bury real presses.
 STATE_TRIGGER_TYPES = frozenset({"changed_states", "turned_on", "turned_off", "is_on", "is_off"})
 
+# Trigger *domains* never observed. HA core's button integration turns every
+# button.* entity (update-install, identify, restart…) into a "pressed"
+# trigger — virtual buttons that automations press (circular noise), and
+# whose attachment is a raw state trigger with no to-condition, so every
+# button entity's state restore after a restart fires it. Physical presses
+# arrive via the integration domains (mqtt, zha, deconz, …), never "button";
+# this mirrors the state path's rule that the button domain is unobservable.
+IGNORED_TRIGGER_DOMAINS = frozenset({"button"})
+
 
 def _words(text: str) -> list[str]:
     return [word for word in re.split(r"[_\s\-]+", text.lower()) if word]

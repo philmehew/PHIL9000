@@ -32,7 +32,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later
 
 from .const import DOMAIN
-from .presses import is_press_trigger, press_identity
+from .presses import IGNORED_TRIGGER_DOMAINS, is_press_trigger, press_identity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -83,6 +83,8 @@ async def async_attach_presses(hass: HomeAssistant, on_press: PressCallback) -> 
         device = device_registry.async_get(device_id)
         name = (device.name_by_user or device.name) if device else None
         for trigger in triggers:
+            if str(trigger.get("domain", "")) in IGNORED_TRIGGER_DOMAINS:
+                continue  # virtual button.* entities: not human presses
             trigger_type = str(trigger.get("type", ""))
             subtype = str(trigger.get("subtype", ""))
             if not is_press_trigger(trigger_type, subtype):

@@ -75,7 +75,8 @@ user-editable and versionable. Observation data itself stays in HA's recorder.
   same feed, same Record capture, same engine. Nothing per-button to configure;
   enabling an integration's native event entities simply retires the synthesized
   name. Only press-like triggers are attached (no `turned_on`/`changed_states`
-  duplication of plain state changes).
+  duplication of plain state changes, and virtual `button.*` entities — update
+  install, identify — are never treated as presses).
 
 - **Noisy entity? Mute it.** Every activity row has a ⊘ button: the entity is added to
   the integration's exclusion list (persisted), stops being observed immediately — no
