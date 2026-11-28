@@ -23,6 +23,7 @@ from custom_components.phil9000.analysis import (
 from custom_components.phil9000.const import (
     CONF_ENTITIES,
     DOMAIN,
+    OPTION_AI_ENABLED,
     OPTION_ANALYSIS_ENABLED,
     OPTION_CUSTOM_PROMPT,
     OPTION_NOTIFY_ENTITY,
@@ -603,3 +604,21 @@ async def test_recording_proposal_becomes_a_listed_candidate(hass: HomeAssistant
     assert runtime.engine.behaviours[candidate_id].status is BehaviourStatus.CONFIRMED
     assert runtime.recording.mode is None and runtime.recording.proposal is None
     assert runtime.recording.proposal_id is None
+
+
+# -- the AI master switch -----------------------------------------------------
+
+
+async def test_analysis_refuses_when_ai_is_disabled(hass: HomeAssistant) -> None:
+    """OPTION_AI_ENABLED off = pure matching: no analysis, no propose."""
+    seed_behaviours(hass, end_of_work_day())
+    entry = await setup_entry(
+        hass, options={OPTION_AI_ENABLED: False, OPTION_NOTIFY_ENTITY: "notify.mobile_phone"}
+    )
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    with pytest.raises(AnalysisUnavailableError, match="AI is disabled"):
+        await async_run_analysis(
+            hass, entry, runtime, history_provider=_fake_history, agent_call=FakeAgent()
+        )
+    with pytest.raises(AnalysisUnavailableError, match="AI is disabled"):
+        await async_run_recording_pass(hass, entry, runtime, agent_call=FakeAgent())

@@ -15,6 +15,7 @@ from custom_components.phil9000.const import (
     DOMAIN,
     EVENT_BEHAVIOUR_DETECTED,
     OPTION_AGENT_ID,
+    OPTION_AI_ENABLED,
 )
 from custom_components.phil9000.models import BehaviourStatus
 from custom_components.phil9000.seed import end_of_work_day
@@ -1075,3 +1076,15 @@ async def test_record_direct_save_builds_without_llm(hass: HomeAssistant, hass_w
     assert behaviour.steps[0].entity_id == OFFICE
     assert behaviour.actions[0].service == "turn_on"
     assert runtime.recording.mode is None and runtime.recording.proposal_id is None
+
+
+async def test_record_card_respects_the_ai_master_switch(
+    hass: HomeAssistant, hass_ws_client
+) -> None:
+    """ai_enabled off beats a configured agent: the card simplifies itself."""
+    await setup_entry(
+        hass, options={OPTION_AGENT_ID: "conversation.test", OPTION_AI_ENABLED: False}
+    )
+    client = await hass_ws_client(hass)
+    out = await _send(client, 1, {"type": "phil9000/record_status"})
+    assert out["result"]["llm_available"] is False

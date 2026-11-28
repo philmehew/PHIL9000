@@ -39,6 +39,7 @@ from .const import (
     OBSERVABLE_DOMAIN_LABELS,
     OBSERVABLE_DOMAINS,
     OPTION_AGENT_ID,
+    OPTION_AI_ENABLED,
     OPTION_ANALYSIS_DAYS,
     OPTION_ANALYSIS_ENABLED,
     OPTION_COOLDOWN_DEFAULT,
@@ -130,6 +131,13 @@ class Phil9000OptionsFlow(OptionsFlow):
         values = {**current, **{k: v for k, v in values.items() if k == OPTION_CUSTOM_PROMPT}}
         return vol.Schema(
             {
+                # Master switch first: everything the LLM does hangs off it —
+                # nightly/manual analysis and the Record proposal flow. Off =
+                # pure matching; the Record card simplifies itself.
+                vol.Required(
+                    OPTION_AI_ENABLED,
+                    default=current.get(OPTION_AI_ENABLED, True),
+                ): BooleanSelector(),
                 # Selector defaults are validated by voluptuous: only supply
                 # one when a value is actually configured, otherwise the key
                 # stays absent (blank = unset).
@@ -182,6 +190,7 @@ class Phil9000OptionsFlow(OptionsFlow):
             return self.async_create_entry(
                 title="",
                 data={
+                    OPTION_AI_ENABLED: bool(user_input.get(OPTION_AI_ENABLED, True)),
                     OPTION_AGENT_ID: agent_id,
                     OPTION_NOTIFY_ENTITY: notify_entity,
                     OPTION_COOLDOWN_DEFAULT: int(

@@ -14,6 +14,7 @@ from custom_components.phil9000.const import (
     DEFAULT_OBSERVABLE_DOMAINS,
     DOMAIN,
     OPTION_AGENT_ID,
+    OPTION_AI_ENABLED,
     OPTION_ANALYSIS_DAYS,
     OPTION_ANALYSIS_ENABLED,
     OPTION_COOLDOWN_DEFAULT,
@@ -247,3 +248,40 @@ async def test_agent_picker_keeps_a_saved_conversation_agent(hass: HomeAssistant
         e if isinstance(e, str) else e.get("entity", str(e)) for e in config["include_entities"]
     )
     assert listed == ["ai_task.openai", "conversation.default"]
+
+
+# -- the AI master switch ------------------------------------------------------
+
+
+async def test_options_flow_ai_master_switch(hass: HomeAssistant) -> None:
+    seed_behaviours(hass, end_of_work_day())
+    entry = await setup_entry(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    schema_obj = result["data_schema"]
+    assert schema_obj is not None
+    rows = list(schema_obj.schema)
+    names = [getattr(k, "schema", k) for k in rows]
+    assert names[0] == OPTION_AI_ENABLED  # first field: the master switch
+    # Pre-existing entries (no option saved yet) default to AI enabled.
+    default = getattr(rows[0], "default", True)
+    assert (default() if callable(default) else default) is True
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {OPTION_AI_ENABLED: False, OPTION_COOLDOWN_DEFAULT: 3600}
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[OPTION_AI_ENABLED] is False
+
+
+async def test_options_flow_ai_defaults_to_enabled(hass: HomeAssistant) -> None:
+    seed_behaviours(hass, end_of_work_day())
+    entry = await setup_entry(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    # A user saving the form without touching the switch keeps AI on.
+    await hass.config_entries.options.async_configure(
+        result["flow_id"], {OPTION_COOLDOWN_DEFAULT: 3600}
+    )
+    await hass.async_block_till_done()
+    assert entry.options[OPTION_AI_ENABLED] is True

@@ -30,6 +30,7 @@ from .const import (
     CONF_ENTITIES,
     CONF_EXCLUDE_ENTITIES,
     OPTION_AGENT_ID,
+    OPTION_AI_ENABLED,
     OPTION_ANALYSIS_DAYS,
     OPTION_CUSTOM_PROMPT,
 )
@@ -196,7 +197,10 @@ def _dig(data: object, *keys: str) -> Any:
 def llm_route_available(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Whether this household has a real LLM route for proposals.
 
-    A configured agent counts; unconfigured, any installed agent
+    The AI master switch comes first — with it off, the household gets
+    pure-matching PHIL9000: no analysis, no propose/refine flow.
+
+    Otherwise a configured agent counts; unconfigured, any installed agent
     integration's entities do too (they back the default conversation
     agent). HA's built-in ``conversation.home_assistant`` is an intent
     matcher rather than a model — it cannot generalise a demonstration
@@ -204,6 +208,8 @@ def llm_route_available(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     no route get the panel's simplified record flow: Create automation
     builds exactly what was demonstrated, mechanically.
     """
+    if not ai_enabled(entry):
+        return False
     if str(entry.options.get(OPTION_AGENT_ID) or "").strip():
         return True
     for domain in ("conversation", "ai_task"):
@@ -211,6 +217,11 @@ def llm_route_available(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             if entity_id != "conversation.home_assistant":
                 return True
     return False
+
+
+def ai_enabled(entry: ConfigEntry) -> bool:
+    """The AI master switch (OPTION_AI_ENABLED); defaults to enabled."""
+    return bool(entry.options.get(OPTION_AI_ENABLED, True))
 
 
 async def async_call_agent(hass: HomeAssistant, agent_id: str | None, prompt: str) -> str:
@@ -355,6 +366,10 @@ async def async_run_analysis(
     also recorded in the panel's analysis log (``trigger`` says who started
     it: "manual", "service" or "nightly").
     """
+    if not ai_enabled(entry):
+        raise AnalysisUnavailableError(
+            "AI is disabled in PHIL9000's settings — enable it to run analysis"
+        )
     if runtime.analysis_running:
         _log_run(runtime, "error", "Skipped: another analysis run is already in progress")
         await _async_persist_log(hass, runtime)  # the run path never saves for us
@@ -528,6 +543,10 @@ async def async_run_recording_pass(
     ``record_save``. Reuses the analysis single-flight guard and analysis log,
     so proposal progress and guardrail drops are visible like nightly runs.
     """
+    if not ai_enabled(entry):
+        raise AnalysisUnavailableError(
+            "AI is disabled in PHIL9000's settings — enable it to use Propose"
+        )
     session = runtime.recording
     if runtime.analysis_running:
         raise AnalysisUnavailableError("a PHIL9000 LLM run is already in progress")

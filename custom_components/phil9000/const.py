@@ -103,6 +103,10 @@ CONF_EXCLUDE_ENTITIES = "exclude_entities"
 
 # Config entry options
 OPTION_AGENT_ID = "agent_id"
+# Master switch for every AI feature: nightly/manual analysis and the Record
+# proposal flow. Defaults to True so entries saved before this option exist
+# keep their current (AI-enabled) behaviour.
+OPTION_AI_ENABLED = "ai_enabled"
 OPTION_NOTIFY_ENTITY = "notify_entity"
 OPTION_COOLDOWN_DEFAULT = "cooldown_default"
 OPTION_ANALYSIS_ENABLED = "analysis_enabled"

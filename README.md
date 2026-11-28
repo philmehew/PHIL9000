@@ -112,6 +112,10 @@ user-editable and versionable. Observation data itself stays in HA's recorder.
 
 - **Optional pattern discovery**: enable *nightly pattern analysis* in the integration
   options (off by default), press **Analyse now**, or call `phil9000.run_analysis`.
+  Every AI feature hangs off the options' **AI features** master switch: off means
+  pure-matching PHIL9000 — analysis stops and the Record card simplifies to a
+  no-LLM Create button; on, the household's agent drives analysis and
+  Propose/Refine.
   PHIL9000 summarises the rolling recorder history and the current behaviour list and
   asks the household's Assist conversation agent to do two things: *refine* existing
   candidates (tighter windows, corrected steps, sharper descriptions) and propose new
