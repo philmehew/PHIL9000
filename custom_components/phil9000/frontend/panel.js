@@ -75,7 +75,6 @@ const STYLE = `
     header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 4px;
              flex-wrap: wrap; }
     header h1 { font-size: 20px; font-weight: 500; margin: 0; }
-    .record-row { margin-top: 4px; }
     .meta { color: var(--secondary-text-color); font-size: 12px; margin: 0 0 16px; }
     .meta code { font-size: 11px; }
     button { border: none; border-radius: 6px; padding: 6px 14px; cursor: pointer;
@@ -259,13 +258,10 @@ class Phil9000Panel extends HTMLElement {
     this._readOnly = hass.user && hass.user.is_admin === false;
 
     this.shadow.innerHTML = `${STYLE}<header><h1>PHIL9000</h1>
-      <button data-act="analyse" ${this._analysing || this._readOnly ? "disabled" : ""}>Analyse now</button></header>
-      <div class="row record-row">
-        <button data-act="record-arm" data-mode="trigger" ${this._readOnly ? "disabled" : ""}
-          title="Capture the state changes that should trigger the automation">● Record trigger</button>
-        <button data-act="record-arm" data-mode="action" ${this._readOnly ? "disabled" : ""}
-          title="Capture the changes the automation should replay">● Record action</button>
-      </div>
+      <button data-act="record-arm" data-mode="trigger" ${this._readOnly ? "disabled" : ""}
+        title="Capture the state changes that should trigger the automation">● Record trigger</button>
+      <button data-act="record-arm" data-mode="action" ${this._readOnly ? "disabled" : ""}
+        title="Capture the changes the automation should replay">● Record action</button></header>
       <p class="meta"></p><div id="banner"></div>
       <div class="top-grid">
         <div id="activity-col">
@@ -276,6 +272,7 @@ class Phil9000Panel extends HTMLElement {
           <div id="activity"><div class="card"><ul class="act-list">
             <li class="empty">Loading…</li>
           </ul></div></div>
+          <div class="row"><button data-act="analyse" ${this._analysing || this._readOnly ? "disabled" : ""}>Analyse now</button></div>
           <h2 class="section">Analysis log</h2>
           <div class="card"><ul class="log-list" id="analysis-log">
             <li class="empty">Loading…</li>
@@ -596,11 +593,11 @@ class Phil9000Panel extends HTMLElement {
 
   _recordArm(mode) {
     const current = this._recording ? this._recording.mode : null;
-    // While a capture is armed both buttons read "Stop recording": either
-    // press ends it. Switching mid-session is stop, then arm the other.
+    // Pressing the armed button stops it; pressing the other one switches
+    // the capture straight to that mode (same demonstration, rows kept).
     return this._recordSend({
       type: "phil9000/record_mode",
-      mode: current ? "off" : mode,
+      mode: current === mode ? "off" : mode,
     });
   }
 
@@ -689,16 +686,15 @@ class Phil9000Panel extends HTMLElement {
     const mode = s ? s.mode : null;
     this.shadow.querySelectorAll("[data-act='record-arm']").forEach((btn) => {
       if (btn.dataset.mode === "off") return;
-      // While anything is armed, BOTH buttons are the same stop control:
-      // they read "Stop recording" and either press ends the capture.
-      // Switching from trigger to action mid-session is stop, then arm.
-      const armed = !!mode;
+      // Only the ARMED button reads "Stop recording"; the other keeps its
+      // label and clicking it switches the capture straight to that mode.
+      const armed = !!mode && btn.dataset.mode === mode;
       btn.classList.toggle("armed", armed);
       btn.title = armed
         ? "Stop capturing — captured rows and notes stay"
         : btn.dataset.mode === "trigger"
           ? "Capture the state changes that should trigger the automation"
-          : "Capture the changes the automation should replay";
+          : "Capture the changes the automation should replay — switches capture from triggers to actions";
       btn.textContent = armed
         ? "⏹ Stop recording"
         : btn.dataset.mode === "trigger"
