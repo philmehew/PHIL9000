@@ -50,6 +50,19 @@ def _observed_entities(hass: HomeAssistant) -> list[str]:
     return runtime.subscriptions.expand(hass.states.async_entity_ids(), runtime.is_noise)
 
 
+def _recording_snapshot(runtime) -> dict[str, Any]:  # noqa: ANN001 — duck-typed runtime
+    """Recording session plus the llm_available flag the panel's card needs.
+
+    Every recording response must carry it: the panel replaces its whole
+    snapshot with the response (record_remove, record_notes, …), and a
+    missing flag flips its card to the simplified no-LLM variant — the
+    bug that made the notes box vanish when deleting a capture.
+    """
+    snapshot = dict(runtime.recording.to_dict())
+    snapshot["llm_available"] = runtime.llm_available
+    return snapshot
+
+
 def _event_feed(runtime: Phil9000Runtime) -> list[dict[str, Any]]:
     """Ring rows eligible for the feed: still observed, inside the window.
 
@@ -518,7 +531,7 @@ def async_setup(hass: HomeAssistant) -> None:
         runtime.recording.set_mode(msg["mode"])
         await runtime.async_persist_recording(hass)
         runtime.push_recording()
-        connection.send_result(msg["id"], runtime.recording.to_dict())
+        connection.send_result(msg["id"], _recording_snapshot(runtime))
 
     @websocket_api.websocket_command(
         {
@@ -541,7 +554,7 @@ def async_setup(hass: HomeAssistant) -> None:
             return
         await runtime.async_persist_recording(hass)
         runtime.push_recording()
-        connection.send_result(msg["id"], runtime.recording.to_dict())
+        connection.send_result(msg["id"], _recording_snapshot(runtime))
 
     @websocket_api.websocket_command(
         {
@@ -559,7 +572,7 @@ def async_setup(hass: HomeAssistant) -> None:
         runtime.recording.notes = msg["notes"].strip()
         await runtime.async_persist_recording(hass)
         runtime.push_recording()
-        connection.send_result(msg["id"], runtime.recording.to_dict())
+        connection.send_result(msg["id"], _recording_snapshot(runtime))
 
     @websocket_api.websocket_command(
         {
@@ -589,7 +602,7 @@ def async_setup(hass: HomeAssistant) -> None:
                 )
         await runtime.async_persist_recording(hass)
         runtime.push_recording()
-        connection.send_result(msg["id"], runtime.recording.to_dict())
+        connection.send_result(msg["id"], _recording_snapshot(runtime))
 
     async def _async_proposal(
         hass: HomeAssistant,

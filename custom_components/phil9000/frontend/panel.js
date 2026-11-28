@@ -636,7 +636,9 @@ class Phil9000Panel extends HTMLElement {
     return this._hass.connection
       .sendMessagePromise({ type: "phil9000/record_notes", notes: text })
       .then((result) => {
-        if (result) this._recording = result;
+        // Only accept a full snapshot: a partial response must not wipe the
+        // llm_available flag the card's flow decision depends on.
+        if (result && typeof result.llm_available === "boolean") this._recording = result;
       })
       .catch(() => {
         /* next flush or Save-on-blur will retry; nothing catastrophic */

@@ -676,6 +676,10 @@ async def test_record_flow_capture_prune_notes_and_persist(
 
     out = await _send(client, 8, {"type": "phil9000/record_notes", "notes": " weekdays only "})
     assert out["result"]["notes"] == "weekdays only"
+    # Every recording response carries the flow flag — the panel swaps its
+    # whole snapshot with the response, so a missing flag flipped its card
+    # to the simplified variant and hid the notes box (delete-a-capture bug).
+    assert out["result"]["llm_available"] is False
 
     # The session lives on disk, so an HA restart mid-recording loses nothing.
     session = RecordingStore(hass.config.path("phil9000", "recording.yaml")).load()
