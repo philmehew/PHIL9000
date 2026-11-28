@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.14.11 — 2026-11-28
+
+### Proposals appear only after Create
+
+- **Recorded automations lists created automations only.** A proposal still
+  being decided no longer appears there before you act on it — it lives
+  only in the recording card (Refine / Create / Discard) until **Create
+  automation** lands it as confirmed. The stale "also listed below" hint
+  in the proposal card is gone with it.
+- The proposal card's buttons are reordered: **[✔ Create automation]
+  [Refine automation] [Discard]** — Create first.
+
 ## v0.14.10 — 2026-11-28
 
 ### Proposals survive HA's ai_task "expert" persona
