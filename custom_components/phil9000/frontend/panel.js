@@ -119,9 +119,6 @@ const STYLE = `
             border-radius: 8px; margin-bottom: 12px; font-size: 13px; }
     .running { background: rgba(96,125,139,.12); color: #607d8b; padding: 10px 14px;
                border-radius: 8px; margin-bottom: 12px; font-size: 13px; }
-    .running.stop-row { display: flex; align-items: center;
-               justify-content: space-between; gap: 10px; }
-    .running.stop-row span { flex: 1; }
     .running::before { content: "◌ "; display: inline-block;
                animation: phil-spin 1.2s linear infinite; }
     @keyframes phil-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
@@ -688,7 +685,16 @@ class Phil9000Panel extends HTMLElement {
     const s = this._recording;
     const mode = s ? s.mode : null;
     this.shadow.querySelectorAll("[data-act='record-arm']").forEach((btn) => {
-      btn.classList.toggle("armed", !!mode && btn.dataset.mode === mode);
+      if (btn.dataset.mode === "off") return; // (no off-buttons remain)
+      // The armed button becomes its own stop control: press once to start,
+      // again to stop — there is no separate Stop button anywhere.
+      const armed = !!mode && btn.dataset.mode === mode;
+      btn.classList.toggle("armed", armed);
+      btn.textContent = armed
+        ? `⏹ Stop ${btn.dataset.mode} capture`
+        : btn.dataset.mode === "trigger"
+          ? "● Record trigger"
+          : "● Record action";
     });
     const empty =
       !s ||
@@ -725,13 +731,9 @@ class Phil9000Panel extends HTMLElement {
     const notes = this._notesDraft !== null ? this._notesDraft : s.notes || "";
     let html = `<div class="rec-card">`;
     if (mode === "trigger")
-      html += `<div class="running stop-row"><span>Recording triggers — go and do the thing that should set the automation off.</span>
-        <button class="secondary" data-act="record-arm" data-mode="off" ${locked ? "disabled" : ""}
-          title="Stop capturing (captured rows and notes stay)">Stop capturing</button></div>`;
+      html += `<div class="running">Recording triggers — go and do the thing that should set the automation off.</div>`;
     if (mode === "action")
-      html += `<div class="running stop-row"><span>Recording actions — now change what the automation should replay later.</span>
-        <button class="secondary" data-act="record-arm" data-mode="off" ${locked ? "disabled" : ""}
-          title="Stop capturing (captured rows and notes stay)">Stop capturing</button></div>`;
+      html += `<div class="running">Recording actions — now change what the automation should replay later; press the button again to stop.</div>`;
     html += `${heading("Recorded triggers", s.triggers, "trigger")}${list(s.triggers, "trigger")}`;
     html += `${heading("Recorded actions", s.actions, "action")}${list(s.actions, "action")}`;
     html += `<div class="rec-heading">Notes for the proposal (auto-saved)</div>
