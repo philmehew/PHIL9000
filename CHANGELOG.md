@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.14.13 — 2026-11-28
+
+### Refine as a reviewable revision; refine box on demand
+
+- **Refining a created recorded automation now stages a revision instead of
+  applying it.** A live automation only changes when you confirm: refine
+  parks the revised definition on the recording card (with a "Revises the
+  live automation …" hint), the automation keeps running unchanged, and
+  **Create automation** applies it in place — identity, status, detection
+  history and your rename survive. **Discard** throws the revision away.
+  You can keep refining the revision from the card; the same guardrails
+  apply (only the automation's own step entities are allowed), and the
+  JSON reformat retry covers stubborn replies.
+- **The refine box appears only when you press Refine** — for the pending
+  proposal in the recording card and for created automations in the list
+  — with a **Send** button (Enter sends, Escape closes).
+- **Fixed: Create automation now refreshes the behaviour list
+  immediately**, so the created automation appears in Recorded automations
+  right away instead of after the next background refresh.
+- Refining a second automation while the card holds work refuses with
+  "the recording card already holds work" (re-refining the same one
+  overwrites its parking).
+
 ## v0.14.12 — 2026-11-28
 
 ### Refine button wording
