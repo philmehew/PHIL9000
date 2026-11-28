@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.14.7 — 2026-11-28
+
+### Activity feed is a pure activity log
+
+- The **●/⚡ capture markers** are gone from Recent activity: the feed and
+  the recording card live on different tabs now, so the marks were never
+  visible during recording — the capture list in the Record tab is the
+  authoritative view.
+- Feed rows now **start flush**, identical to the Analysis log: the empty
+  marker placeholder that pushed every timestamp 22px off the panel edge
+  is removed.
+
 ## v0.14.6 — 2026-11-28
 
 ### Feed rows match the Analysis log; tighter timestamp spacing
