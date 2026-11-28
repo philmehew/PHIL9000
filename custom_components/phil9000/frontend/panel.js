@@ -81,6 +81,7 @@ const STYLE = `
     button.tab.active { background: var(--primary-color); color: #fff; }
     .tab-page[hidden] { display: none; }
     .meta { color: var(--secondary-text-color); font-size: 12px; margin: 0 0 16px; }
+    .meta:empty { display: none; }
     .meta code { font-size: 11px; }
     button { border: none; border-radius: 6px; padding: 6px 14px; cursor: pointer;
              font-size: 13px; background: var(--primary-color); color: #fff; }
@@ -273,8 +274,7 @@ class Phil9000Panel extends HTMLElement {
         <button class="tab" data-act="tab-settings">Settings</button>
       </div></header>
       <p class="meta"></p><div id="banner"></div>
-      <div id="tab-record" class="tab-page">
-        <div class="row">
+      <div id="tab-record" class="tab-page">        <div class="row">
           <button data-act="record-arm" data-mode="trigger" ${this._readOnly ? "disabled" : ""}
             title="Capture the state changes that should trigger the automation">● Record trigger</button>
           <button data-act="record-arm" data-mode="action" ${this._readOnly ? "disabled" : ""}
@@ -294,6 +294,7 @@ class Phil9000Panel extends HTMLElement {
         <h2 class="section">Learned automations</h2><div id="body-learn"><p class="empty">Loading…</p></div>
       </div>
       <div id="tab-settings" class="tab-page" hidden>
+        <p class="meta" id="observe-note"></p>
         <h2 class="section">Domains</h2>
         <div class="card"><div class="domain-grid" id="domain-list">
           <p class="empty">Loading…</p>
@@ -1161,10 +1162,19 @@ class Phil9000Panel extends HTMLElement {
     const analyseBtn = this.shadow.querySelector('[data-act="analyse"]');
     if (analyseBtn) analyseBtn.disabled = this._analysing || this._busy || this._readOnly;
     const meta = this.shadow.querySelector(".meta");
-    const entities = (this._meta.observed_entities || []).length;
-    meta.innerHTML =
-      `Observing <code>${entities}</code> entities · behaviours stored in <code>${esc(this._meta.path)}</code>` +
-      (this._readOnly ? ` · <b>read-only</b> — sign in as an admin to make changes` : "");
+    // The header no longer narrates: the observing count lives in Settings,
+    // and where behaviours are stored is an implementation detail. Only the
+    // read-only notice stays up top — it changes what actions are possible.
+    meta.innerHTML = this._readOnly
+      ? `<b>read-only</b> — sign in as an admin to make changes`
+      : "";
+    const observeNote = this.shadow.querySelector("#observe-note");
+    if (observeNote) {
+      const entities = (this._meta.observed_entities || []).length;
+      observeNote.innerHTML = `Observing <code>${entities}</code> entities —
+        what the feed, Record and the LLM analysis see. Tick domains or entities
+        below to widen it, untick to mute.`;
+    }
 
     const bodyRecord = this.shadow.querySelector("#body-record");
     const bodyLearn = this.shadow.querySelector("#body-learn");
