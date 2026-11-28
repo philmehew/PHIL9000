@@ -262,9 +262,9 @@ class Phil9000Panel extends HTMLElement {
       <button data-act="analyse" ${this._analysing || this._readOnly ? "disabled" : ""}>Analyse now</button></header>
       <div class="row record-row">
         <button data-act="record-arm" data-mode="trigger" ${this._readOnly ? "disabled" : ""}
-          title="Capture the state changes that should trigger the automation — click again to stop">● Record trigger</button>
+          title="Capture the state changes that should trigger the automation">● Record trigger</button>
         <button data-act="record-arm" data-mode="action" ${this._readOnly ? "disabled" : ""}
-          title="Capture the changes the automation should replay — click again to stop">● Record action</button>
+          title="Capture the changes the automation should replay">● Record action</button>
       </div>
       <p class="meta"></p><div id="banner"></div>
       <div class="top-grid">
@@ -595,11 +595,12 @@ class Phil9000Panel extends HTMLElement {
   }
 
   _recordArm(mode) {
-    // Pressing the armed mode again disarms it.
     const current = this._recording ? this._recording.mode : null;
+    // While a capture is armed both buttons read "Stop recording": either
+    // press ends it. Switching mid-session is stop, then arm the other.
     return this._recordSend({
       type: "phil9000/record_mode",
-      mode: current === mode ? "off" : mode,
+      mode: current ? "off" : mode,
     });
   }
 
@@ -685,13 +686,19 @@ class Phil9000Panel extends HTMLElement {
     const s = this._recording;
     const mode = s ? s.mode : null;
     this.shadow.querySelectorAll("[data-act='record-arm']").forEach((btn) => {
-      if (btn.dataset.mode === "off") return; // (no off-buttons remain)
-      // The armed button becomes its own stop control: press once to start,
-      // again to stop — there is no separate Stop button anywhere.
-      const armed = !!mode && btn.dataset.mode === mode;
+      if (btn.dataset.mode === "off") return;
+      // While anything is armed, BOTH buttons are the same stop control:
+      // they read "Stop recording" and either press ends the capture.
+      // Switching from trigger to action mid-session is stop, then arm.
+      const armed = !!mode;
       btn.classList.toggle("armed", armed);
+      btn.title = armed
+        ? "Stop capturing — captured rows and notes stay"
+        : btn.dataset.mode === "trigger"
+          ? "Capture the state changes that should trigger the automation"
+          : "Capture the changes the automation should replay";
       btn.textContent = armed
-        ? `⏹ Stop ${btn.dataset.mode} capture`
+        ? "⏹ Stop recording"
         : btn.dataset.mode === "trigger"
           ? "● Record trigger"
           : "● Record action";
