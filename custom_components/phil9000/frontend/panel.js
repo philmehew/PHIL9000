@@ -154,9 +154,8 @@ const STYLE = `
     .section-head button { font-size: 12px; padding: 3px 12px; }
     .section-head input { font-size: 12px; padding: 3px 8px; width: 230px;
       margin-right: -4px; }
-    .top-grid { display: flex; gap: 24px; align-items: flex-start; flex-wrap: wrap; }
-    #activity-col { flex: 3 1 430px; min-width: 320px; }
-    #manage-col { flex: 2 1 340px; min-width: 300px; }
+    #activity-col { min-width: 320px; }
+    #manage-col { max-width: 720px; }
     .mute-btn { flex: 0 0 auto; margin-left: auto; padding: 0 9px; font-size: 13px;
                 line-height: 1.5; opacity: .65; }
     .mute-btn:hover { opacity: 1; }
@@ -258,9 +257,10 @@ class Phil9000Panel extends HTMLElement {
     this._proposing = false;
     this._notesDraft = null;
     this._refineDraft = "";
-    // Interface split: "record" (teach by demonstration) and "learn"
-    // (nightly analysis proposals) — automations of each kind are managed
-    // in their own tab, confirmed or not.
+    // Interface split: "record" (teach by demonstration), "learn" (nightly
+    // analysis proposals) and "settings" (what to observe, analysis log) —
+    // automations of each kind are managed in their own tab, confirmed or
+    // not.
     this._tab = "record";
     // Confirmed behaviours execute service calls, so amending them (and
     // subscriptions/analysis) is admin-only on the backend; reflect that.
@@ -270,6 +270,7 @@ class Phil9000Panel extends HTMLElement {
       <div class="tabs">
         <button class="tab active" data-act="tab-record">Record</button>
         <button class="tab" data-act="tab-learn">Learn</button>
+        <button class="tab" data-act="tab-settings">Settings</button>
       </div></header>
       <p class="meta"></p><div id="banner"></div>
       <div id="tab-record" class="tab-page">
@@ -279,37 +280,33 @@ class Phil9000Panel extends HTMLElement {
           <button data-act="record-arm" data-mode="action" ${this._readOnly ? "disabled" : ""}
             title="Capture the changes the automation should replay">● Record action</button>
         </div>
-        <div class="top-grid">
-          <div id="activity-col">
-            <div class="section-head"><h2 class="section">Recent activity</h2>
-              <input class="activity-search" type="search" placeholder="Filter — entity or state…" />
-              <button class="secondary" data-act="pause">Pause</button></div>
-            <div id="recording"></div>
-            <div id="activity"><div class="card"><ul class="act-list">
-              <li class="empty">Loading…</li>
-            </ul></div></div>
-          </div>
-          <div id="manage-col">
-            <h2 class="section">Domains</h2>
-            <div class="card"><div class="domain-grid" id="domain-list">
-              <p class="empty">Loading…</p>
-            </div></div>
-            <h2 class="section">Entities</h2>
-            <div class="card">
-              <input class="entity-search" placeholder="Search — tick to observe, untick to mute…" />
-              <div class="ent-list" id="entity-list"><p class="empty">Loading…</p></div>
-            </div>
-          </div>
-        </div>
+        <div id="recording"></div>
         <h2 class="section">Recorded automations</h2><div id="body-record"><p class="empty">Loading…</p></div>
       </div>
       <div id="tab-learn" class="tab-page" hidden>
         <div class="row"><button data-act="analyse" ${this._analysing || this._readOnly ? "disabled" : ""}>Analyse now</button></div>
+        <div class="section-head"><h2 class="section">Recent activity</h2>
+          <input class="activity-search" type="search" placeholder="Filter — entity or state…" />
+          <button class="secondary" data-act="pause">Pause</button></div>
+        <div id="activity"><div class="card"><ul class="act-list">
+          <li class="empty">Loading…</li>
+        </ul></div></div>
+        <h2 class="section">Learned automations</h2><div id="body-learn"><p class="empty">Loading…</p></div>
+      </div>
+      <div id="tab-settings" class="tab-page" hidden>
+        <h2 class="section">Domains</h2>
+        <div class="card"><div class="domain-grid" id="domain-list">
+          <p class="empty">Loading…</p>
+        </div></div>
+        <h2 class="section">Entities</h2>
+        <div class="card">
+          <input class="entity-search" placeholder="Search — tick to observe, untick to mute…" />
+          <div class="ent-list" id="entity-list"><p class="empty">Loading…</p></div>
+        </div>
         <h2 class="section">Analysis log</h2>
         <div class="card"><ul class="log-list" id="analysis-log">
           <li class="empty">Loading…</li>
         </ul></div>
-        <h2 class="section">Learned automations</h2><div id="body-learn"><p class="empty">Loading…</p></div>
       </div>`;
     this.shadow.addEventListener("click", (ev) => this._onClick(ev));
     this.shadow.addEventListener("input", (ev) => {
@@ -1053,7 +1050,7 @@ class Phil9000Panel extends HTMLElement {
     const id = btn.dataset.id;
     if (act === "analyse") return this._analyse();
     if (act === "pause") return this._togglePause();
-    if (act === "tab-record" || act === "tab-learn") return this._setTab(act.slice(4));
+    if (act.startsWith("tab-")) return this._setTab(act.slice(4));
     if (act === "mute") return this._setObserved(btn.dataset.entity, false);
     if (act === "record-arm") return this._recordArm(btn.dataset.mode);
     if (act === "rec-remove")
@@ -1147,10 +1144,10 @@ class Phil9000Panel extends HTMLElement {
   }
 
   _setTab(tab) {
-    // Record and Learn are separate workspaces; both stay rendered so a
-    // hidden-tab refresh (live pushes) keeps every view fresh on switch.
+    // Record, Learn and Settings are separate workspaces; all stay rendered
+    // so a hidden-tab refresh (live pushes) keeps every view fresh on switch.
     this._tab = tab;
-    for (const name of ["record", "learn"]) {
+    for (const name of ["record", "learn", "settings"]) {
       const page = this.shadow.querySelector(`#tab-${name}`);
       if (page) page.hidden = name !== tab;
     }
