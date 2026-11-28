@@ -157,6 +157,21 @@ def test_refine_prompt_carries_proposal_conversation_and_request() -> None:
     assert MOTION in prompt
 
 
+def test_recording_prompts_open_with_the_json_output_rule() -> None:
+    """HA's ai_task service wraps prompts in a "Home Assistant expert" system
+    message under which small models answer as a chatty analyst — a Qwen3-8B
+    agent wrote 1k+ tokens of "Let me analyze…" prose without any JSON. The
+    override in the user message (verified 3/3 against the live agent) makes
+    the same model reply with clean JSON."""
+    from custom_components.phil9000.analyser import LLM_JSON_OUTPUT_RULE
+
+    session = _session()
+    assert build_recording_prompt(session, known=[]).startswith(LLM_JSON_OUTPUT_RULE)
+    session.proposal = {"name": "Work starts"}
+    refine = build_recording_prompt(session, message="make it weekdays only", known=[])
+    assert refine.startswith(LLM_JSON_OUTPUT_RULE)
+
+
 def test_known_behaviours_are_listed() -> None:
     from custom_components.phil9000.seed import end_of_work_day
 

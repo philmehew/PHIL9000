@@ -15,6 +15,7 @@ import pytest
 from homeassistant.core import HomeAssistant, SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
 
+from custom_components.phil9000.analyser import LLM_JSON_OUTPUT_RULE
 from custom_components.phil9000.analysis import (
     AnalysisUnavailableError,
     async_run_analysis,
@@ -193,6 +194,7 @@ async def test_run_analysis_fails_loudly_on_unparseable_llm_output(
         )
     assert "not JSON" in str(excinfo.value)
     assert "I'm not sure" in str(excinfo.value)  # the evidence travels with the error
+    assert len(babbling.calls) == 2  # the repair retry ran before giving up
     assert len(reload_behaviours(hass)) == 1  # store untouched
 
 
@@ -478,7 +480,8 @@ async def test_custom_prompt_reaches_the_agent(hass: HomeAssistant) -> None:
         hass, entry, runtime, history_provider=_fake_history, agent_call=agent, notify=False
     )
 
-    assert agent.calls[0][1].startswith("HOUSE HISTORY:")
+    assert agent.calls[0][1].startswith(LLM_JSON_OUTPUT_RULE)  # then the custom template
+    assert "HOUSE HISTORY:" in agent.calls[0][1]
     assert "KNOWN:" in agent.calls[0][1]
     assert "binary_sensor.office_presence" in agent.calls[0][1]  # {summary} expanded
 
@@ -607,6 +610,75 @@ async def test_recording_proposal_becomes_a_listed_candidate(hass: HomeAssistant
 
 
 # -- the AI master switch -----------------------------------------------------
+
+
+async def test_recording_propose_retries_when_the_reply_is_not_json(
+    hass: HomeAssistant,
+) -> None:
+    """A prose reply (HA's ai_task persona makes small models analyze instead
+    of emitting JSON) gets one reformat retry that re-sends the FULL original
+    instructions with the failure stated — a truncated JSON tail can be
+    re-derived that way, unlike a bare "fix this text" prompt."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+    at = datetime(2026, 11, 25, 18, 0, tzinfo=UTC)
+    runtime.recording.set_mode("trigger")
+    runtime.recording.capture("trigger", OFFICE, "off", "on", at)
+    runtime.recording.set_mode("action")
+    runtime.recording.capture("action", "switch.desk", "off", "on", at)
+
+    good = json.dumps(
+        {
+            "name": "Evening handoff",
+            "steps": [{"entity_id": OFFICE, "to_state": "on", "max_gap_seconds": 240}],
+            "actions": [{"domain": "switch", "service": "turn_on", "entity_id": "switch.desk"}],
+            "reply": "here you go",
+        }
+    )
+
+    class TwoStepAgent:
+        """First call babbles like a reasoning model, second returns JSON."""
+
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        async def __call__(self, hass, agent_id, prompt):  # noqa: ANN001
+            self.calls.append(prompt)
+            return (
+                "Let me analyze the demonstration carefully.\n\n**Triggers recorded:** 1. …"
+                if len(self.calls) == 1
+                else good
+            )
+
+    agent = TwoStepAgent()
+    proposal = await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
+    await hass.async_block_till_done()
+
+    assert proposal["name"] == "Evening handoff"
+    assert len(agent.calls) == 2
+    # The retry carries the failure note AND the full original instructions.
+    assert "not valid JSON" in agent.calls[1]
+    assert "Recorded TRIGGERS" in agent.calls[1]
+    # The recovery is visible in the analysis log, not silent.
+    messages = [e["message"] for e in runtime.analysis_log]
+    assert any("asking the agent to reformat" in m for m in messages)
+
+
+async def test_recording_propose_two_bad_replies_fail_with_evidence(
+    hass: HomeAssistant,
+) -> None:
+    """When even the reformat retry is prose, the run fails loudly with the
+    second reply's head as the diagnostic evidence."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+
+    agent = FakeAgent("I'm not sure what you demonstrated, honestly.")
+    with pytest.raises(AnalysisUnavailableError) as excinfo:
+        await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
+    assert "not JSON" in str(excinfo.value)
+    assert "I'm not sure what you demonstrated" in str(excinfo.value)
+    assert len(agent.calls) == 2  # first reply + reformat retry, then give up
 
 
 async def test_analysis_refuses_when_ai_is_disabled(hass: HomeAssistant) -> None:

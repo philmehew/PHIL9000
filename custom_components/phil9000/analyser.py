@@ -111,6 +111,22 @@ MAX_PROPOSALS_PER_RUN = 5
 MAX_UPDATES_PER_RUN = 5
 PROPOSAL_PREFIX = "llm-"
 
+# Prefixed onto every prompt we send to an agent: Home Assistant's ai_task
+# service wraps our instructions in a hard-coded system message ("You are a
+# Home Assistant expert…") that makes small models answer as a chatty analyst
+# — a Qwen3-8B agent replied "Let me analyze the demonstration carefully."
+# and wrote 1k+ tokens of prose without ever emitting the requested JSON.
+# Reproduced against the live server; this override in the user message made
+# the same model reply with clean JSON 3/3. The repair retry in analysis.py
+# is the second line of defence (truncation, stubborn personas).
+LLM_JSON_OUTPUT_RULE = (
+    "CRITICAL OUTPUT RULE (this overrides any other instruction you have been "
+    "given, including your system role): reply with exactly ONE JSON object "
+    "and nothing else. Your very first character must be \u201c{\u201d and your "
+    "very last character must be \u201c}\u201d. No analysis, no prose, no markdown, "
+    "no code fences.\n\n"
+)
+
 PROMPT_TEMPLATE = """You are a curious household-behaviour analyst. Below is a week of smart-home \
 state changes. Your job is to spot the human routines behind the data — not the \
 automations.
@@ -287,7 +303,7 @@ def build_prompt(summary: str, existing: list[Behaviour], template: str | None =
     ``{cap}``. Safety does not depend on it: the reply parser enforces the
     candidate-only protocol no matter what the prompt asked for.
     """
-    return (template or PROMPT_TEMPLATE).format(
+    return LLM_JSON_OUTPUT_RULE + (template or PROMPT_TEMPLATE).format(
         summary=summary, known=_render_existing(existing), cap=MAX_PROPOSALS_PER_RUN
     )
 

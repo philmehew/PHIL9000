@@ -65,6 +65,44 @@ class AnalysisUnavailableError(Exception):
 AGENT_TIMEOUT_SECONDS = 600
 
 
+async def _call_agent_with_json_repair(
+    runtime: Phil9000Runtime,
+    hass: HomeAssistant,
+    agent_id: str | None,
+    prompt: str,
+    call: AgentCall,
+) -> str:
+    """Ask the agent for JSON; when the reply carries none, retry once.
+
+    Wraps both LLM passes (nightly analysis + recording proposals). The
+    first reply may be prose — HA's ai_task system persona makes small
+    models analyze instead of emitting JSON — or a JSON tail truncated by
+    a small max-tokens. The retry re-sends the FULL original instructions
+    (not just the broken text) so a truncated reply can be re-derived, and
+    states the failure plainly; whichever reply comes back second, the
+    pass's own parser judges it and its error carries the evidence.
+    """
+    reply = await call(hass, agent_id, prompt)
+    if extract_reply_json(reply) is not None:
+        return reply
+    _log_run(runtime, "info", "The reply was not JSON — asking the agent to reformat (one retry)")
+    repair = (
+        f"{prompt}\n\n"
+        "IMPORTANT: your previous reply (shown below) was not valid JSON. Reply with "
+        "ONLY the corrected JSON object — your very first character must be \u201c{\u201d "
+        "and your very last \u201c}\u201d — no prose, no markdown, no code fences.\n\n"
+        f"Previous reply:\n{reply.strip()[:800]}"
+    )
+    second = await call(hass, agent_id, repair)
+    _log_run(
+        runtime,
+        "info",
+        "The reformat retry "
+        + ("returned JSON" if extract_reply_json(second) is not None else "also was not JSON"),
+    )
+    return second
+
+
 async def async_collect_history(
     hass: HomeAssistant, entity_ids: list[str], days: int
 ) -> dict[str, list[tuple[datetime, str]]]:
@@ -467,7 +505,7 @@ async def _async_analysis_pass(
         "LLM analysis can take a few minutes; results appear here when it replies",
     )
     try:
-        reply = await call(hass, agent_id, prompt)
+        reply = await _call_agent_with_json_repair(runtime, hass, agent_id, prompt, call)
     except Exception as err:  # noqa: BLE001 — surface as a friendly service error
         raise AnalysisUnavailableError(f"conversation agent call failed: {err}") from err
 
@@ -581,7 +619,7 @@ async def async_run_recording_pass(
         )
         call = agent_call or async_call_agent
         try:
-            reply = await call(hass, agent_id, prompt)
+            reply = await _call_agent_with_json_repair(runtime, hass, agent_id, prompt, call)
         except AnalysisUnavailableError:
             raise
         except Exception as err:  # noqa: BLE001 — surface as a friendly error

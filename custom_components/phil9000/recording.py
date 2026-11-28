@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, time
 from typing import Any
 
-from .analyser import extract_reply_json
+from .analyser import LLM_JSON_OUTPUT_RULE, extract_reply_json
 from .models import Behaviour, BehaviourAction, BehaviourStatus, BehaviourStep
 from .subscriptions import is_valid_entity_id
 
@@ -416,11 +416,11 @@ def build_recording_prompt(
         "known": _format_known(list(known or ())),
     }
     if message is None:
-        return RECORD_PROMPT_TEMPLATE.format(**parts)
+        return LLM_JSON_OUTPUT_RULE + RECORD_PROMPT_TEMPLATE.format(**parts)
     conversation = (
         "\n".join(f"{turn['role']}: {turn['text']}" for turn in session.conversation) or "(none)"
     )
-    return RECORD_REFINE_TEMPLATE.format(
+    return LLM_JSON_OUTPUT_RULE + RECORD_REFINE_TEMPLATE.format(
         proposal=json.dumps(session.proposal or {}, indent=1),
         conversation=conversation,
         message=message.strip(),

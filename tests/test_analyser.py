@@ -10,6 +10,7 @@ import json
 from datetime import UTC, datetime, time, timedelta
 
 from custom_components.phil9000.analyser import (
+    LLM_JSON_OUTPUT_RULE,
     MAX_PROPOSALS_PER_RUN,
     PROPOSAL_PREFIX,
     behaviour_signature,
@@ -145,6 +146,16 @@ def test_prompt_includes_summary_and_behaviours_with_ids():
     assert "NEVER put a confirmed" in prompt
     empty = build_prompt("S", [])
     assert "Current behaviours (JSON" in empty
+
+
+def test_prompt_opens_with_the_json_output_rule():
+    """Same rule as the recording prompts: HA's ai_task persona makes small
+    models analyze in prose unless the user message overrides it."""
+    from custom_components.phil9000.analyser import LLM_JSON_OUTPUT_RULE
+
+    assert build_prompt("OFFICE TEXT", [end_of_work_day()]).startswith(LLM_JSON_OUTPUT_RULE)
+    # custom templates get the rule too — it is orthogonal to the wording
+    assert build_prompt("s", [], template="CUSTOM {summary}").startswith(LLM_JSON_OUTPUT_RULE)
 
 
 # -- proposal parsing ------------------------------------------------------------
@@ -501,7 +512,9 @@ def test_unparseable_and_empty_replies_yield_nothing():
 def test_custom_prompt_template_is_used():
     template = "HISTORY: {summary}\nKNOWN: {known}\ncap={cap}."
     prompt = build_prompt("office off", [], template)
-    assert prompt == f"HISTORY: office off\nKNOWN: []\ncap={MAX_PROPOSALS_PER_RUN}."
+    # the JSON output rule is prefixed on top of whatever template is used
+    expected = f"HISTORY: office off\nKNOWN: []\ncap={MAX_PROPOSALS_PER_RUN}."
+    assert prompt == LLM_JSON_OUTPUT_RULE + expected
 
 
 def test_blank_template_falls_back_to_builtin():
