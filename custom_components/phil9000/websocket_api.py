@@ -176,6 +176,31 @@ def async_setup(hass: HomeAssistant) -> None:
             return
         connection.send_result(msg["id"])
 
+    @websocket_api.websocket_command({"type": "phil9000/delete_behaviour", "behaviour_id": str})
+    @websocket_api.async_response
+    async def handle_delete_behaviour(
+        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+    ) -> None:
+        """Remove a behaviour permanently (engine + store) — a real delete.
+
+        Dismiss keeps a row listed (the nightly's "stop learning this");
+        this is the button for "make it gone".
+        """
+        if (runtime := _require(hass, connection, msg, admin=True)) is None:
+            return
+        if runtime.engine.behaviours.get(msg["behaviour_id"]) is None:
+            connection.send_error(
+                msg["id"],
+                websocket_api.ERR_NOT_FOUND,
+                f"no behaviour {msg['behaviour_id']} to delete",
+            )
+            return
+        runtime.engine.remove_behaviour(msg["behaviour_id"])
+        await hass.async_add_executor_job(
+            runtime.store.save, list(runtime.engine.behaviours.values())
+        )
+        connection.send_result(msg["id"])
+
     @websocket_api.websocket_command(
         {
             "type": "phil9000/set_actions",
@@ -739,6 +764,7 @@ def async_setup(hass: HomeAssistant) -> None:
     for handler in (
         handle_behaviours,
         handle_set_status,
+        handle_delete_behaviour,
         handle_set_actions,
         handle_activity,
         handle_subscribe_activity,

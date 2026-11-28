@@ -1200,6 +1200,11 @@ class Phil9000Panel extends HTMLElement {
     if (act === "confirm") return this._send({ type: "phil9000/set_status", behaviour_id: id, status: "confirmed" });
     if (act === "dismiss") return this._send({ type: "phil9000/set_status", behaviour_id: id, status: "dismissed" });
     if (act === "reopen") return this._send({ type: "phil9000/set_status", behaviour_id: id, status: "candidate" });
+    if (act === "delete-behaviour") {
+      const behaviour = this._behaviours.find((b) => b.id === id);
+      if (!window.confirm(`Delete “${behaviour?.name || id}” permanently? This cannot be undone.`)) return undefined;
+      return this._send({ type: "phil9000/delete_behaviour", behaviour_id: id });
+    }
     if (act === "edit-actions") {
       const behaviour = this._behaviours.find((b) => b.id === id);
       this._editing = id;
@@ -1404,6 +1409,8 @@ class Phil9000Panel extends HTMLElement {
     if (b.status === "dismissed")
       buttons.push(`<button class="secondary" data-act="reopen" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}>Reopen</button>`);
     buttons.push(`<button class="secondary" data-act="edit-actions" data-id="${esc(b.id)}" ${editing ? "disabled" : ""}>Edit actions</button>`);
+    buttons.push(`<button class="danger" data-act="delete-behaviour" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}
+      title="Remove this automation permanently (engine and store)">Delete</button>`);
     parts.push(`<div class="row">${buttons.join("")}</div></div>`);
     return parts.join("");
   }

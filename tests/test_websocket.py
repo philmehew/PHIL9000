@@ -605,6 +605,7 @@ async def test_mutating_commands_require_admin(
         {"type": "phil9000/record_propose"},
         {"type": "phil9000/record_refine", "message": "hi"},
         {"type": "phil9000/record_save"},
+        {"type": "phil9000/delete_behaviour", "behaviour_id": "end_of_work_day"},
         {"type": "phil9000/refine_behaviour", "behaviour_id": "end_of_work_day", "message": "hi"},
     ]
     for i, payload in enumerate(mutations, start=3):
@@ -943,6 +944,28 @@ async def test_refine_behaviour_command(hass: HomeAssistant, hass_ws_client, mon
         {"type": "phil9000/refine_behaviour", "behaviour_id": "end_of_work_day", "message": "x"},
     )
     assert out["success"] is False and "only recorded automations" in out["error"]["message"]
+
+
+async def test_delete_behaviour_command(hass: HomeAssistant, hass_ws_client) -> None:
+    """A real delete: engine + store, gone — no Dismiss/Reopen gymnastics."""
+    seed_behaviours(hass, end_of_work_day())
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    client = await hass_ws_client(hass)
+
+    out = await _send(
+        client, 2, {"type": "phil9000/delete_behaviour", "behaviour_id": "end_of_work_day"}
+    )
+    assert out["success"] is True, out
+    await hass.async_block_till_done()
+    assert runtime.engine.behaviours == {}
+    assert list(reload_behaviours(hass)) == []
+
+    # Deleting twice fails with the evidence, without touching anything.
+    out = await _send(
+        client, 3, {"type": "phil9000/delete_behaviour", "behaviour_id": "end_of_work_day"}
+    )
+    assert out["success"] is False and "no behaviour" in out["error"]["message"]
 
 
 async def test_record_save_direct_maps_on_off_actions(hass: HomeAssistant, hass_ws_client) -> None:
