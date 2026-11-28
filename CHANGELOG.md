@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.12.1 — 2026-11-28
+
+### Smarter proposal buttons
+
+The Record card learned to adapt to where you are in the flow:
+
+- **Propose → Refine.** Once a proposal exists, the ✨ Propose automation
+  button becomes **Refine automation**: it applies the message typed in the
+  card above (Enter works too). The separate Refine button beside the input
+  is gone.
+- **Create sits with Refine.** ✔ Create automation moved onto that same row,
+  right of Refine automation, instead of its own line inside the proposal
+  card.
+- **Save as-is only appears before a proposal exists.** It creates the
+  behaviour straight from the recording with no LLM; after a proposal has
+  been generated it would only discard your refinements, so the row becomes
+  [Refine automation] [✔ Create automation] [Discard].
+
 ## v0.12.0 — 2026-11-28
 
 ### Recorded proposals behave exactly like analysis proposals

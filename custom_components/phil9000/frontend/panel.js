@@ -731,12 +731,24 @@ class Phil9000Panel extends HTMLElement {
         placeholder="What should the LLM know? e.g. weekdays only; dim the strip to 30% warm…">${esc(notes)}</textarea>`;
     if (s.proposal) html += this._proposalCard(s.proposal);
     const busy = locked || this._proposing;
-    html += `<div class="row">
-      <button data-act="rec-propose" ${busy ? "disabled" : ""}>✨ Propose automation</button>
-      <button class="secondary" data-act="rec-save-direct" ${busy ? "disabled" : ""}
-        title="Skip the LLM: triggers as recorded, on/off actions mapped mechanically">Save as-is (no LLM)</button>
-      <button class="danger" data-act="rec-clear" ${busy ? "disabled" : ""}>Discard</button>
-    </div>`;
+    if (s.proposal) {
+      // One flow, one row: refine rewrites the proposal (the message typed
+      // in the card above, Enter works too), Create lands it as confirmed.
+      html += `<div class="row">
+        <button data-act="rec-refine" ${busy ? "disabled" : ""}
+          title="Rewrite the proposal with the message typed above">Refine automation</button>
+        <button data-act="rec-save" ${busy ? "disabled" : ""}
+          title="Confirm the proposal: detected and executed from now on">✔ Create automation</button>
+        <button class="danger" data-act="rec-clear" ${busy ? "disabled" : ""}>Discard</button>
+      </div>`;
+    } else {
+      html += `<div class="row">
+        <button data-act="rec-propose" ${busy ? "disabled" : ""}>✨ Propose automation</button>
+        <button class="secondary" data-act="rec-save-direct" ${busy ? "disabled" : ""}
+          title="Skip the LLM: triggers as recorded, on/off actions mapped mechanically">Save as-is (no LLM)</button>
+        <button class="danger" data-act="rec-clear" ${busy ? "disabled" : ""}>Discard</button>
+      </div>`;
+    }
     if (this._proposing)
       html += `<div class="running">Asking the model — this can take a minute; progress appears in the Analysis log.</div>`;
     html += `</div>`;
@@ -767,11 +779,7 @@ class Phil9000Panel extends HTMLElement {
       <div class="rec-hint">also listed below among the pending proposals — confirm or dismiss it there; Create automation here does the same</div>
       <div class="refine-row">
         <input class="refine-input" value="${esc(this._refineDraft)}" ${busy ? "disabled" : ""}
-          placeholder="tell me to change it — e.g. only on weekdays, and add 5 minutes…" />
-        <button data-act="rec-refine" ${busy ? "disabled" : ""}>Refine</button>
-      </div>
-      <div class="row">
-        <button data-act="rec-save" ${busy ? "disabled" : ""}>✔ Create automation</button>
+          placeholder="tell me to change it — e.g. only on weekdays, and add 5 minutes… — then press Refine automation" />
       </div>
     </div>`;
   }
