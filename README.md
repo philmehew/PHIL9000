@@ -152,8 +152,10 @@ user-editable and versionable. Observation data itself stays in HA's recorder.
   through the chat box ("actually, only weekdays") until it's right, and **✔ Create
   automation** — or confirming the listed candidate — lands it as a *confirmed*
   behaviour detected and executed by the same
-  deterministic Python engine, editable like any other behaviour. **Save as-is (no
-  LLM)** skips the proposal entirely for simple on/off demonstrations. The recording
+  deterministic Python engine, editable like any other behaviour. Every recording
+  goes through the LLM process — there is deliberately no no-LLM button (the
+  mechanical conversion remains reachable via `phil9000.record_save` with
+  `direct: true`, for agent-less setups). The recording
   survives restarts (`phil9000/recording.yaml`).
   Helper **input buttons** work as triggers: their state is the last press time, so
   recorded press steps become **any-change** steps (`to_state: "*"` in the YAML, shown

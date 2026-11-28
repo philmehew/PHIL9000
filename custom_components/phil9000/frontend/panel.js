@@ -650,7 +650,10 @@ class Phil9000Panel extends HTMLElement {
     this._renderBanner();
   }
 
-  async _recordSave(direct) {
+  async _recordSave() {
+    // Proposals only: every recording goes through the LLM process. (The
+    // websocket's direct: true mechanical conversion remains API-level,
+    // for recovery and agent-less setups.)
     this._busy = true;
     this._error = null;
     this._renderBanner();
@@ -658,7 +661,7 @@ class Phil9000Panel extends HTMLElement {
     try {
       const res = await this._hass.connection.sendMessagePromise({
         type: "phil9000/record_save",
-        direct,
+        direct: false,
       });
       this._recording = await this._hass.connection.sendMessagePromise({
         type: "phil9000/record_status",
@@ -760,9 +763,8 @@ class Phil9000Panel extends HTMLElement {
       </div>`;
     } else {
       html += `<div class="row">
-        <button data-act="rec-propose" ${busy ? "disabled" : ""}>✨ Propose automation</button>
-        <button class="secondary" data-act="rec-save-direct" ${busy ? "disabled" : ""}
-          title="Skip the LLM: triggers as recorded, on/off actions mapped mechanically">Save as-is (no LLM)</button>
+        <button data-act="rec-propose" ${busy ? "disabled" : ""}
+          title="Generalise the demonstration into a full automation with the LLM">✨ Propose automation</button>
         <button class="danger" data-act="rec-clear" ${busy ? "disabled" : ""}>Discard</button>
       </div>`;
     }
@@ -1035,8 +1037,7 @@ class Phil9000Panel extends HTMLElement {
       if (!message) return undefined;
       return this._recordPropose(message);
     }
-    if (act === "rec-save") return this._recordSave(false);
-    if (act === "rec-save-direct") return this._recordSave(true);
+    if (act === "rec-save") return this._recordSave();
     if (act === "rec-clear-kind") {
       const label = btn.dataset.kind === "trigger" ? "triggers" : "actions";
       if (!window.confirm(`Remove all recorded ${label}?`)) return undefined;
