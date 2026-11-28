@@ -261,6 +261,14 @@ class Phil9000Panel extends HTMLElement {
     this._proposing = false;
     this._notesDraft = null;
     this._refineDraft = "";
+    // The refine box is revealed by pressing Refine — for the pending
+    // proposal in the recording card and for already-created recorded
+    // automations in the list (per-card drafts, so live re-renders never
+    // wipe typed text).
+    this._refineOpen = false;
+    this._refiningId = null;
+    this._behRefineDrafts = {};
+    this._refinedNote = null;
     // Interface split: "record" (teach by demonstration), "learn" (nightly
     // analysis proposals) and "settings" (what to observe, analysis log) —
     // automations of each kind are managed in their own tab, confirmed or
@@ -330,6 +338,8 @@ class Phil9000Panel extends HTMLElement {
       }
       if (ev.target.id === "rec-notes") this._notesDraft = ev.target.value;
       if (ev.target.classList.contains("refine-input")) this._refineDraft = ev.target.value;
+      if (ev.target.classList.contains("beh-refine-input") && this._refiningId)
+        this._behRefineDrafts[this._refiningId] = ev.target.value;
     });
     // Notes are saved as you go: clicking/tabbing out of the textarea
     // commits them (blur does not bubble; focusout does — the shadow tree
@@ -364,6 +374,14 @@ class Phil9000Panel extends HTMLElement {
       if (ev.target.classList.contains("refine-input") && ev.key === "Enter") {
         const btn = this.shadow.querySelector('[data-act="rec-refine"]');
         if (btn && !btn.disabled) btn.click();
+      }
+      if (ev.target.classList.contains("beh-refine-input")) {
+        const btn = ev.target.closest(".card").querySelector('[data-act="beh-refine-send"]');
+        if (ev.key === "Enter" && btn && !btn.disabled) btn.click();
+        if (ev.key === "Escape") {
+          this._refiningId = null;
+          this._render();
+        }
       }
     });
 
@@ -659,6 +677,9 @@ class Phil9000Panel extends HTMLElement {
           : { type: "phil9000/record_propose" },
       );
       if (message) this._refineDraft = "";
+      // The box served its turn: a fresh proposal or an applied refinement
+      // both collapse it (on failure it stays open for rewording).
+      this._refineOpen = false;
     } catch (err) {
       this._error = err.message || String(err);
     }
@@ -696,6 +717,36 @@ class Phil9000Panel extends HTMLElement {
       // automation seemed lost).
       this._analysisNote = `Automation created from the recording (${res.behaviour_id}) — rename or edit its actions in Recorded automations below.`;
       await this._refresh();
+      // The decision UI is spent: proposal box and card boxes reset.
+      this._refineOpen = false;
+      this._refiningId = null;
+    } catch (err) {
+      this._error = err.message || String(err);
+    }
+    this._busy = false;
+    this._render();
+  }
+
+  async _refineBehaviour(id) {
+    // Apply typed wording to a created recorded automation: one LLM turn;
+    // the revised definition lands on the automation in place.
+    const input = this.shadow.querySelector("input.beh-refine-input");
+    const message = (input ? input.value : "").trim();
+    if (!message) return undefined;
+    this._busy = true;
+    this._error = null;
+    this._refinedNote = null;
+    this._renderBanner();
+    try {
+      const res = await this._hass.connection.sendMessagePromise({
+        type: "phil9000/refine_behaviour",
+        behaviour_id: id,
+        message,
+      });
+      delete this._behRefineDrafts[id];
+      this._refiningId = null;
+      this._refinedNote = { id, text: res.reply || "updated." };
+      await this._refresh();
     } catch (err) {
       this._error = err.message || String(err);
     }
@@ -706,6 +757,7 @@ class Phil9000Panel extends HTMLElement {
   _recordClear() {
     this._notesDraft = null;
     this._refineDraft = "";
+    this._refineOpen = false;
     return this._recordSend({ type: "phil9000/record_clear" });
   }
 
@@ -789,8 +841,8 @@ class Phil9000Panel extends HTMLElement {
       html += `<div class="row">
         <button data-act="rec-save" ${busy ? "disabled" : ""}
           title="Confirm the proposal: detected and executed from now on">✔ Create automation</button>
-        <button data-act="rec-refine" ${busy ? "disabled" : ""}
-          title="Rewrite the proposal with the message typed above">Refine</button>
+        <button data-act="rec-refine-open" ${busy ? "disabled" : ""}
+          title="Show the box to rewrite the proposal with the model">Refine</button>
         <button class="danger" data-act="rec-clear" ${busy ? "disabled" : ""}>Discard</button>
       </div>`;
     } else if (simple) {
@@ -833,10 +885,14 @@ class Phil9000Panel extends HTMLElement {
         cooldown ${Math.round((p.cooldown_seconds || 3600) / 60)} min</div>
       ${actions.length ? `<ul class="actions-list">${actions.map((a) => `<li>${actionLabel(a)}</li>`).join("")}</ul>` : `<div class="lines">no actions proposed</div>`}
       ${p.reply ? `<div class="lines">“${esc(p.reply)}”</div>` : ""}
-      <div class="refine-row">
-        <input class="refine-input" value="${esc(this._refineDraft)}" ${busy ? "disabled" : ""}
-          placeholder="tell me to change it — e.g. only on weekdays, and add 5 minutes… — then press Refine" />
-      </div>
+      ${this._refineOpen
+        ? `<div class="refine-row">
+            <input class="refine-input" value="${esc(this._refineDraft)}" ${busy ? "disabled" : ""}
+              placeholder="tell me what to change — e.g. only weekdays, add 5 minutes…" />
+            <button data-act="rec-refine" ${busy ? "disabled" : ""}
+              title="Send the change request to the model">Send</button>
+          </div>`
+        : ""}
     </div>`;
   }
 
@@ -1069,6 +1125,15 @@ class Phil9000Panel extends HTMLElement {
         item_id: btn.dataset.item,
       });
     if (act === "rec-propose") return this._recordPropose(null);
+    if (act === "rec-refine-open") {
+      this._refineOpen = !this._refineOpen;
+      this._renderRecording();
+      if (this._refineOpen) {
+        const input = this.shadow.querySelector(".refine-input");
+        if (input) input.focus();
+      }
+      return undefined;
+    }
     if (act === "rec-refine") {
       const input = this.shadow.querySelector(".refine-input");
       const message = input ? input.value.trim() : "";
@@ -1086,6 +1151,17 @@ class Phil9000Panel extends HTMLElement {
       if (!window.confirm("Discard the recorded demonstration?")) return undefined;
       return this._recordClear();
     }
+    if (act === "beh-refine") {
+      // Reveal/collapse the instruction box on that automation's card.
+      this._refiningId = this._refiningId === id ? null : id;
+      this._render();
+      if (this._refiningId) {
+        const input = this.shadow.querySelector(`input.beh-refine-input`);
+        if (input) input.focus();
+      }
+      return undefined;
+    }
+    if (act === "beh-refine-send") return this._refineBehaviour(id);
     if (act === "rename") {
       this._renaming = id;
       return this._render();
@@ -1271,15 +1347,31 @@ class Phil9000Panel extends HTMLElement {
       );
     }
 
-    const buttons = [];
     const locked = this._busy || this._readOnly;
     const editing = this._busy || this._editing || this._readOnly;
+    // Refine is a recorded-automation flow: pressing its button reveals the
+    // instruction box; Send applies the model's revision in place, keeping
+    // the automation's identity, status and the user's rename.
+    if (b.id.startsWith("rec-") && this._refiningId === b.id) {
+      const draft = this._behRefineDrafts[b.id] ?? "";
+      parts.push(`<div class="refine-row">
+        <input class="beh-refine-input" value="${esc(draft)}" ${locked ? "disabled" : ""}
+          placeholder="tell me what to change — e.g. only weekdays, also dim the lamp…" />
+        <button data-act="beh-refine-send" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}
+          title="Send the change request to the model">Send</button>
+      </div>`);
+    }
+    if (this._refinedNote && this._refinedNote.id === b.id)
+      parts.push(`<div class="lines">“${esc(this._refinedNote.text)}”</div>`);
+    const buttons = [];
     if (this._renaming === b.id) {
       buttons.push(`<button data-act="save-name" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}>Save name</button>`);
       buttons.push(`<button class="secondary" data-act="cancel-name">Cancel</button>`);
     } else {
       buttons.push(`<button class="secondary" data-act="rename" data-id="${esc(b.id)}" ${editing ? "disabled" : ""}>Rename</button>`);
     }
+    if (b.id.startsWith("rec-"))
+      buttons.push(`<button class="secondary" data-act="beh-refine" data-id="${esc(b.id)}" ${editing ? "disabled" : ""}>Refine</button>`);
     if (b.status !== "confirmed")
       buttons.push(`<button data-act="confirm" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}>Confirm</button>`);
     if (b.status !== "dismissed")

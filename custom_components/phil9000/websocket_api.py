@@ -680,6 +680,30 @@ def async_setup(hass: HomeAssistant) -> None:
         _LOGGER.info("Created recorded behaviour %r (%s)", behaviour.name, behaviour.id)
         connection.send_result(msg["id"], {"behaviour_id": behaviour.id})
 
+    @websocket_api.websocket_command(
+        {
+            "type": "phil9000/refine_behaviour",
+            vol.Required("behaviour_id"): str,
+            vol.Required("message"): vol.All(str, vol.Length(min=1, max=500)),
+        }
+    )
+    @websocket_api.async_response
+    async def handle_refine_behaviour(
+        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+    ) -> None:
+        """Apply the user's wording to an already-created recorded automation."""
+        if (runtime := _require(hass, connection, msg, admin=True)) is None:
+            return
+        entry = _entry(hass)
+        try:
+            reply = await analysis.async_run_behaviour_refine(
+                hass, entry, runtime, msg["behaviour_id"], msg["message"]
+            )
+        except analysis.AnalysisUnavailableError as err:
+            connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
+            return
+        connection.send_result(msg["id"], {"behaviour_id": msg["behaviour_id"], "reply": reply})
+
     @websocket_api.websocket_command({"type": "phil9000/subscribe_recording"})
     @websocket_api.async_response
     async def handle_subscribe_recording(
@@ -723,6 +747,7 @@ def async_setup(hass: HomeAssistant) -> None:
         handle_record_propose,
         handle_record_refine,
         handle_record_save,
+        handle_refine_behaviour,
         handle_subscribe_recording,
     ):
         websocket_api.async_register_command(hass, handler)

@@ -605,6 +605,7 @@ async def test_mutating_commands_require_admin(
         {"type": "phil9000/record_propose"},
         {"type": "phil9000/record_refine", "message": "hi"},
         {"type": "phil9000/record_save"},
+        {"type": "phil9000/refine_behaviour", "behaviour_id": "end_of_work_day", "message": "hi"},
     ]
     for i, payload in enumerate(mutations, start=3):
         out = await _send(client, i, payload)
@@ -836,6 +837,60 @@ async def test_record_propose_refine_and_create(
     _fire_state_changed(hass, KITCHEN, "off", "on", datetime(2026, 11, 26, 8, 52, tzinfo=UTC))
     await hass.async_block_till_done()
     assert len(calls) == 1
+
+
+async def test_refine_behaviour_command(hass: HomeAssistant, hass_ws_client, monkeypatch) -> None:
+    """Refining a created recorded automation rewrites it in place."""
+    seed_behaviours(hass, end_of_work_day())  # a non-rec- behaviour for the refusal case
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    from custom_components.phil9000.recording import proposal_to_behaviour
+
+    behaviour = proposal_to_behaviour(json.loads(RECORD_REPLY), behaviour_id="rec-abc123")
+    runtime.engine.add_behaviour(behaviour)
+
+    agent = _FakeRecordAgent(
+        json.dumps({**json.loads(RECORD_REPLY), "weekdays": [], "reply": "Any day now."})
+    )
+    monkeypatch.setattr(analysis, "async_call_agent", agent)
+    client = await hass_ws_client(hass)
+
+    out = await _send(
+        client,
+        3,
+        {
+            "type": "phil9000/refine_behaviour",
+            "behaviour_id": "rec-abc123",
+            "message": "any day please",
+        },
+    )
+    assert out["success"] is True, out
+    assert out["result"]["behaviour_id"] == "rec-abc123"
+    assert out["result"]["reply"] == "Any day now."
+    # The prompt showed the existing definition, and the request.
+    assert "Desk work start" in agent.calls[0]
+    assert "any day please" in agent.calls[0]
+
+    # Revised in place: weekdays dropped, identity/status intact, saved.
+    refined = {b.id: b for b in reload_behaviours(hass)}["rec-abc123"]
+    assert refined.weekdays == set()
+    assert refined.status is BehaviourStatus.CONFIRMED
+    assert refined.actions[0].entity_id == "switch.desk"
+    assert runtime.engine.behaviours["rec-abc123"].weekdays == set()
+
+    # Unknown and non-recorded ids refuse with the evidence.
+    out = await _send(
+        client,
+        4,
+        {"type": "phil9000/refine_behaviour", "behaviour_id": "rec-missing", "message": "x"},
+    )
+    assert out["success"] is False and "no behaviour" in out["error"]["message"]
+    out = await _send(
+        client,
+        5,
+        {"type": "phil9000/refine_behaviour", "behaviour_id": "end_of_work_day", "message": "x"},
+    )
+    assert out["success"] is False and "only recorded automations" in out["error"]["message"]
 
 
 async def test_record_save_direct_maps_on_off_actions(hass: HomeAssistant, hass_ws_client) -> None:

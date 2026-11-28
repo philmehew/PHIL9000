@@ -401,6 +401,21 @@ everything. Reply with ONLY a JSON object (no prose, no code fences), including 
 field: one or two sentences telling the user what you changed.
 """
 
+RECORDED_REFINE_TEMPLATE = """You are a smart-home automation designer. The user wants to change \
+an automation they created in PHIL9000 by demonstration:
+
+Existing automation:
+{proposal}
+
+The user now says:
+{message}
+
+Apply the request and return the FULL revised automation — same shape as above; steps may \
+only use the entity ids already in "steps". The user's latest message outranks everything. \
+Reply with ONLY a JSON object (no prose, no code fences), including a "reply" field: one or \
+two sentences telling the user what you changed.
+"""
+
 
 def build_recording_prompt(
     session: RecordingSession,
@@ -425,6 +440,19 @@ def build_recording_prompt(
         conversation=conversation,
         message=message.strip(),
         **parts,
+    )
+
+
+def build_behaviour_refine_prompt(behaviour: Behaviour, message: str) -> str:
+    """Prompt to apply the user's wording to an already-created automation.
+
+    Unlike the in-card refine (which still sees the raw demonstration), the
+    creation cleared the session — the behaviour's own definition is all the
+    context that survives, so that is what the model edits.
+    """
+    return LLM_JSON_OUTPUT_RULE + RECORDED_REFINE_TEMPLATE.format(
+        proposal=json.dumps(behaviour_definition_json(behaviour), indent=1),
+        message=message.strip(),
     )
 
 
@@ -630,6 +658,79 @@ def proposal_to_behaviour(proposal: dict[str, Any], behaviour_id: str | None = N
             proposal.get("cooldown_seconds"), default=3600, low=30, high=86400
         ),
     )
+
+
+def behaviour_definition_json(behaviour: Behaviour) -> dict[str, Any]:
+    """Render an existing behaviour as the proposal JSON the prompts edit."""
+    return {
+        "name": behaviour.name,
+        "description": behaviour.description,
+        "steps": [
+            {
+                "entity_id": step.entity_id,
+                "to_state": step.to_state,
+                "max_gap_seconds": step.max_gap_seconds,
+            }
+            for step in behaviour.steps
+        ],
+        "weekdays": sorted(behaviour.weekdays),
+        "time_start": behaviour.time_start.strftime("%H:%M") if behaviour.time_start else None,
+        "time_end": behaviour.time_end.strftime("%H:%M") if behaviour.time_end else None,
+        "cooldown_seconds": behaviour.cooldown_seconds,
+        "actions": [
+            {
+                "domain": a.domain,
+                "service": a.service,
+                "entity_id": a.entity_id,
+                "data": dict(a.data),
+            }
+            for a in behaviour.actions
+        ],
+    }
+
+
+def refine_session_from_behaviour(behaviour: Behaviour) -> RecordingSession:
+    """A guardrail stand-in for refining a created automation.
+
+    ``parse_automation_reply`` validates steps against the recorded triggers
+    and actions against the captured entities. Refining an already-created
+    automation has no session left, so the behaviour's own definition plays
+    that role: its steps are the only allowed trigger entities (with their
+    target states) and its action entities the allowed action targets.
+    """
+    session = RecordingSession()
+    now = datetime.now(UTC)
+    session.triggers = [
+        RecordedItem(entity_id=step.entity_id, from_state=None, to_state=step.to_state, at=now)
+        for step in behaviour.steps
+    ]
+    session.actions = [
+        RecordedItem(entity_id=a.entity_id, from_state=None, to_state="", at=now)
+        for a in behaviour.actions
+        if a.entity_id
+    ]
+    return session
+
+
+def apply_refined_definition(target: Behaviour, revised: Behaviour) -> None:
+    """Copy the LLM's revised definition onto a created automation.
+
+    Unlike the nightly ``_apply_update`` (candidates only, actions
+    user-owned), this is for automations the user confirmed from a
+    recording: the demonstration is theirs, so the model owns the whole
+    definition — steps, actions, timing, cooldown. The user's rename
+    (custom_name) still wins.
+    """
+    target.steps = revised.steps
+    target.actions = revised.actions
+    target.weekdays = revised.weekdays
+    target.time_start = revised.time_start
+    target.time_end = revised.time_end
+    target.cooldown_seconds = revised.cooldown_seconds
+    if not target.custom_name and revised.name:
+        target.name = revised.name
+    if revised.description:
+        target.description = revised.description
 
 
 # States whose replay needs a per-domain service name (everything else maps to

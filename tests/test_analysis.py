@@ -19,6 +19,7 @@ from custom_components.phil9000.analyser import LLM_JSON_OUTPUT_RULE
 from custom_components.phil9000.analysis import (
     AnalysisUnavailableError,
     async_run_analysis,
+    async_run_behaviour_refine,
     async_run_recording_pass,
 )
 from custom_components.phil9000.const import (
@@ -679,6 +680,120 @@ async def test_recording_propose_two_bad_replies_fail_with_evidence(
     assert "not JSON" in str(excinfo.value)
     assert "I'm not sure what you demonstrated" in str(excinfo.value)
     assert len(agent.calls) == 2  # first reply + reformat retry, then give up
+
+
+# -- refining created recorded automations ---------------------------------------
+
+
+def _seed_confirmed_recording(runtime, behaviour_id: str = "rec-refine01") -> str:
+    """Add a confirmed recorded automation straight to the engine."""
+    from custom_components.phil9000.recording import proposal_to_behaviour
+
+    behaviour = proposal_to_behaviour(
+        {
+            "name": "Front Room TV Pause Light",
+            "description": "Light follows the TV.",
+            "steps": [
+                {"entity_id": OFFICE, "to_state": "on", "max_gap_seconds": 300},
+                {"entity_id": KITCHEN, "to_state": "off", "max_gap_seconds": 600},
+            ],
+            "actions": [{"domain": "switch", "service": "turn_on", "entity_id": "switch.desk"}],
+            "weekdays": [1, 2, 3, 4, 5],
+            "cooldown_seconds": 3600,
+        },
+        behaviour_id=behaviour_id,
+    )
+    runtime.engine.add_behaviour(behaviour)
+    return behaviour_id
+
+
+async def test_refine_existing_recorded_automation(hass: HomeAssistant) -> None:
+    """Refine sends the behaviour's own definition and rewrites it in place."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    behaviour_id = _seed_confirmed_recording(runtime)
+
+    agent = FakeAgent(
+        json.dumps(
+            {
+                "name": "Front Room TV Pause Light",
+                "description": "Light follows the TV on workday evenings.",
+                "steps": [
+                    {"entity_id": OFFICE, "to_state": "on", "max_gap_seconds": 900},
+                    {"entity_id": KITCHEN, "to_state": "off", "max_gap_seconds": 600},
+                ],
+                "actions": [
+                    {"domain": "switch", "service": "turn_off", "entity_id": "switch.desk"}
+                ],
+                "weekdays": [5],
+                "cooldown_seconds": 600,
+                "reply": "Now Fridays only, and the desk switches off.",
+            }
+        )
+    )
+    reply = await async_run_behaviour_refine(
+        hass, entry, runtime, behaviour_id, "friday evenings, desk off instead", agent_call=agent
+    )
+    await hass.async_block_till_done()
+
+    assert reply == "Now Fridays only, and the desk switches off."
+    # The engine's object was rewritten in place and the store saved.
+    refined = {b.id: b for b in reload_behaviours(hass)}[behaviour_id]
+    assert refined.name == "Front Room TV Pause Light"  # identity intact
+    assert refined.steps[0].max_gap_seconds == 900
+    assert refined.actions[0].service == "turn_off"
+    assert refined.weekdays == {5}
+    assert refined.cooldown_seconds == 600
+    assert refined.status is BehaviourStatus.CONFIRMED
+    assert refined.confidence == 1.0 and refined.occurrences == 0
+    # The prompt carried the definition (not the gone demonstration).
+    assert "Light follows the TV." in agent.calls[0][1]
+    assert "friday evenings, desk off instead" in agent.calls[0][1]
+    messages = [e["message"] for e in runtime.analysis_log]
+    assert any(m.startswith("Refining recorded automation") for m in messages)
+    assert any(m.startswith("Refine finished") for m in messages)
+
+
+async def test_refine_existing_recorded_automation_fails_safely(
+    hass: HomeAssistant,
+) -> None:
+    """Empty wording, unknown ids and non-recorded ids refuse before an agent
+    call; a stray-entity revision fails loudly instead of being applied."""
+    seed_behaviours(hass, end_of_work_day())
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    behaviour_id = _seed_confirmed_recording(runtime)
+    agent = FakeAgent()
+
+    with pytest.raises(AnalysisUnavailableError, match="type what to change"):
+        await async_run_behaviour_refine(
+            hass, entry, runtime, behaviour_id, "   ", agent_call=agent
+        )
+    with pytest.raises(AnalysisUnavailableError, match="no behaviour rec-missing"):
+        await async_run_behaviour_refine(
+            hass, entry, runtime, "rec-missing", "change it", agent_call=agent
+        )
+    # end_of_work_day is a hand-seeded (non rec-) behaviour.
+    with pytest.raises(AnalysisUnavailableError, match="only recorded automations"):
+        await async_run_behaviour_refine(
+            hass, entry, runtime, "end_of_work_day", "change it", agent_call=agent
+        )
+    # The reply must keep at least one existing step entity.
+    agent.reply = json.dumps(
+        {
+            "name": "Stray",
+            "steps": [{"entity_id": "media_player.stray", "to_state": "on"}],
+            "actions": [],
+        }
+    )
+    with pytest.raises(AnalysisUnavailableError, match="kept none of the existing steps"):
+        await async_run_behaviour_refine(
+            hass, entry, runtime, behaviour_id, "change it", agent_call=agent
+        )
+    # The guardrail refusals stayed local; only the final attempt reached the
+    # model, and its outcome failed loudly instead of being applied.
+    assert len(agent.calls) == 1
+    assert runtime.engine.behaviours[behaviour_id].actions[0].service == "turn_on"
 
 
 async def test_analysis_refuses_when_ai_is_disabled(hass: HomeAssistant) -> None:

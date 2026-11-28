@@ -38,9 +38,12 @@ from .models import BehaviourStatus
 from .notifier import async_notify
 from .recording import (
     BEHAVIOUR_ID_PREFIX,
+    apply_refined_definition,
+    build_behaviour_refine_prompt,
     build_recording_prompt,
     parse_automation_reply,
     proposal_to_behaviour,
+    refine_session_from_behaviour,
 )
 from .subscriptions import Subscriptions, registry_is_noise
 
@@ -671,3 +674,97 @@ async def async_run_recording_pass(
         runtime.analysis_running = False
         await _async_persist_log(hass, runtime)
         await runtime.async_persist_recording(hass)
+
+
+async def async_run_behaviour_refine(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    runtime: Phil9000Runtime,
+    behaviour_id: str,
+    message: str,
+    agent_call: AgentCall | None = None,
+) -> str:
+    """Apply the user's wording to an already-created recorded automation.
+
+    Confirming a recording clears the session, so the demonstration is gone
+    by the time a created automation is refined — the behaviour's own
+    definition is both the context (shown to the model) and the guardrail
+    (the reply's steps may only use its step entities). Identity, status,
+    occurrences and the user's rename survive; the model owns the demoed
+    definition itself (steps, actions, timing, cooldown). Returns the
+    model's reply line for the panel to show.
+    """
+    if not ai_enabled(entry):
+        raise AnalysisUnavailableError(
+            "AI is disabled in PHIL9000's settings — enable it to use Refine"
+        )
+    message = message.strip()
+    if not message:
+        raise AnalysisUnavailableError("type what to change first")
+    if runtime.analysis_running:
+        raise AnalysisUnavailableError("a PHIL9000 LLM run is already in progress")
+    behaviour = runtime.engine.behaviours.get(behaviour_id)
+    if behaviour is None:
+        raise AnalysisUnavailableError(f"no behaviour {behaviour_id} to refine")
+    if not behaviour_id.startswith(BEHAVIOUR_ID_PREFIX):
+        raise AnalysisUnavailableError(
+            "only recorded automations can be refined this way — nightly "
+            "candidates are refined through their analysis runs"
+        )
+    runtime.analysis_running = True
+    started = time.monotonic()
+    _log_run(runtime, "info", f"Refining recorded automation “{behaviour.name}” ({behaviour_id})")
+    try:
+        prompt = build_behaviour_refine_prompt(behaviour, message)
+        agent_id = entry.options.get(OPTION_AGENT_ID)
+        _log_run(
+            runtime,
+            "info",
+            f"Sending the change request ({len(prompt)} chars) to "
+            f"{agent_id or 'the default conversation agent'} — a refine can "
+            "take a minute or two",
+        )
+        call = agent_call or async_call_agent
+        try:
+            reply = await _call_agent_with_json_repair(runtime, hass, agent_id, prompt, call)
+        except AnalysisUnavailableError:
+            raise
+        except Exception as err:  # noqa: BLE001 — surface as a friendly error
+            raise AnalysisUnavailableError(f"agent call failed: {err}") from err
+        result = parse_automation_reply(reply, refine_session_from_behaviour(behaviour))
+        if result is None:
+            head = " ".join(reply.split())[:160]
+            raise AnalysisUnavailableError(
+                f"the agent reply was not JSON (starts: “{head}”) — check the agent's "
+                "model and max-tokens settings"
+            )
+        for what, why in result.dropped:
+            _log_run(runtime, "info", f"Refine: dropped {what}: {why}")
+        for warning in result.warnings:
+            _log_run(runtime, "info", f"Refine: {warning}")
+        if result.proposal is None:
+            raise AnalysisUnavailableError(
+                "the refined automation kept none of the existing steps — try rewording the request"
+            )
+        candidate = proposal_to_behaviour(result.proposal, behaviour_id=behaviour_id)
+        apply_refined_definition(behaviour, candidate)
+        await hass.async_add_executor_job(
+            runtime.store.save, list(runtime.engine.behaviours.values())
+        )
+        reply_line = str(result.proposal.get("reply") or "").strip()
+        _log_run(
+            runtime,
+            "info",
+            f"Refine finished in {time.monotonic() - started:.0f}s"
+            + (f" — “{reply_line}”" if reply_line else ""),
+        )
+        return reply_line
+    except AnalysisUnavailableError as err:
+        _log_run(runtime, "error", f"Refine failed: {err}")
+        raise
+    except Exception as err:  # noqa: BLE001 — log, then let the caller surface it
+        _log_run(runtime, "error", f"Refine failed: {type(err).__name__}: {err}")
+        raise
+    finally:
+        runtime.analysis_running = False
+        await _async_persist_log(hass, runtime)

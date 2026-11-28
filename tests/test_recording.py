@@ -3,19 +3,28 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time
 
 import pytest
 
 from custom_components.phil9000 import recording
-from custom_components.phil9000.models import BehaviourStatus
+from custom_components.phil9000.analyser import LLM_JSON_OUTPUT_RULE
+from custom_components.phil9000.models import (
+    Behaviour,
+    BehaviourAction,
+    BehaviourStatus,
+    BehaviourStep,
+)
 from custom_components.phil9000.recording import (
     RecordingSession,
+    apply_refined_definition,
+    build_behaviour_refine_prompt,
     build_recording_prompt,
     direct_behaviour,
     is_actionable_capture,
     parse_automation_reply,
     proposal_to_behaviour,
+    refine_session_from_behaviour,
     state_to_action,
 )
 
@@ -163,13 +172,105 @@ def test_recording_prompts_open_with_the_json_output_rule() -> None:
     agent wrote 1k+ tokens of "Let me analyze…" prose without any JSON. The
     override in the user message (verified 3/3 against the live agent) makes
     the same model reply with clean JSON."""
-    from custom_components.phil9000.analyser import LLM_JSON_OUTPUT_RULE
-
     session = _session()
     assert build_recording_prompt(session, known=[]).startswith(LLM_JSON_OUTPUT_RULE)
     session.proposal = {"name": "Work starts"}
     refine = build_recording_prompt(session, message="make it weekdays only", known=[])
     assert refine.startswith(LLM_JSON_OUTPUT_RULE)
+
+
+def _created_recording() -> Behaviour:
+    """A CONFIRMED automation the user created from a demonstration."""
+    return Behaviour(
+        id="rec-abc123",
+        name="Front Room TV Pause Light",
+        description="Turn the big light on when the TV pauses.",
+        steps=[
+            BehaviourStep(entity_id="media_player.tv", to_state="paused", max_gap_seconds=300),
+            BehaviourStep(entity_id="media_player.tv", to_state="playing", max_gap_seconds=600),
+        ],
+        actions=[BehaviourAction(domain="light", service="turn_on", entity_id="light.big")],
+        weekdays={6, 7},
+        time_start=time(19, 0),
+        confidence=1.0,
+        status=BehaviourStatus.CONFIRMED,
+        cooldown_seconds=3600,
+    )
+
+
+def test_behaviour_refine_prompt_shows_definition_and_request() -> None:
+    """Refining a created automation: the model sees the behaviour itself."""
+    prompt = build_behaviour_refine_prompt(_created_recording(), "also dim the lamp")
+    assert prompt.startswith(LLM_JSON_OUTPUT_RULE)
+    assert '"media_player.tv"' in prompt
+    assert '"to_state": "paused"' in prompt
+    assert '"service": "turn_on"' in prompt  # the existing actions are context too
+    assert "also dim the lamp" in prompt
+
+
+def test_refine_session_guardrails_follow_the_behaviour() -> None:
+    """The behaviour's own steps/actions play the demonstration's role."""
+    session = refine_session_from_behaviour(_created_recording())
+    good = parse_automation_reply(
+        json.dumps(
+            {
+                "name": "Front Room TV Pause Light",
+                "steps": [
+                    {"entity_id": "media_player.tv", "to_state": "paused", "max_gap_seconds": 300}
+                ],
+                "actions": [{"domain": "light", "service": "turn_off", "entity_id": "light.big"}],
+            }
+        ),
+        session,
+    )
+    assert good is not None and good.proposal is not None
+    # An entity the automation never had is refused for steps…
+    stray = parse_automation_reply(
+        json.dumps(
+            {
+                "name": "X",
+                "steps": [
+                    {"entity_id": "media_player.stray", "to_state": "on", "max_gap_seconds": 300}
+                ],
+                "actions": [],
+            }
+        ),
+        session,
+    )
+    assert stray is not None and stray.proposal is None
+
+
+def test_apply_refined_definition_keeps_identity_and_users_rename() -> None:
+    target = _created_recording()
+    target.custom_name = True  # the user renamed it in the panel
+    revised = proposal_to_behaviour(
+        {
+            "name": "Model Chosen Name",
+            "description": "Only on the weekend, and the lamp dims too.",
+            "steps": [
+                {"entity_id": "media_player.tv", "to_state": "paused", "max_gap_seconds": 90}
+            ],
+            "actions": [
+                {"domain": "light", "service": "turn_off", "entity_id": "light.big", "data": {}}
+            ],
+            "weekdays": [],
+            "time_start": None,
+            "cooldown_seconds": 120,
+        },
+        behaviour_id=target.id,
+    )
+    apply_refined_definition(target, revised)
+    assert target.id == "rec-abc123"  # identity intact
+    assert target.status is BehaviourStatus.CONFIRMED
+    assert target.name == "Front Room TV Pause Light"  # the user's rename wins
+    assert target.description == "Only on the weekend, and the lamp dims too."
+    assert target.steps[0].max_gap_seconds == 90
+    assert target.actions[0].service == "turn_off"
+    assert target.cooldown_seconds == 120
+    # Without a user rename, the model's name applies.
+    other = _created_recording()
+    apply_refined_definition(other, revised)
+    assert other.name == "Model Chosen Name"
 
 
 def test_known_behaviours_are_listed() -> None:
