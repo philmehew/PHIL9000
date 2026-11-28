@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.14.3 — 2026-11-28
+
+### Settings layout polish
+
+- **Analysis log** is now the **left half-width panel** of the Settings
+  tab, with **Domains** in the right panel and **Entities** stacked beneath
+  it.
+- The log panel fills **a full screen's height** (minus the header) on any
+  display and **scrolls independently**, so long histories no longer
+  stretch the page — newest entries still arrive at the top.
+
 ## v0.14.2 — 2026-11-28
 
 ### Tabs beside the title; Settings side-by-side
