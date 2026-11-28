@@ -689,7 +689,13 @@ class Phil9000Panel extends HTMLElement {
       this._notesDraft = null;
       this._refineDraft = "";
       this._noteKind = "note";
-      this._analysisNote = `Automation created from the recording (${res.behaviour_id}) — confirm, rename or edit its actions in the Behaviours list below.`;
+      // Create is done: the behaviour is CONFIRMED — no further confirm; the
+      // fresh list fetch below is what makes it appear in Recorded
+      // automations immediately (there is no live behaviours subscription,
+      // so re-rendering alone would keep showing the stale list and the new
+      // automation seemed lost).
+      this._analysisNote = `Automation created from the recording (${res.behaviour_id}) — rename or edit its actions in Recorded automations below.`;
+      await this._refresh();
     } catch (err) {
       this._error = err.message || String(err);
     }
