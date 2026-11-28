@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.14.15 — 2026-11-28
+
+### Replies detail the automation as actually stored
+
+- **The model's reply is grounded in the stored definition.** The reply
+  travels as the word of record (recording-card proposal, the
+  created-automation note, Analysis-log quotes), but it described the
+  model's *request* — a guardrail could silently correct it (live case:
+  "I have updated the cooldown … to 10 seconds" while 30 s is the real
+  minimum). When guardrail corrections or refused extras exist, the reply
+  now gains an **[actual: …]** suffix stating the stored reality; clean
+  replies pass through untouched.
+- **Clamp corrections surface in the Analysis log** like every other
+  guardrail: "cooldown_seconds 10 is outside the allowed 30–86400 s, kept
+  30" — before, clamping was the only silent one.
+
 ## v0.14.14 — 2026-11-28
 
 ### Stuck banner + frozen proposal card fixed; focused revision card
