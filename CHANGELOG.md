@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.14.5 — 2026-11-28
+
+### Clean feed rows on narrow screens
+
+- **Recent activity** rows now **wrap gracefully** in the phone app:
+  mark, time and entity on the first line(s), with the state change on its
+  own full-width line beneath — no more big gaps around the timestamp.
+- Timestamps take their **natural width** (60px floor for alignment): today's
+  rows are tight, while older rows now show their full date+time instead of
+  overflowing the previous fixed slot.
+
 ## v0.14.4 — 2026-11-28
 
 ### Settings columns swapped
