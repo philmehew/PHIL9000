@@ -495,7 +495,12 @@ def async_setup(hass: HomeAssistant) -> None:
     ) -> None:
         if (runtime := _require(hass, connection, msg)) is None:
             return
-        connection.send_result(msg["id"], runtime.recording.to_dict())
+        # Re-evaluate per status: agent integrations can appear (or vanish)
+        # after PHIL9000 set up; the flow offered by the panel follows.
+        runtime.llm_available = analysis.llm_route_available(hass, _entry(hass))
+        snapshot = dict(runtime.recording.to_dict())
+        snapshot["llm_available"] = runtime.llm_available
+        connection.send_result(msg["id"], snapshot)
 
     @websocket_api.websocket_command(
         {
@@ -648,7 +653,7 @@ def async_setup(hass: HomeAssistant) -> None:
                     behaviour.id = existing.id
                     behaviour.created_at = existing.created_at
             else:
-                raise ValueError("no proposal to create — press Propose first, or Save as-is")
+                raise ValueError("no proposal to create — press Propose automation first")
         except ValueError as err:
             connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
             return

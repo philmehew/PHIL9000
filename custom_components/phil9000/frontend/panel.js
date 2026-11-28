@@ -650,10 +650,9 @@ class Phil9000Panel extends HTMLElement {
     this._renderBanner();
   }
 
-  async _recordSave() {
-    // Proposals only: every recording goes through the LLM process. (The
-    // websocket's direct: true mechanical conversion remains API-level,
-    // for recovery and agent-less setups.)
+  async _recordSave(direct) {
+    // With the proposal: confirm it. Without an LLM route (simplified
+    // card): direct builds the behaviour mechanically from the recording.
     this._busy = true;
     this._error = null;
     this._renderBanner();
@@ -661,7 +660,7 @@ class Phil9000Panel extends HTMLElement {
     try {
       const res = await this._hass.connection.sendMessagePromise({
         type: "phil9000/record_save",
-        direct: false,
+        direct,
       });
       this._recording = await this._hass.connection.sendMessagePromise({
         type: "phil9000/record_status",
@@ -749,9 +748,19 @@ class Phil9000Panel extends HTMLElement {
     html += `<div class="rec-heading">Notes for the proposal (auto-saved)</div>
       <textarea id="rec-notes" class="rec-notes" ${locked ? "disabled" : ""}
         placeholder="What should the LLM know? e.g. weekdays only; dim the strip to 30% warm…">${esc(notes)}</textarea>`;
-    if (s.proposal) html += this._proposalCard(s.proposal);
+    // An LLM route (configured agent or agent integration) enables the full
+    // propose/refine flow; without one the card simplifies: no notes, no
+    // proposal — Create automation builds exactly what was demonstrated.
+    const simple = !(s && s.llm_available);
+    if (!simple)
+      html += `<div class="rec-heading">Notes for the proposal (auto-saved)</div>
+      <textarea id="rec-notes" class="rec-notes" ${locked ? "disabled" : ""}
+        placeholder="What should the LLM know? e.g. weekdays only; dim the strip to 30% warm…">${esc(notes)}</textarea>`;
+    else
+      html += `<div class="rec-hint">No LLM agent configured — Create automation builds what you demonstrated, exactly as shown. Add an agent in PHIL9000's settings for generalised, refined proposals.</div>`;
+    if (s.proposal && !simple) html += this._proposalCard(s.proposal);
     const busy = locked || this._proposing;
-    if (s.proposal) {
+    if (s.proposal && !simple) {
       // One flow, one row: refine rewrites the proposal (the message typed
       // in the card above, Enter works too), Create lands it as confirmed.
       html += `<div class="row">
@@ -759,6 +768,12 @@ class Phil9000Panel extends HTMLElement {
           title="Rewrite the proposal with the message typed above">Refine automation</button>
         <button data-act="rec-save" ${busy ? "disabled" : ""}
           title="Confirm the proposal: detected and executed from now on">✔ Create automation</button>
+        <button class="danger" data-act="rec-clear" ${busy ? "disabled" : ""}>Discard</button>
+      </div>`;
+    } else if (simple) {
+      html += `<div class="row">
+        <button data-act="rec-save-direct" ${busy ? "disabled" : ""}
+          title="Create the behaviour exactly as demonstrated (no LLM configured)">✔ Create automation</button>
         <button class="danger" data-act="rec-clear" ${busy ? "disabled" : ""}>Discard</button>
       </div>`;
     } else {
@@ -1037,7 +1052,8 @@ class Phil9000Panel extends HTMLElement {
       if (!message) return undefined;
       return this._recordPropose(message);
     }
-    if (act === "rec-save") return this._recordSave();
+    if (act === "rec-save") return this._recordSave(false);
+    if (act === "rec-save-direct") return this._recordSave(true);
     if (act === "rec-clear-kind") {
       const label = btn.dataset.kind === "trigger" ? "triggers" : "actions";
       if (!window.confirm(`Remove all recorded ${label}?`)) return undefined;

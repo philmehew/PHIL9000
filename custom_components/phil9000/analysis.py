@@ -193,6 +193,26 @@ def _dig(data: object, *keys: str) -> Any:
     return data
 
 
+def llm_route_available(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Whether this household has a real LLM route for proposals.
+
+    A configured agent counts; unconfigured, any installed agent
+    integration's entities do too (they back the default conversation
+    agent). HA's built-in ``conversation.home_assistant`` is an intent
+    matcher rather than a model — it cannot generalise a demonstration
+    into steps and service calls — so it does not count. Households with
+    no route get the panel's simplified record flow: Create automation
+    builds exactly what was demonstrated, mechanically.
+    """
+    if str(entry.options.get(OPTION_AGENT_ID) or "").strip():
+        return True
+    for domain in ("conversation", "ai_task"):
+        for entity_id in hass.states.async_entity_ids(domain):
+            if entity_id != "conversation.home_assistant":
+                return True
+    return False
+
+
 async def async_call_agent(hass: HomeAssistant, agent_id: str | None, prompt: str) -> str:
     """Ask the household's LLM agent (no API keys of our own).
 

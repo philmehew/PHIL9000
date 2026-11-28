@@ -338,7 +338,7 @@ def test_direct_behaviour_points_at_the_llm_when_needed() -> None:
         "movie",
         datetime(2026, 11, 25, 18, 2, tzinfo=UTC),
     )
-    with pytest.raises(ValueError, match="Propose automation"):
+    with pytest.raises(ValueError, match="LLM agent"):
         direct_behaviour(session)
 
     empty = RecordingSession()

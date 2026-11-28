@@ -683,10 +683,13 @@ def direct_behaviour(session: RecordingSession) -> Behaviour:
         raise ValueError(
             "cannot replay "
             + ", ".join(problems)
-            + " without the LLM — press Propose automation instead"
+            + " mechanically — connect an LLM agent in PHIL9000's settings to "
+            "generalise this recording"
         )
     if not session.actions:
-        raise ValueError("record at least one action first (or use Propose)")
+        raise ValueError(
+            "record at least one action first (or connect an LLM agent to use Propose)"
+        )
 
     steps: list[BehaviourStep] = []
     previous: datetime | None = None

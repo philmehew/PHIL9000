@@ -126,6 +126,11 @@ class Phil9000Runtime:
     event_rows: list[dict] = field(default_factory=list)
     event_store: EventRingStore | None = None
     _event_save_pending: bool = False
+    # Whether the household has an LLM route for proposals (configured
+    # agent, or an agent integration present). Drives the panel's
+    # simplified no-LLM record flow. Recomputed on setup, entry data
+    # changes, and every record_status.
+    llm_available: bool = True
 
     # -- mutations shared by services and the websocket API --------------
 
@@ -186,6 +191,7 @@ class Phil9000Runtime:
     def push_recording(self) -> None:
         """Push the current session snapshot to every recording subscriber."""
         payload = self.recording.to_dict()
+        payload["llm_available"] = self.llm_available
         for subscriber in list(self.recording_subscribers):
             try:
                 subscriber(payload)
@@ -315,6 +321,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     stop_press_watch = await async_start_press_watch(hass, _handle_trigger_press)
     entry.async_on_unload(stop_press_watch)
+    # No LLM route configured (and none installed)? The panel switches to a
+    # simplified record flow: no notes, no Propose — Create automation
+    # builds exactly what was demonstrated, mechanically. Recomputed on
+    # record_status (agent integrations may appear after us), entry data
+    # changes, and this initial evaluation.
+    runtime.llm_available = analysis.llm_route_available(hass, entry)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
     behaviour_id_schema = vol.Schema({vol.Required(ATTR_BEHAVIOUR_ID): str})
@@ -432,6 +444,7 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
     """
     runtime: Phil9000Runtime | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
     if runtime is not None and dict(entry.options) == runtime.options_snapshot:
+        runtime.llm_available = analysis.llm_route_available(hass, entry)
         runtime.subscriptions = Subscriptions(
             entry.data.get(CONF_ENTITIES, []), entry.data.get(CONF_EXCLUDE_ENTITIES, ())
         )

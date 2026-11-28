@@ -14,6 +14,7 @@ from custom_components.phil9000.const import (
     CONF_EXCLUDE_ENTITIES,
     DOMAIN,
     EVENT_BEHAVIOUR_DETECTED,
+    OPTION_AGENT_ID,
 )
 from custom_components.phil9000.models import BehaviourStatus
 from custom_components.phil9000.seed import end_of_work_day
@@ -730,6 +731,9 @@ async def test_subscribe_recording_pushes_snapshots(hass: HomeAssistant, hass_ws
     push = await client.receive_json()
     assert push["id"] == 7
     assert [i["entity_id"] for i in push["event"]["triggers"]] == [OFFICE]
+    # Every snapshot tells the panel which flow to offer (this test
+    # household has no agent configured: the simplified no-LLM card).
+    assert push["event"]["llm_available"] is False
 
 
 RECORD_REPLY = json.dumps(
@@ -1017,3 +1021,57 @@ async def test_record_discard_removes_the_pending_candidate(
     assert out["success"] is True
     assert proposal_id not in runtime.engine.behaviours  # the proposal left the list too
     assert runtime.recording.proposal_id is None and runtime.recording.mode is None
+
+
+# -- no-LLM households: the simplified record flow ----------------------------
+
+
+async def test_record_status_flags_llm_routes(hass: HomeAssistant, hass_ws_client) -> None:
+    await setup_entry(hass)
+    client = await hass_ws_client(hass)
+    # No configured agent and no agent integration: simplified card.
+    out = await _send(client, 1, {"type": "phil9000/record_status"})
+    assert out["result"]["llm_available"] is False
+
+    # Any installed agent integration counts (it backs the default agent)…
+    hass.states.async_set("ai_task.some_model", "unknown")
+    out = await _send(client, 2, {"type": "phil9000/record_status"})
+    assert out["result"]["llm_available"] is True
+
+    # …and the flag is re-evaluated live when the integration disappears.
+    hass.states.async_remove("ai_task.some_model")
+    await hass.async_block_till_done()
+    out = await _send(client, 3, {"type": "phil9000/record_status"})
+    assert out["result"]["llm_available"] is False
+
+
+async def test_record_status_flags_a_configured_agent(hass: HomeAssistant, hass_ws_client) -> None:
+    await setup_entry(hass, options={OPTION_AGENT_ID: "conversation.test"})
+    client = await hass_ws_client(hass)
+    out = await _send(client, 1, {"type": "phil9000/record_status"})
+    assert out["result"]["llm_available"] is True
+
+
+async def test_record_direct_save_builds_without_llm(hass: HomeAssistant, hass_ws_client) -> None:
+    """Agent-less households: Create automation converts exactly as shown."""
+    await setup_entry(hass)
+    client = await hass_ws_client(hass)
+    runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
+    assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True
+
+    await _send(client, 2, {"type": "phil9000/record_mode", "mode": "trigger"})
+    _fire_state_changed(hass, OFFICE, "off", "on", datetime(2026, 11, 25, 18, 0, tzinfo=UTC))
+    await hass.async_block_till_done()
+    await _send(client, 3, {"type": "phil9000/record_mode", "mode": "action"})
+    _fire_state_changed(hass, "switch.desk", "off", "on", datetime(2026, 11, 25, 18, 2, tzinfo=UTC))
+    await hass.async_block_till_done()
+
+    out = await _send(client, 4, {"type": "phil9000/record_save", "direct": True})
+    assert out["success"] is True
+    rec_ids = [bid for bid in runtime.engine.behaviours if bid.startswith("rec-")]
+    assert len(rec_ids) == 1
+    behaviour = runtime.engine.behaviours[rec_ids[0]]
+    assert behaviour.status is BehaviourStatus.CONFIRMED
+    assert behaviour.steps[0].entity_id == OFFICE
+    assert behaviour.actions[0].service == "turn_on"
+    assert runtime.recording.mode is None and runtime.recording.proposal_id is None
