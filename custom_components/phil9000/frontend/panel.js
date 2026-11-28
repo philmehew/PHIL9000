@@ -823,24 +823,31 @@ class Phil9000Panel extends HTMLElement {
                title="Remove every recorded ${kind}">clear all</button>`
           : ""
       }</div>`;
+    const simple = !(s && s.llm_available);
+    // A parked revision edits a LIVE automation: there is no teaching going
+    // on, so no capture lists and no notes box — only the proposal and its
+    // decision row. Those lists carry meaning while demonstrating (armed,
+    // or captures on the session).
+    const revising = !!(s && s.proposal_revises);
     const notes = this._notesDraft !== null ? this._notesDraft : s.notes || "";
     let html = `<div class="rec-card">`;
-    if (mode === "trigger")
-      html += `<div class="running">Recording triggers — go and do the thing that should set the automation off.</div>`;
-    if (mode === "action")
-      html += `<div class="running">Recording actions — now change what the automation should replay later; press the button again to stop.</div>`;
-    html += `${heading("Recorded triggers", s.triggers, "trigger")}${list(s.triggers, "trigger")}`;
-    html += `${heading("Recorded actions", s.actions, "action")}${list(s.actions, "action")}`;
-    // An LLM route (configured agent or agent integration) enables the full
-    // propose/refine flow; without one the card simplifies: no notes, no
-    // proposal — Create automation builds exactly what was demonstrated.
-    const simple = !(s && s.llm_available);
-    if (!simple)
-      html += `<div class="rec-heading">Notes for the proposal (auto-saved)</div>
+    if (!revising) {
+      if (mode === "trigger")
+        html += `<div class="running">Recording triggers — go and do the thing that should set the automation off.</div>`;
+      if (mode === "action")
+        html += `<div class="running">Recording actions — now change what the automation should replay later; press the button again to stop.</div>`;
+      html += `${heading("Recorded triggers", s.triggers, "trigger")}${list(s.triggers, "trigger")}`;
+      html += `${heading("Recorded actions", s.actions, "action")}${list(s.actions, "action")}`;
+      // An LLM route (configured agent or agent integration) enables the full
+      // propose/refine flow; without one the card simplifies: no notes, no
+      // proposal — Create automation builds exactly what was demonstrated.
+      if (!simple)
+        html += `<div class="rec-heading">Notes for the proposal (auto-saved)</div>
       <textarea id="rec-notes" class="rec-notes" ${locked ? "disabled" : ""}
         placeholder="What should the LLM know? e.g. weekdays only; dim the strip to 30% warm…">${esc(notes)}</textarea>`;
-    else
-      html += `<div class="rec-hint">No LLM agent configured — Create automation builds what you demonstrated, exactly as shown. Add an agent in PHIL9000's settings for generalised, refined proposals.</div>`;
+      else
+        html += `<div class="rec-hint">No LLM agent configured — Create automation builds what you demonstrated, exactly as shown. Add an agent in PHIL9000's settings for generalised, refined proposals.</div>`;
+    }
     if (s.proposal && !simple)
       html += this._proposalCard(s.proposal, s.proposal_revises || null);
     const busy = locked || this._proposing;
@@ -872,6 +879,7 @@ class Phil9000Panel extends HTMLElement {
     html += `</div>`;
     el.innerHTML = html;
   }
+
 
   _proposalCard(p, revises) {
     const steps = (p.steps || [])
