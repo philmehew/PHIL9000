@@ -784,7 +784,7 @@ class Phil9000Panel extends HTMLElement {
         <button data-act="rec-save" ${busy ? "disabled" : ""}
           title="Confirm the proposal: detected and executed from now on">✔ Create automation</button>
         <button data-act="rec-refine" ${busy ? "disabled" : ""}
-          title="Rewrite the proposal with the message typed above">Refine automation</button>
+          title="Rewrite the proposal with the message typed above">Refine</button>
         <button class="danger" data-act="rec-clear" ${busy ? "disabled" : ""}>Discard</button>
       </div>`;
     } else if (simple) {
@@ -829,7 +829,7 @@ class Phil9000Panel extends HTMLElement {
       ${p.reply ? `<div class="lines">“${esc(p.reply)}”</div>` : ""}
       <div class="refine-row">
         <input class="refine-input" value="${esc(this._refineDraft)}" ${busy ? "disabled" : ""}
-          placeholder="tell me to change it — e.g. only on weekdays, and add 5 minutes… — then press Refine automation" />
+          placeholder="tell me to change it — e.g. only on weekdays, and add 5 minutes… — then press Refine" />
       </div>
     </div>`;
   }
