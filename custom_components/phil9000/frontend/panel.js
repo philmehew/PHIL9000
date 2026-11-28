@@ -143,7 +143,9 @@ const STYLE = `
                 flex: 0 0 86px; }
     .act-entity { font-family: monospace; font-size: 12px; overflow-wrap: anywhere; }
     .act-change { color: var(--secondary-text-color); }
-    .log-list { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+    .log-list { list-style: none; margin: 0; padding: 0; font-size: 13px;
+                overflow-y: auto; }
+    #analysis-log { height: calc(100vh - 200px); min-height: 320px; }
     .log-list li { display: flex; gap: 10px; padding: 3px 0; align-items: baseline;
                    border-bottom: 1px solid var(--divider-color); }
     .log-list li:last-child { border-bottom: none; }
