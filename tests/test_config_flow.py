@@ -44,6 +44,13 @@ def _form_default(data_schema: vol.Schema | None, key_name: str) -> object:
     raise AssertionError(f"{key_name!r} is not in the form schema")
 
 
+def _form_names(result: Any) -> list[Any]:  # noqa: ANN401
+    """The field names of a shown form's data schema."""
+    data_schema = result["data_schema"]
+    assert data_schema is not None
+    return [getattr(k, "schema", k) for k in data_schema.schema]
+
+
 @pytest.fixture(autouse=True)
 def auto_enable_custom(enable_custom_integrations):  # noqa: ANN001, ARG001
     """Enable custom_components loading for every test in this module."""
@@ -92,15 +99,15 @@ async def test_options_flow_updates_settings_only(
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "init"
+    # AI is on by default, so the LLM fields are inline on this one form.
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        {OPTION_AI_ENABLED: True, OPTION_COOLDOWN_DEFAULT: 1800},
-    )
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "ai"  # AI on: the LLM settings follow
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        {OPTION_ANALYSIS_ENABLED: True, OPTION_ANALYSIS_DAYS: 14},
+        {
+            OPTION_AI_ENABLED: True,
+            OPTION_COOLDOWN_DEFAULT: 1800,
+            OPTION_ANALYSIS_ENABLED: True,
+            OPTION_ANALYSIS_DAYS: 14,
+        },
     )
     await hass.async_block_till_done()
 
@@ -118,6 +125,7 @@ async def test_options_flow_hides_llm_fields_when_ai_off(
     entry = await setup_entry(
         hass,
         options={
+            OPTION_AI_ENABLED: False,
             OPTION_AGENT_ID: "ai_task.openai",
             OPTION_CUSTOM_PROMPT: "Custom {summary}",
             OPTION_ANALYSIS_ENABLED: True,
@@ -126,13 +134,15 @@ async def test_options_flow_hides_llm_fields_when_ai_off(
     )
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
+    names = _form_names(result)
+    assert OPTION_AGENT_ID not in names and OPTION_CUSTOM_PROMPT not in names
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
         {OPTION_AI_ENABLED: False, OPTION_COOLDOWN_DEFAULT: 3600},
     )
     await hass.async_block_till_done()
 
-    # No second step at all — the first Submit is the save.
+    # AI off: the single Submit is the save — no reveal step.
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options[OPTION_AI_ENABLED] is False
     # The hidden settings keep their stored values for when AI comes back.
@@ -140,6 +150,37 @@ async def test_options_flow_hides_llm_fields_when_ai_off(
     assert entry.options[OPTION_CUSTOM_PROMPT] == "Custom {summary}"
     assert entry.options[OPTION_ANALYSIS_ENABLED] is True
     assert entry.options[OPTION_ANALYSIS_DAYS] == 21
+
+
+async def test_options_flow_reveals_llm_fields_when_ai_turns_on(
+    hass: HomeAssistant,
+) -> None:
+    """Flipping AI on mid-form brings the LLM fields into view on the SAME
+    step (keeping everything typed), and the next Submit saves it all."""
+    seed_behaviours(hass, end_of_work_day())
+    entry = await setup_entry(hass, options={OPTION_AI_ENABLED: False})
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    names = _form_names(result)
+    assert OPTION_AGENT_ID not in names
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {OPTION_AI_ENABLED: True, OPTION_COOLDOWN_DEFAULT: 3600}
+    )
+    # Not saved yet: the LLM fields re-appear on this step instead.
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "init"
+    names = _form_names(result)
+    assert OPTION_AGENT_ID in names and OPTION_CUSTOM_PROMPT in names
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {OPTION_ANALYSIS_ENABLED: True}
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[OPTION_AI_ENABLED] is True
+    assert entry.options[OPTION_ANALYSIS_ENABLED] is True
+    # What was typed before the reveal survives it.
+    assert entry.options[OPTION_COOLDOWN_DEFAULT] == 3600
 
 
 async def test_options_flow_never_touches_observations(
@@ -198,12 +239,9 @@ async def test_options_flow_saves_a_valid_custom_prompt(hass: HomeAssistant) -> 
     entry = await setup_entry(hass)
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {OPTION_AI_ENABLED: True}
-    )
-    assert result["step_id"] == "ai"
-    # The prompt field prefills with the built-in template, so a save without
-    # touching it stores exactly that (behaviour unchanged).
+    # AI defaults on: the prompt field is on this very form. The field
+    # prefills with the built-in template, so a save without touching it
+    # stores exactly that (behaviour unchanged).
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {OPTION_CUSTOM_PROMPT: "Look at this: {summary} — say JSON."}
     )
@@ -223,22 +261,16 @@ async def test_options_flow_rejects_bad_custom_prompts(hass: HomeAssistant) -> N
     ):
         result = await hass.config_entries.options.async_init(entry.entry_id)
         result = await hass.config_entries.options.async_configure(
-            result["flow_id"], {OPTION_AI_ENABLED: True}
-        )
-        result = await hass.config_entries.options.async_configure(
             result["flow_id"], {OPTION_CUSTOM_PROMPT: bad}
         )
         assert result["type"] is FlowResultType.FORM
-        assert result["step_id"] == "ai"
+        assert result["step_id"] == "init"
         assert result["errors"]
         assert result["errors"]["base"] in ("prompt_needs_summary", "prompt_invalid")
         assert not entry.options.get(OPTION_CUSTOM_PROMPT)
 
     # A blank prompt clears back to the built-in (None), not an error.
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {OPTION_AI_ENABLED: True}
-    )
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {OPTION_CUSTOM_PROMPT: ""}
     )
@@ -251,13 +283,12 @@ async def test_options_flow_rejects_bad_custom_prompts(hass: HomeAssistant) -> N
 
 
 async def _open_ai_step(hass: HomeAssistant, entry) -> Any:  # noqa: ANN001
-    """Drive the options flow to the AI step and return that form."""
+    """Open the options form (AI on, so the LLM fields are on it)."""
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {OPTION_AI_ENABLED: True}
-    )
     assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "ai"
+    assert result["step_id"] == "init"
+    names = _form_names(result)
+    assert OPTION_AGENT_ID in names
     return result
 
 
@@ -270,10 +301,22 @@ def _agent_field(result):
     raise AssertionError("no agent_id field on the AI form")
 
 
-async def test_llm_fields_absent_from_first_step(hass: HomeAssistant) -> None:
-    """The agent picker and prompt live on the AI step only."""
+async def test_llm_fields_inline_when_ai_on_absent_when_off(hass: HomeAssistant) -> None:
+    """One form: the agent picker and prompt are on it exactly when AI is on."""
     seed_behaviours(hass, end_of_work_day())
     entry = await setup_entry(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    form_schema = result["data_schema"]
+    assert form_schema is not None
+    names = [getattr(k, "schema", k) for k in form_schema.schema]
+    assert OPTION_AGENT_ID in names  # AI defaults on: fields are visible
+    assert OPTION_CUSTOM_PROMPT in names
+    assert names[0] == OPTION_AI_ENABLED  # the switch still leads
+
+
+async def test_llm_fields_absent_when_ai_off(hass: HomeAssistant) -> None:
+    seed_behaviours(hass, end_of_work_day())
+    entry = await setup_entry(hass, options={OPTION_AI_ENABLED: False})
     result = await hass.config_entries.options.async_init(entry.entry_id)
     form_schema = result["data_schema"]
     assert form_schema is not None
@@ -347,13 +390,11 @@ async def test_options_flow_ai_defaults_to_enabled(hass: HomeAssistant) -> None:
     seed_behaviours(hass, end_of_work_day())
     entry = await setup_entry(hass)
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    # A user saving the form without touching the switch keeps AI on — and
-    # lands on the AI step, which the switch revealed.
+    # A user saving the form without touching the switch keeps AI on — the
+    # one-step form saves straight away.
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {OPTION_COOLDOWN_DEFAULT: 3600}
     )
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "ai"
-    await hass.config_entries.options.async_configure(result["flow_id"], {})
     await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options[OPTION_AI_ENABLED] is True

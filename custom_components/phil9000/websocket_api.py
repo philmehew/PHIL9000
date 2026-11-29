@@ -866,6 +866,61 @@ def async_setup(hass: HomeAssistant) -> None:
 
     @websocket_api.websocket_command(
         {
+            "type": "phil9000/native_set_enabled",
+            vol.Required("automation_id"): str,
+            vol.Required("enabled"): bool,
+        }
+    )
+    @websocket_api.async_response
+    async def handle_native_set_enabled(
+        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+    ) -> None:
+        """Pause/resume one created automation, in Home Assistant.
+
+        Uses HA's own automation.turn_on/turn_off (the same switches the HA
+        UI flips), so the automation and its traces survive untouched — unlike
+        Delete this is fully reversible from either side.
+        """
+        if (runtime := _require(hass, connection, msg, admin=True)) is None:
+            return
+        from homeassistant.exceptions import (  # function-local: purity guard
+            HomeAssistantError,
+        )
+
+        from custom_components.phil9000.automation_writer import (
+            async_lookup_entity_id,
+            automation_state,
+        )
+
+        if not any(r.id == msg["automation_id"] for r in runtime.native_automations):
+            connection.send_error(
+                msg["id"], websocket_api.ERR_NOT_FOUND, "PHIL9000 has no such automation"
+            )
+            return
+        entity_id = async_lookup_entity_id(hass, msg["automation_id"])
+        if entity_id is None or not hass.services.has_service("automation", "turn_off"):
+            connection.send_error(
+                msg["id"],
+                websocket_api.ERR_NOT_FOUND,
+                "the automation is not available in Home Assistant",
+            )
+            return
+        try:
+            await hass.services.async_call(
+                "automation",
+                "turn_on" if msg["enabled"] else "turn_off",
+                {"entity_id": entity_id},
+                blocking=True,
+            )
+        except HomeAssistantError as err:
+            connection.send_error(msg["id"], "not_supported", str(err))
+            return
+        connection.send_result(
+            msg["id"], {"entity_id": entity_id, **automation_state(hass, msg["automation_id"])}
+        )
+
+    @websocket_api.websocket_command(
+        {
             "type": "phil9000/refine_behaviour",
             vol.Required("behaviour_id"): str,
             vol.Required("message"): vol.All(str, vol.Length(min=1, max=500)),
@@ -950,6 +1005,7 @@ def async_setup(hass: HomeAssistant) -> None:
         handle_record_refine,
         handle_record_save,
         handle_native_delete,
+        handle_native_set_enabled,
         handle_refine_behaviour,
         handle_subscribe_recording,
     ):

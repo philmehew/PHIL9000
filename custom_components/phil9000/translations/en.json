@@ -20,26 +20,18 @@
     "step": {
       "init": {
         "title": "PHIL9000 settings",
-        "description": "Analysis and notify settings. What PHIL9000 observes is managed in its panel.",
+        "description": "Core settings. The LLM fields appear under the AI switch while it is on. What PHIL9000 observes is managed in its panel.",
         "data": {
           "ai_enabled": "AI features (analysis + Record proposals)",
           "notify_entity": "Notify entity for suggestions (blank = none)",
-          "cooldown_default": "Default cooldown between detections (seconds)"
-        },
-        "data_descriptions": {
-          "ai_enabled": "Master switch for everything the LLM does: nightly and manual analysis, and the Record flow's notes, Propose and Refine. Off = pure matching: the nightly analysis stops and the Record card simplifies to a no-LLM Create automation button."
-        }
-      },
-      "ai": {
-        "title": "PHIL9000 AI settings",
-        "description": "How PHIL9000's language model is used. Your saved values stay when you turn AI features off; they reappear here when AI is on again.",
-        "data": {
+          "cooldown_default": "Default cooldown between detections (seconds)",
           "agent_id": "LLM agent for pattern analysis (blank = default agent)",
           "custom_prompt": "Custom LLM prompt (blank = built-in)",
           "analysis_enabled": "Run nightly pattern analysis (optional, off by default)",
           "analysis_days": "Days of history to analyse"
         },
         "data_descriptions": {
+          "ai_enabled": "Master switch for everything the LLM does: nightly and manual analysis, and the Record flow's notes, Propose and Refine. Off = pure matching: the nightly analysis stops and the Record card simplifies to a no-LLM Create automation button.",
           "custom_prompt": "Placeholders in curly braces: summary (required), known, cap.",
           "agent_id": "Prefer a task agent (ai_task.*): Home Assistant validates its reply against PHIL9000's analysis schema. Conversation agents are offered only when no task agent exists."
         }

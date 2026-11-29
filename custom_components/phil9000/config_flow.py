@@ -121,8 +121,8 @@ class Phil9000ConfigFlow(ConfigFlow, domain=DOMAIN):
         return Phil9000OptionsFlow()
 
 
-class _CoreSettings(TypedDict):
-    """Settings gathered on the first step (the AI step adds the LLM ones)."""
+class _Settings(TypedDict):
+    """Everything the one-step options form can save."""
 
     ai_enabled: bool
     agent_id: str | None
@@ -136,24 +136,59 @@ class _CoreSettings(TypedDict):
 class Phil9000OptionsFlow(OptionsFlow):
     """Analysis/notify settings (observation is managed in the panel).
 
-    The LLM fields (agent picker, prompt, nightly analysis) live on a second
-    step that only appears while the AI master switch is on — with AI off the
-    first form is the whole story and nothing gets saved until Submit.
+    One form. The LLM fields (agent picker, prompt, nightly analysis) sit
+    directly under the master switch whenever AI is on — opening settings
+    with AI enabled always shows them. HA's config-flow UI cannot show or
+    hide fields as a switch is flipped (verified on 2026.2/2026.10), so
+    flipping AI on and pressing Submit brings the LLM fields into view on
+    the same step before anything is saved; flipping it off saves straight
+    away and the LLM settings keep their stored values for the next time
+    AI comes back on.
     """
 
     def __init__(self) -> None:
-        self._core: _CoreSettings | None = None
+        self._show_ai = False
+        self._pending: dict[str, Any] = {}
 
-    def _core_schema(self, current: dict[str, Any]) -> vol.Schema:
-        return vol.Schema(
+    def _schema(self, current: dict[str, Any]) -> vol.Schema:
+        fields: dict[Any, Any] = {
+            # Master switch first: everything the LLM does hangs off it —
+            # nightly/manual analysis and the Record proposal flow.
+            vol.Required(
+                OPTION_AI_ENABLED,
+                default=current.get(OPTION_AI_ENABLED, True),
+            ): BooleanSelector(),
+        }
+        if self._show_ai:
+            fields.update(
+                {
+                    # Selector defaults are validated by voluptuous: only
+                    # supply one when a value is actually configured,
+                    # otherwise the key stays absent (blank = unset).
+                    vol.Optional(
+                        OPTION_AGENT_ID,
+                        default=current.get(OPTION_AGENT_ID) or vol.UNDEFINED,
+                    ): _agent_selector(self.hass, current.get(OPTION_AGENT_ID)),
+                    # Prefill the prompt field with the built-in template so
+                    # tweaks start from the real wording; blank restores it.
+                    vol.Optional(
+                        OPTION_CUSTOM_PROMPT,
+                        default=current.get(OPTION_CUSTOM_PROMPT) or PROMPT_TEMPLATE,
+                    ): TextSelector(TextSelectorConfig(multiline=True)),
+                    vol.Optional(
+                        OPTION_ANALYSIS_ENABLED,
+                        default=current.get(OPTION_ANALYSIS_ENABLED, False),
+                    ): BooleanSelector(),
+                    vol.Optional(
+                        OPTION_ANALYSIS_DAYS,
+                        default=current.get(OPTION_ANALYSIS_DAYS, DEFAULT_LOOKBACK_DAYS),
+                    ): NumberSelector(
+                        NumberSelectorConfig(min=1, max=90, step=1, mode=NumberSelectorMode.BOX)
+                    ),
+                }
+            )
+        fields.update(
             {
-                # Master switch first: everything the LLM does hangs off it —
-                # nightly/manual analysis and the Record proposal flow. Off =
-                # pure matching; the LLM step below disappears with it.
-                vol.Required(
-                    OPTION_AI_ENABLED,
-                    default=current.get(OPTION_AI_ENABLED, True),
-                ): BooleanSelector(),
                 vol.Optional(
                     OPTION_NOTIFY_ENTITY,
                     default=current.get(OPTION_NOTIFY_ENTITY) or vol.UNDEFINED,
@@ -166,94 +201,63 @@ class Phil9000OptionsFlow(OptionsFlow):
                 ),
             }
         )
-
-    def _ai_schema(self, current: dict[str, Any]) -> vol.Schema:
-        # Prefill the prompt field with the built-in template so tweaks start
-        # from the real wording; a blank value restores the built-in.
-        return vol.Schema(
-            {
-                # Selector defaults are validated by voluptuous: only supply
-                # one when a value is actually configured, otherwise the key
-                # stays absent (blank = unset).
-                vol.Optional(
-                    OPTION_AGENT_ID,
-                    default=current.get(OPTION_AGENT_ID) or vol.UNDEFINED,
-                ): _agent_selector(self.hass, current.get(OPTION_AGENT_ID)),
-                vol.Optional(
-                    OPTION_CUSTOM_PROMPT,
-                    default=current.get(OPTION_CUSTOM_PROMPT) or PROMPT_TEMPLATE,
-                ): TextSelector(TextSelectorConfig(multiline=True)),
-                vol.Optional(
-                    OPTION_ANALYSIS_ENABLED,
-                    default=current.get(OPTION_ANALYSIS_ENABLED, False),
-                ): BooleanSelector(),
-                vol.Optional(
-                    OPTION_ANALYSIS_DAYS,
-                    default=current.get(OPTION_ANALYSIS_DAYS, DEFAULT_LOOKBACK_DAYS),
-                ): NumberSelector(
-                    NumberSelectorConfig(min=1, max=90, step=1, mode=NumberSelectorMode.BOX)
-                ),
-            }
-        )
+        return vol.Schema(fields)
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         current = dict(self.config_entry.options)
-        if user_input is not None:
-            # Settings only: what gets observed (domains, per-entity adds and
-            # mutes) is managed live in the PHIL9000 panel.
-            ai_on = bool(user_input.get(OPTION_AI_ENABLED, True))
-            self._core = {
-                "ai_enabled": ai_on,
-                "agent_id": current.get(OPTION_AGENT_ID),
-                "notify_entity": (user_input.get(OPTION_NOTIFY_ENTITY) or "").strip() or None,
-                "cooldown_default": int(
-                    user_input.get(OPTION_COOLDOWN_DEFAULT, DEFAULT_COOLDOWN_DEFAULT)
-                ),
-                "analysis_enabled": bool(current.get(OPTION_ANALYSIS_ENABLED, False)),
-                "analysis_days": int(current.get(OPTION_ANALYSIS_DAYS, DEFAULT_LOOKBACK_DAYS)),
-                "custom_prompt": current.get(OPTION_CUSTOM_PROMPT),
-            }
-            if ai_on:
-                return await self.async_step_ai()
-            # AI off: the LLM settings keep their stored values (untouched,
-            # ready for when AI comes back on); the runtime gates on the
-            # switch itself, so nothing else needs changing.
-            return self._save(self._core)
-
-        return self.async_show_form(
-            step_id="init", data_schema=self._core_schema(current), last_step=False
-        )
-
-    async def async_step_ai(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        current = dict(self.config_entry.options)
         if user_input is None:
-            return self.async_show_form(step_id="ai", data_schema=self._ai_schema(current))
+            self._show_ai = bool(current.get(OPTION_AI_ENABLED, True))
+            return self.async_show_form(step_id="init", data_schema=self._schema(current))
 
-        core = self._core or _CoreSettings(
-            ai_enabled=True,
+        # Settings only: what gets observed (domains, per-entity adds and
+        # mutes) is managed live in the PHIL9000 panel.
+        user_input = {**self._pending, **user_input}
+        ai_on = bool(user_input.get(OPTION_AI_ENABLED, True))
+        if ai_on and not self._show_ai:
+            # The switch was just flipped on: reveal the LLM fields on this
+            # same step, keeping everything typed so far. Nothing saves
+            # until the next Submit, so half-configured AI settings cannot
+            # land by accident.
+            self._show_ai = True
+            self._pending = dict(user_input)
+            return self.async_show_form(
+                step_id="init", data_schema=self._schema({**current, **user_input})
+            )
+
+        settings = _Settings(
+            ai_enabled=ai_on,
             agent_id=current.get(OPTION_AGENT_ID),
-            notify_entity=current.get(OPTION_NOTIFY_ENTITY),
-            cooldown_default=DEFAULT_COOLDOWN_DEFAULT,
+            notify_entity=(user_input.get(OPTION_NOTIFY_ENTITY) or "").strip() or None,
+            cooldown_default=int(user_input.get(OPTION_COOLDOWN_DEFAULT, DEFAULT_COOLDOWN_DEFAULT)),
             analysis_enabled=bool(current.get(OPTION_ANALYSIS_ENABLED, False)),
             analysis_days=int(current.get(OPTION_ANALYSIS_DAYS, DEFAULT_LOOKBACK_DAYS)),
             custom_prompt=current.get(OPTION_CUSTOM_PROMPT),
         )
-        template = (user_input.get(OPTION_CUSTOM_PROMPT) or "").strip() or None
-        if template is not None:
-            error = _validate_prompt_template(template)
-            if error:
-                return self.async_show_form(
-                    step_id="ai",
-                    data_schema=self._ai_schema({**current, **user_input}),
-                    errors={"base": error},
-                )
-        core["agent_id"] = (user_input.get(OPTION_AGENT_ID) or "").strip() or None
-        core["custom_prompt"] = template
-        core["analysis_enabled"] = bool(user_input.get(OPTION_ANALYSIS_ENABLED, False))
-        core["analysis_days"] = int(user_input.get(OPTION_ANALYSIS_DAYS, DEFAULT_LOOKBACK_DAYS))
-        return self._save(core)
+        if self._show_ai:
+            # With the LLM fields on screen their submitted values win —
+            # including when AI was switched off in this same Submit, since
+            # storing what the user could see is the honest outcome.
+            template = (user_input.get(OPTION_CUSTOM_PROMPT) or "").strip() or None
+            if template is not None:
+                error = _validate_prompt_template(template)
+                if error:
+                    return self.async_show_form(
+                        step_id="init",
+                        data_schema=self._schema({**current, **user_input}),
+                        errors={"base": error},
+                    )
+            settings["custom_prompt"] = template
+            settings["agent_id"] = (user_input.get(OPTION_AGENT_ID) or "").strip() or None
+            settings["analysis_enabled"] = bool(user_input.get(OPTION_ANALYSIS_ENABLED, False))
+            settings["analysis_days"] = int(
+                user_input.get(OPTION_ANALYSIS_DAYS, DEFAULT_LOOKBACK_DAYS)
+            )
+        # AI off: the LLM settings keep their stored values (untouched,
+        # ready for when AI comes back on); the runtime gates on the
+        # switch itself, so nothing else needs changing.
+        return self._save(settings)
 
-    def _save(self, settings: _CoreSettings) -> ConfigFlowResult:
+    def _save(self, settings: _Settings) -> ConfigFlowResult:
         return self.async_create_entry(
             title="",
             data={

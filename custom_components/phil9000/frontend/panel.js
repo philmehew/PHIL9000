@@ -12,6 +12,7 @@
  * phil9000/unmute_entity, phil9000/record_status, phil9000/record_mode,
  * phil9000/record_remove, phil9000/record_notes, phil9000/record_clear,
  * phil9000/record_propose, phil9000/record_refine, phil9000/record_save,
+ * phil9000/native_delete, phil9000/native_set_enabled,
  * phil9000/subscribe_recording); the panel refreshes on
  * phil9000_behaviour_detected.
  */
@@ -1050,9 +1051,19 @@ class Phil9000Panel extends HTMLElement {
     }
     if (this._refinedNote && this._refinedNote.id === r.id)
       parts.push(`<div class="lines">“${esc(this._refinedNote.text)}”</div>`);
+    const toggle =
+      r.in_ha && !r.missing && r.enabled !== null
+        ? `<button class="secondary" data-act="native-toggle" data-id="${esc(r.id)}" ${locked ? "disabled" : ""}
+            title="${
+              r.enabled
+                ? "Pause this automation — Home Assistant stops running it until you enable it again"
+                : "Resume this automation — Home Assistant will run it again"
+            }">${r.enabled ? "Disable" : "Enable"}</button>`
+        : "";
     parts.push(`<div class="row">
       <button class="secondary" data-act="beh-refine" data-id="${esc(r.id)}" ${locked ? "disabled" : ""}
         title="Rewrite the automation with the model — Create applies it">Refine</button>
+      ${toggle}
       <a class="secondary" href="/config/automation/edit/${encodeURIComponent(r.id)}"
         target="_blank" rel="noopener" title="Open this automation in Home Assistant">Open</a>
       <button class="danger" data-act="native-delete" data-id="${esc(r.id)}" ${locked ? "disabled" : ""}
@@ -1352,6 +1363,14 @@ class Phil9000Panel extends HTMLElement {
       const behaviour = this._behaviours.find((b) => b.id === id);
       if (!window.confirm(`Delete “${behaviour?.name || id}” permanently? This cannot be undone.`)) return undefined;
       return this._send({ type: "phil9000/delete_behaviour", behaviour_id: id });
+    }
+    if (act === "native-toggle") {
+      const row = (this._nativeAutomations || []).find((r) => r.id === id);
+      return this._send({
+        type: "phil9000/native_set_enabled",
+        automation_id: id,
+        enabled: row?.enabled === false,
+      });
     }
     if (act === "native-delete") {
       const row = (this._nativeAutomations || []).find((r) => r.id === id);

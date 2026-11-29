@@ -1057,6 +1057,67 @@ async def test_record_save_direct_builds_a_native_automation(
     assert len(calls) == 2
 
 
+# -- enable/disable from the panel ------------------------------------------------
+
+
+async def test_native_set_enabled_pauses_and_resumes(
+    hass: HomeAssistant, hass_ws_client, tmp_path
+) -> None:
+    """Disable stops the automation in HA (no runs); Enable resumes it."""
+    from homeassistant.setup import async_setup_component
+
+    from custom_components.phil9000.automation_writer import async_lookup_entity_id
+
+    calls = capture_calls(hass, "switch", "turn_on")
+    seed_behaviours(hass)
+    _native_env(hass, tmp_path)
+    assert await async_setup_component(hass, "automation", {"automation": []})
+    await hass.async_block_till_done()
+    await setup_entry(hass, data={CONF_ENTITIES: [OFFICE, KITCHEN, "switch.desk"]})
+    client = await hass_ws_client(hass)
+    assert (await _send(client, 3, {"type": "phil9000/record_clear"}))["success"] is True
+    await _record_morning_demo(hass, client, base=5)
+    out = await _send(client, 21, {"type": "phil9000/record_save", "direct": True})
+    assert out["success"] is True, out
+    automation_id = out["result"]["behaviour_id"]
+    entity_id = async_lookup_entity_id(hass, automation_id)
+    assert entity_id and hass.states.get(entity_id) is not None
+
+    out = await _send(
+        client,
+        30,
+        {"type": "phil9000/native_set_enabled", "automation_id": automation_id, "enabled": False},
+    )
+    assert out["success"] is True, out
+    assert out["result"]["enabled"] is False
+    paused = hass.states.get(entity_id)
+    assert paused is not None and paused.state == "off"
+
+    # Paused: the demonstration no longer runs the action.
+    _fire_state_changed(hass, OFFICE, "off", "on", datetime(2026, 11, 26, 18, 0, tzinfo=UTC))
+    await hass.async_block_till_done()
+    assert calls == []
+
+    out = await _send(
+        client,
+        31,
+        {"type": "phil9000/native_set_enabled", "automation_id": automation_id, "enabled": True},
+    )
+    assert out["success"] is True, out
+    assert out["result"]["enabled"] is True
+    _fire_state_changed(hass, OFFICE, "off", "on", datetime(2026, 11, 26, 18, 5, tzinfo=UTC))
+    await hass.async_block_till_done()
+    assert len(calls) == 1
+
+    # Unknown automations and HA-only automations are refused, not guessed.
+    out = await _send(
+        client,
+        32,
+        {"type": "phil9000/native_set_enabled", "automation_id": "rec-nope001", "enabled": False},
+    )
+    assert out["success"] is False and out["error"]["code"] == "not_found"
+
+
 # -- the user-typed name wins over derived/model names --------------------------
 
 
