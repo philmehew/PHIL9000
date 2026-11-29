@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.15.8 — 2026-11-29
+
+### Settings behave as labelled, and automations can be paused
+
+- **AI settings are visible when AI is on.** The settings form is back
+  to a single page with the LLM fields (agent, prompt, nightly
+  analysis) sitting right under the AI switch. With AI off they stay
+  hidden and your saved values wait for its return. Flipping AI on
+  mid-form reveals them on the same page before anything saves.
+- **Disable / Enable on every Recorded automation card.** Pauses the
+  automation in Home Assistant — the same switch HA’s own UI flips —
+  without deleting anything. Traces survive, the hit counter rests,
+  and it’s reversible from either side.
+
 ## v0.15.7 — 2026-11-29
 
 ### Recorded automations now count their hits
