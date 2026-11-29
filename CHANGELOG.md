@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.15.2 — 2026-11-29
+
+### Readable summaries for shorthand branch conditions
+
+- A proposal whose `choose` branches use HA's shorthand
+  (`conditions: "{{ … }}"` — one template instead of a list) no longer
+  prints forty “a condition” labels: the string is treated as the one
+  condition it is, and recognised branches still read
+  “when paused → light.turn_on …”. Cosmetic only — such proposals were
+  always valid and Create worked throughout.
+
 ## v0.15.1 — 2026-11-29
 
 ### The first live proposal now gets through Create
