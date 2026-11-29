@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.15.7 — 2026-11-29
+
+### Recorded automations now count their hits
+
+- Each card answers “does it actually happen?”: **“fired 4 times ·
+  last fired 2 minutes ago”**, or “has not fired yet”.
+- The count is PHIL9000’s own (Home Assistant keeps no total): it grows
+  with every run HA reports, persists across restarts, and carries
+  through Refines. Existing automations start counting from this
+  update — there is no older history to seed from.
+
 ## v0.15.6 — 2026-11-29
 
 ### Panel papercuts: overflow hints, buttons, and the click that never landed
