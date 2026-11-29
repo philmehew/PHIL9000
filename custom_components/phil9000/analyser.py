@@ -19,10 +19,10 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime
 from typing import Any
 
-from .models import Behaviour, BehaviourStatus, BehaviourStep
+from .models import Behaviour, BehaviourStatus, BehaviourStep, PatternEvidence, parse_time_or_none
 
 DEFAULT_LOOKBACK_DAYS = 7
 MAX_EVENTS_PER_ENTITY = 60
@@ -202,6 +202,10 @@ Rules:
   confirmed pattern has a genuinely different variant, propose it in "new".
 - Never re-propose or restate dismissed patterns, in whole or in variation.
 - A pattern needs 2 or more steps in a stable order; only use entities in the history.
+- A proposed pattern must actually recur: it has to appear at least twice in the
+  history you were given. Every proposal is replayed against the log afterwards,
+  and one the replay cannot find happening at all is dropped before the user
+  ever sees it — so only name a sequence you can point to on more than one day.
 - At most {cap} updates and {cap} new patterns; return empty lists only when the
   history genuinely shows no recurring multi-day routine.
 """
@@ -366,6 +370,7 @@ def parse_analysis_reply(
     text: str,
     existing: list[Behaviour] | None = None,
     allowed_entities: set[str] | None = None,
+    reserved_trigger_keys: set[str] | None = None,
 ) -> AnalysisResult:
     """Turn an LLM reply into refined candidates and validated new ones.
 
@@ -454,6 +459,15 @@ def parse_analysis_reply(
             # "restates" a dismissed pattern with shifted times or weekdays.
             dropped.append((name, f"restates the dismissed '{dismissed_steps[step_key]}'"))
             continue
+        # Cross-origin parity (decision E2): the nightly must not propose a
+        # chain the household already realised by demonstration — Home
+        # Assistant already runs it. Schedule-agnostic, so a shift in the
+        # model's guessed window still matches.
+        if reserved_trigger_keys and behaviour_trigger_key(behaviour) in reserved_trigger_keys:
+            dropped.append(
+                (name, "matches a routine you already recorded — Home Assistant runs it")
+            )
+            continue
         signature = behaviour.id.removeprefix(PROPOSAL_PREFIX)
         if signature in seen:
             dropped.append((name, "duplicates another behaviour in this household"))
@@ -482,13 +496,40 @@ def behaviour_signature(behaviour: Behaviour) -> str:
     return _signature(behaviour.steps, behaviour.weekdays, behaviour.time_start, behaviour.time_end)
 
 
-def _parse_hhmm(value: object) -> time | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return time.fromisoformat(value.strip())
-    except ValueError:
-        return None
+def evidence_signature(evidence: PatternEvidence) -> str:
+    """The tight dedup identity of any proposal's evidence (plan decision E2).
+
+    Hashes exactly like ``behaviour_signature``, so a learned candidate and a
+    demonstration with the same triggers *and* schedule dedup against each
+    other — one signature space for both origins.
+    """
+    return _signature(evidence.triggers, evidence.weekdays, evidence.time_start, evidence.time_end)
+
+
+def trigger_key_for_steps(steps: list[BehaviourStep]) -> str:
+    """The schedule-agnostic chain key: ordered ``(entity, to_state)`` sequence.
+
+    The cross-origin dedup key. A recorded demonstration's steps and a nightly
+    pattern's steps that represent the same chain produce the same key here,
+    even though their schedules differ — so neither origin re-proposes what the
+    other already realised.
+    """
+    parts = ";".join(f"{step.entity_id}={step.to_state}" for step in steps)
+    return hashlib.sha1(parts.encode("utf-8")).hexdigest()[:8]
+
+
+def behaviour_trigger_key(behaviour: Behaviour) -> str:
+    return trigger_key_for_steps(behaviour.steps)
+
+
+def evidence_trigger_key(evidence: PatternEvidence) -> str:
+    """The loose near-duplicate key: the ordered (entity, to_state) sequence.
+
+    Ignores gaps and schedule, so it catches the model restating the same
+    triggers with shifted windows — a real behaviour the nightly already
+    guards against — where the tight ``evidence_signature`` would differ.
+    """
+    return trigger_key_for_steps(evidence.triggers)
 
 
 def _to_behaviour(item: object) -> Behaviour | None:
@@ -526,8 +567,8 @@ def _to_behaviour(item: object) -> Behaviour | None:
                 weekdays.add(number)
 
     # Both time bounds or neither, so the engine's window stays coherent.
-    time_start = _parse_hhmm(item.get("time_start"))
-    time_end = _parse_hhmm(item.get("time_end"))
+    time_start = parse_time_or_none(item.get("time_start"))
+    time_end = parse_time_or_none(item.get("time_end"))
     if time_start is None or time_end is None:
         time_start = time_end = None
 

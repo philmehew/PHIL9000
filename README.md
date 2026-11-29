@@ -28,7 +28,8 @@ user's `config/`:
 - `tests/` — pure unit tests (run without Home Assistant) plus adapter smoke tests
   using `pytest-homeassistant-custom-component` (dev-only dependency).
 
-- `main.py` — standalone demo: replays a synthetic evening through the detection engine.
+- `main.py` — standalone demo: replays a synthetic week through the `support.replay`
+  audit (the deterministic history checker) and prints the real-vs-phantom verdict.
 
 Learned behaviours persist as **YAML** in `<HA config>/phil9000/behaviours.yaml` —
 user-editable and versionable. Observation data itself stays in HA's recorder.

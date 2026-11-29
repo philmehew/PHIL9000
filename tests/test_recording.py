@@ -15,15 +15,12 @@ from custom_components.phil9000.models import (
     BehaviourStatus,
     BehaviourStep,
 )
+from custom_components.phil9000.proposal import pattern_evidence_from_recording
 from custom_components.phil9000.recording import (
     RecordingSession,
-    apply_refined_definition,
     build_behaviour_refine_prompt,
-    build_recording_prompt,
-    direct_behaviour,
     is_actionable_capture,
     parse_automation_reply,
-    proposal_to_behaviour,
     refine_session_from_behaviour,
     state_to_action,
     suggest_native_name,
@@ -235,6 +232,47 @@ def test_from_dict_is_lenient() -> None:
     assert restored.started_at is None
 
 
+def test_load_keeps_newest_captures_when_over_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F2 regression: a session persisted over the cap reloads with its NEWEST
+    rows, not the oldest — the ones the user just demonstrated."""
+    monkeypatch.setattr(recording, "MAX_ITEMS_PER_MODE", 3)
+    raw = {
+        "triggers": [
+            {
+                "entity_id": f"sensor.s{index}",
+                "from_state": "off",
+                "to_state": "on",
+                "at": "2026-11-29T17:0" + str(index) + ":00+00:00",
+            }
+            for index in range(5)
+        ]
+    }
+    restored = RecordingSession.from_dict(raw)
+    assert [i.entity_id for i in restored.triggers] == ["sensor.s2", "sensor.s3", "sensor.s4"]
+
+
+def test_from_dict_coerces_naive_timestamps_to_utc() -> None:
+    """F3 regression: a hand-edited/legacy row with an offset-less timestamp
+    loads as UTC-aware (so astimezone / comparisons downstream never raise)."""
+    restored = RecordingSession.from_dict(
+        {
+            "started_at": "2026-11-29T17:00:00",  # naive
+            "triggers": [
+                {
+                    "entity_id": MOTION,
+                    "from_state": "off",
+                    "to_state": "on",
+                    "at": "2026-11-29T17:30:00",  # naive, no offset
+                }
+            ],
+        }
+    )
+    assert restored.started_at is not None and restored.started_at.tzinfo is UTC
+    assert restored.triggers[0].at.tzinfo is UTC
+    # re-serialising (to_dict calls .astimezone(UTC)) no longer raises on it.
+    assert restored.triggers[0].to_dict()["at"].endswith("+00:00")
+
+
 def test_clear_discards_everything() -> None:
     session = _session()
     session.clear()
@@ -242,41 +280,6 @@ def test_clear_discards_everything() -> None:
 
 
 # -- prompts ----------------------------------------------------------------
-
-
-def test_first_prompt_shows_the_demonstration() -> None:
-    session = _session()
-    prompt = build_recording_prompt(session, known=[])
-    assert MOTION in prompt
-    assert f"{DESK} off -> on" in prompt
-    assert "weekdays only" in prompt
-    assert "sensor.workbench_power" in prompt
-    # the gap between the two triggers is the model's cue for max_gap_seconds
-    assert "(+90s)" in prompt
-
-
-def test_refine_prompt_carries_proposal_conversation_and_request() -> None:
-    session = _session()
-    session.proposal = {"name": "Work starts", "steps": [{"entity_id": MOTION, "to_state": "on"}]}
-    session.add_turn("assistant", "I wired motion to the desk.")
-    prompt = build_recording_prompt(session, message="make it weekdays only", known=[])
-    assert "Work starts" in prompt
-    assert "make it weekdays only" in prompt
-    assert "I wired motion to the desk." in prompt
-    assert MOTION in prompt
-
-
-def test_recording_prompts_open_with_the_json_output_rule() -> None:
-    """HA's ai_task service wraps prompts in a "Home Assistant expert" system
-    message under which small models answer as a chatty analyst — a Qwen3-8B
-    agent wrote 1k+ tokens of "Let me analyze…" prose without any JSON. The
-    override in the user message (verified 3/3 against the live agent) makes
-    the same model reply with clean JSON."""
-    session = _session()
-    assert build_recording_prompt(session, known=[]).startswith(LLM_JSON_OUTPUT_RULE)
-    session.proposal = {"name": "Work starts"}
-    refine = build_recording_prompt(session, message="make it weekdays only", known=[])
-    assert refine.startswith(LLM_JSON_OUTPUT_RULE)
 
 
 def _created_recording() -> Behaviour:
@@ -338,39 +341,6 @@ def test_refine_session_guardrails_follow_the_behaviour() -> None:
         session,
     )
     assert stray is not None and stray.proposal is None
-
-
-def test_apply_refined_definition_keeps_identity_and_users_rename() -> None:
-    target = _created_recording()
-    target.custom_name = True  # the user renamed it in the panel
-    revised = proposal_to_behaviour(
-        {
-            "name": "Model Chosen Name",
-            "description": "Only on the weekend, and the lamp dims too.",
-            "steps": [
-                {"entity_id": "media_player.tv", "to_state": "paused", "max_gap_seconds": 90}
-            ],
-            "actions": [
-                {"domain": "light", "service": "turn_off", "entity_id": "light.big", "data": {}}
-            ],
-            "weekdays": [],
-            "time_start": None,
-            "cooldown_seconds": 120,
-        },
-        behaviour_id=target.id,
-    )
-    apply_refined_definition(target, revised)
-    assert target.id == "rec-abc123"  # identity intact
-    assert target.status is BehaviourStatus.CONFIRMED
-    assert target.name == "Front Room TV Pause Light"  # the user's rename wins
-    assert target.description == "Only on the weekend, and the lamp dims too."
-    assert target.steps[0].max_gap_seconds == 90
-    assert target.actions[0].service == "turn_off"
-    assert target.cooldown_seconds == 120
-    # Without a user rename, the model's name applies.
-    other = _created_recording()
-    apply_refined_definition(other, revised)
-    assert other.name == "Model Chosen Name"
 
 
 # -- native (HA automation) helpers ----------------------------------------------
@@ -483,14 +453,6 @@ def test_direct_native_build_pairs_a_toggle_demo() -> None:
     assert choose[0]["sequence"][0]["action"] == "light.turn_on"
     # Branches stay distinguishable even for any-change (press) captures.
     assert config["triggers"][0]["id"] == "t1"
-
-
-def test_known_behaviours_are_listed() -> None:
-    from custom_components.phil9000.seed import end_of_work_day
-
-    known = [end_of_work_day()]
-    prompt = build_recording_prompt(_session(), known=known)
-    assert "End of work day" in prompt
 
 
 # -- reply parsing -------------------------------------------------------------
@@ -682,21 +644,6 @@ def test_full_time_window_is_kept_as_hhmm() -> None:
 # -- creating the behaviour ------------------------------------------------
 
 
-def test_proposal_to_behaviour_is_confirmed_and_complete() -> None:
-    result = parse_automation_reply(
-        _reply(weekdays=[1, 2, 3, 4, 5], time_start="17:00", time_end="19:00"), _session()
-    )
-    assert result is not None and result.proposal is not None
-    behaviour = proposal_to_behaviour(result.proposal)
-    assert behaviour.id.startswith("rec-")
-    assert behaviour.status is BehaviourStatus.CONFIRMED
-    assert behaviour.confidence == 1.0
-    assert behaviour.weekdays == {1, 2, 3, 4, 5}
-    assert behaviour.time_start == datetime.strptime("17:00", "%H:%M").time()
-    assert behaviour.actions[0].entity_id == DESK
-    assert behaviour.cooldown_seconds == 3600
-
-
 def test_state_to_action_mappings() -> None:
     for entity_id, to_state, service in [
         ("light.x", "on", "turn_on"),
@@ -709,39 +656,33 @@ def test_state_to_action_mappings() -> None:
     assert state_to_action("input_select.x", "movie") is None
 
 
-def test_direct_behaviour_replays_the_demonstration() -> None:
+def test_direct_native_build_replays_the_demonstration() -> None:
+    from custom_components.phil9000.recording import direct_native_automation
+
     session = _session()
-    behaviour = direct_behaviour(session)
-    assert behaviour.status is BehaviourStatus.CONFIRMED
-    assert behaviour.name == "Recorded routine"
-    assert [s.entity_id for s in behaviour.steps] == [MOTION, "sensor.workbench_power"]
-    # observed gap 90s -> 180s with slack, within the sane band
-    assert behaviour.steps[1].max_gap_seconds == 180
-    assert behaviour.actions[0].domain == "switch"
-    assert behaviour.actions[0].service == "turn_on"
-    assert "weekdays only" in behaviour.description
+    config = direct_native_automation(session)
+    # every captured trigger becomes a state trigger, in order
+    assert [t["entity_id"] for t in config["triggers"]] == [MOTION, "sensor.workbench_power"]
+    assert any(a.get("action") == "switch.turn_on" for a in config["actions"])
 
 
-def test_direct_behaviour_points_at_the_llm_when_needed() -> None:
+def test_direct_native_build_refuses_an_unreplayable_demo() -> None:
+    from custom_components.phil9000.recording import direct_native_automation
+
     session = _session()
     session.actions = []
     session.capture(
         "action",
         "input_select.mode",
         "idle",
-        "movie",
+        "movie",  # no mechanical service turns an input_select to "movie"
         datetime(2026, 11, 25, 18, 2, tzinfo=UTC),
     )
-    with pytest.raises(ValueError, match="LLM agent"):
-        direct_behaviour(session)
+    with pytest.raises(ValueError, match="no actions"):
+        direct_native_automation(session)
 
-    empty = RecordingSession()
-    with pytest.raises(ValueError, match="trigger"):
-        direct_behaviour(empty)
-    triggers_only = RecordingSession()
-    triggers_only.capture("trigger", MOTION, "off", "on", datetime(2026, 11, 25, tzinfo=UTC))
-    with pytest.raises(ValueError, match="action"):
-        direct_behaviour(triggers_only)
+    with pytest.raises(ValueError, match="no triggers"):
+        direct_native_automation(RecordingSession())
 
 
 # -- any-change steps (input_button helpers, change-only sensors) --------------
@@ -795,10 +736,10 @@ def test_parser_forces_press_timestamps_to_any_change() -> None:
     assert any("any-change" in w for w in result.warnings)
 
 
-def test_direct_behaviour_wildcards_press_triggers() -> None:
-    behaviour = direct_behaviour(_press_session())
-    assert behaviour.steps[0].entity_id == PRESS
-    assert behaviour.steps[0].to_state == "*"
+def test_press_timestamp_becomes_any_change_in_evidence() -> None:
+    evidence = pattern_evidence_from_recording(_press_session())
+    assert evidence.triggers[0].entity_id == PRESS
+    assert evidence.triggers[0].to_state == "*"  # a press timestamp never recurs exactly
 
 
 def test_input_button_action_maps_to_press() -> None:
@@ -824,17 +765,11 @@ def _press_event_session() -> RecordingSession:
     return session
 
 
-def test_event_captures_read_as_presses_in_the_prompt() -> None:
-    prompt = build_recording_prompt(_press_event_session(), known=[])
-    assert "event.bedside_button fired toggle" in prompt
-    assert "None -> toggle" not in prompt
-
-
 def test_press_steps_stay_exact_not_wildcards() -> None:
     # Event types repeat by design: "toggle" is the right to_state forever.
-    behaviour = direct_behaviour(_press_event_session())
-    assert behaviour.steps[0].entity_id == "event.bedside_button"
-    assert behaviour.steps[0].to_state == "toggle"
+    evidence = pattern_evidence_from_recording(_press_event_session())
+    assert evidence.triggers[0].entity_id == "event.bedside_button"
+    assert evidence.triggers[0].to_state == "toggle"
 
 
 def test_parser_keeps_exact_event_types() -> None:
@@ -901,19 +836,6 @@ def test_clear_kind_empties_one_bucket_without_touching_the_rest() -> None:
 
 
 # -- proposals live in the behaviours list as stable candidates --------------
-
-
-def test_proposal_to_behaviour_keeps_a_given_id() -> None:
-    """Refines and list-confirmations must rewrite the same candidate."""
-    proposal: dict = {
-        "name": "Evening handoff",
-        "steps": [{"entity_id": DESK, "to_state": "on"}],
-        "actions": [],
-    }
-    assert proposal_to_behaviour(proposal, behaviour_id="rec-fixed").id == "rec-fixed"
-    fresh = proposal_to_behaviour(proposal)
-    assert fresh.id.startswith("rec-") and fresh.id != "rec-fixed"
-    assert fresh.status.value == "confirmed"  # save path stays confirmed
 
 
 def test_session_persists_the_pending_candidate_id() -> None:

@@ -1,5 +1,12 @@
 # PHIL9000 — MVP Plan
 
+> **Historical.** This is the original MVP plan and describes the early
+> architecture. The live runtime detection engine described here was retired in
+> v0.17.0 (the `phil9000_behaviour_detected` event with it); PHIL9000 now
+> realizes confirmed behaviours as **native Home Assistant automations**, so
+> Home Assistant runs them deterministically. See
+> `docs/unified-proposal-pipeline.md` for the current design.
+
 ## Goal of the MVP
 
 Ship a working Home Assistant integration that: **observes entity events, detects a simple but real

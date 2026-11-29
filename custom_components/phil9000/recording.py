@@ -21,13 +21,19 @@ import json
 import re
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime
 from typing import Any
 
 import yaml
 
 from .analyser import LLM_JSON_OUTPUT_RULE, extract_reply_json
-from .models import Behaviour, BehaviourAction, BehaviourStatus, BehaviourStep
+from .models import (
+    Behaviour,
+    BehaviourAction,
+    action_to_script_call,
+    ensure_utc,
+    parse_time_or_none,
+)
 from .subscriptions import is_valid_entity_id
 
 MODES = frozenset({"trigger", "action"})
@@ -43,6 +49,18 @@ _NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 # to_state wildcard: match any new state (entities whose state never repeats).
 ANY_CHANGE = "*"
+
+
+def normalise_press_state(to_state: str) -> str:
+    """Canonical to_state used for evidence, keys and the direct build.
+
+    An empty state or a press timestamp never recurs as an exact match, so both
+    are treated as any-change. Every discovery route uses THIS function so a
+    demonstration and a learned pattern built from the same presses land on the
+    same signature/trigger key (the one signature space, decision E2).
+    """
+    return ANY_CHANGE if (not to_state or _looks_like_timestamp(to_state)) else to_state
+
 
 # Domains that only *sense* the world (or are press streams). A change here
 # is never a demonstration of an action: nobody replays "temperature was
@@ -115,7 +133,7 @@ class RecordedItem:
             entity_id=str(data["entity_id"]),
             from_state=data.get("from_state"),
             to_state=str(data["to_state"]),
-            at=datetime.fromisoformat(str(data["at"])),
+            at=ensure_utc(datetime.fromisoformat(str(data["at"]))),
             item_id=str(data.get("item_id") or uuid.uuid4().hex[:8]),
         )
 
@@ -231,7 +249,7 @@ class RecordingSession:
         started = data.get("started_at")
         if isinstance(started, str):
             try:
-                session.started_at = datetime.fromisoformat(started)
+                session.started_at = ensure_utc(datetime.fromisoformat(started))
             except ValueError:
                 session.started_at = None
         session.notes = str(data.get("notes") or "")
@@ -250,7 +268,11 @@ class RecordingSession:
             raw = data.get(key)
             if not isinstance(raw, list):
                 continue
-            for item in raw[:MAX_ITEMS_PER_MODE]:
+            # Keep the NEWEST captures, matching live capture (add() drops the
+            # oldest): a session persisted over the cap then reloaded (HA
+            # restart mid-demonstration) must not discard the rows the user has
+            # most recently demonstrated.
+            for item in raw[-MAX_ITEMS_PER_MODE:]:
                 if not isinstance(item, dict) or not item.get("entity_id") or not item.get("at"):
                     continue
                 try:
@@ -283,125 +305,6 @@ def _format_items(items: list[RecordedItem]) -> str:
         previous = item.at
     return "\n".join(lines)
 
-
-def _format_known(known: list[Behaviour]) -> str:
-    if not known:
-        return "(none)"
-    return "\n".join(f"- {b.name} [{b.status.value}]" for b in known)
-
-
-RECORD_REPLY_SCHEMA: dict[str, Any] = {
-    # Documents the reply contract the prompt asks for and the parser
-    # enforces — same treatment as analyser.ANALYSIS_REPLY_SCHEMA: handed to
-    # ai_task structured output only once Home Assistant's serializer bug is
-    # fixed (see analysis._async_call_ai_task_agent).
-    "type": "object",
-    "properties": {
-        "name": {"type": "string", "minLength": 1},
-        "description": {"type": "string"},
-        "steps": {
-            "type": "array",
-            "minItems": 1,
-            "items": {
-                "type": "object",
-                "properties": {
-                    "entity_id": {"type": "string", "minLength": 3},
-                    "to_state": {"type": "string", "minLength": 1},
-                    "max_gap_seconds": {"type": "integer", "minimum": 5, "maximum": 86400},
-                },
-                "required": ["entity_id", "to_state"],
-            },
-        },
-        "weekdays": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 7}},
-        "time_start": {"type": "string", "description": "HH:MM UTC"},
-        "time_end": {"type": "string", "description": "HH:MM UTC"},
-        "cooldown_seconds": {"type": "integer", "minimum": 30, "maximum": 86400},
-        "actions": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "domain": {"type": "string", "minLength": 1},
-                    "service": {"type": "string", "minLength": 1},
-                    "entity_id": {"type": "string"},
-                    "data": {"type": "object"},
-                },
-                "required": ["domain", "service"],
-            },
-        },
-        "reply": {"type": "string", "description": "one or two sentences to the user"},
-    },
-    "required": ["name", "steps", "actions"],
-}
-
-RECORD_PROMPT_TEMPLATE = """You are a smart-home automation designer. The user taught PHIL9000 \
-a rule by demonstration: they recorded the household events that mark the situation (the \
-TRIGGERS), then performed the changes the automation should later replay (the ACTIONS). \
-Turn this one demonstration into the automation the user most likely means.
-
-Recorded TRIGGERS, in the order they happened (times UTC; "+Ns" is the gap since the \
-previous trigger). "event.*" entities are buttons/remotes: "fired <type>" is one \
-press — keep the type as the exact to_state (presses repeat, unlike timestamps):
-{triggers}
-
-Recorded ACTIONS — state changes the user caused, which the automation must reproduce:
-{actions}
-
-User notes about what they meant:
-{notes}
-
-Behaviours this household already knows (name [status]) — do not duplicate one:
-{known}
-
-Decide the sensible generalisation:
-- "steps" are the triggers: use ONLY the recorded trigger entities with their recorded \
-target states, in the order that best detects the situation. Where a recorded new state \
-is a press timestamp or otherwise never repeats (an input_button helper), use \
-"to_state": "*" — any change.
-- "max_gap_seconds": the observed gap with room to breathe (usually 2-4x, minimum 60).
-- "weekdays" (ISO 1=Mon..7=Sun) and "time_start"/"time_end" ("HH:MM" UTC): set them only \
-when the demo or notes clearly imply a schedule (an evening demo with lights-on suggests \
-a night window); leave weekdays empty and times unset when the rule should work any time. \
-The user's notes outrank your guesses.
-- "actions": one entry per recorded action, expressed as the Home Assistant service call \
-that produces that state (a light going off to on is light.turn_on), enriched with "data" \
-when the notes ask for it (brightness, volume, message...). Add an entity that was not \
-recorded only when a note explicitly asks for it.
-- "cooldown_seconds": how close two runs may be (default 3600).
-
-Reply with ONLY a JSON object (no prose, no code fences):
-{{"name": "short human name", "description": "one sentence of what the automation does", \
-"steps": [{{"entity_id": "...", "to_state": "...", "max_gap_seconds": 600}}], \
-"weekdays": [], "time_start": "HH:MM", "time_end": "HH:MM", "cooldown_seconds": 3600, \
-"actions": [{{"domain": "light", "service": "turn_on", "entity_id": "light.example", \
-"data": {{}}}}], "reply": "one or two sentences to the user: what you built, and anything \
-the notes asked for that you could not express"}}
-"""
-
-RECORD_REFINE_TEMPLATE = """You are a smart-home automation designer. The user recorded a \
-demonstration (TRIGGERS + ACTIONS) and you previously proposed this automation:
-{proposal}
-
-The demonstration again, for reference (times UTC):
-{triggers}
-
-Actions the user performed:
-{actions}
-
-User notes:
-{notes}
-
-Conversation so far:
-{conversation}
-
-The user now says:
-{message}
-
-Apply the request and return the FULL revised automation — same shape as before, steps \
-may still only use the recorded trigger entities. The user's latest message outranks \
-everything. Reply with ONLY a JSON object (no prose, no code fences), including a "reply" \
-field: one or two sentences telling the user what you changed.
-"""
 
 RECORDED_REFINE_TEMPLATE = """You are a smart-home automation designer. The user wants to change \
 an automation they created in PHIL9000 by demonstration:
@@ -833,12 +736,7 @@ def direct_native_automation(session: RecordingSession) -> dict[str, Any]:
         action = state_to_action(item.entity_id, item.to_state)
         if action is None:
             return None
-        entry: dict[str, Any] = {"action": f"{action.domain}.{action.service}"}
-        if action.entity_id:
-            entry["target"] = {"entity_id": action.entity_id}
-        if action.data:
-            entry["data"] = dict(action.data)
-        return entry
+        return action_to_script_call(action)
 
     buckets: list[list[dict[str, Any]]] = [[] for _ in session.triggers]
     for item in session.actions:
@@ -888,32 +786,6 @@ def direct_native_automation(session: RecordingSession) -> dict[str, Any]:
     return {"triggers": triggers, "actions": actions, "mode": "single"}
 
 
-def build_recording_prompt(
-    session: RecordingSession,
-    *,
-    message: str | None = None,
-    known: list[Behaviour] | None = None,
-) -> str:
-    """Prompt for a first proposal (message=None) or a refinement turn."""
-    parts = {
-        "triggers": _format_items(session.triggers),
-        "actions": _format_items(session.actions),
-        "notes": session.notes.strip() or "(none)",
-        "known": _format_known(list(known or ())),
-    }
-    if message is None:
-        return LLM_JSON_OUTPUT_RULE + RECORD_PROMPT_TEMPLATE.format(**parts)
-    conversation = (
-        "\n".join(f"{turn['role']}: {turn['text']}" for turn in session.conversation) or "(none)"
-    )
-    return LLM_JSON_OUTPUT_RULE + RECORD_REFINE_TEMPLATE.format(
-        proposal=json.dumps(session.proposal or {}, indent=1),
-        conversation=conversation,
-        message=message.strip(),
-        **parts,
-    )
-
-
 def build_behaviour_refine_prompt(behaviour: Behaviour, message: str) -> str:
     """Prompt to apply the user's wording to an already-created automation.
 
@@ -941,15 +813,6 @@ class ProposalResult:
     proposal: dict[str, Any] | None = None
     dropped: list[tuple[str, str]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
-
-
-def _parse_hhmm(value: object) -> time | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return time.fromisoformat(value.strip())
-    except ValueError:
-        return None
 
 
 def _clamp_int(value: object, *, default: int, low: int, high: int) -> int:
@@ -1062,8 +925,8 @@ def parse_automation_reply(text: str, session: RecordingSession) -> ProposalResu
             result.warnings.append(f"{label} targets {entity_id}, which was not recorded")
         actions.append({"domain": domain, "service": service, "entity_id": entity_id, "data": data})
 
-    time_start = _parse_hhmm(payload.get("time_start"))
-    time_end = _parse_hhmm(payload.get("time_end"))
+    time_start = parse_time_or_none(payload.get("time_start"))
+    time_end = parse_time_or_none(payload.get("time_end"))
     if time_start is None or time_end is None:
         time_start = time_end = None
 
@@ -1129,46 +992,6 @@ def parse_automation_reply(text: str, session: RecordingSession) -> ProposalResu
 # -- creating the behaviour ------------------------------------------------------
 
 
-def proposal_to_behaviour(proposal: dict[str, Any], behaviour_id: str | None = None) -> Behaviour:
-    """Build the behaviour the user creates from a recording proposal.
-
-    ``behaviour_id`` keeps a pending candidate's identity across refines and
-    when confirming it from the behaviour list; None mints a fresh id.
-    """
-    steps = [
-        BehaviourStep(
-            entity_id=step["entity_id"],
-            to_state=step["to_state"],
-            max_gap_seconds=_clamp_int(step.get("max_gap_seconds"), default=300, low=5, high=86400),
-        )
-        for step in proposal.get("steps", [])
-    ]
-    actions = [
-        BehaviourAction(
-            domain=action["domain"],
-            service=action["service"],
-            entity_id=action.get("entity_id", ""),
-            data=dict(action.get("data") or {}),
-        )
-        for action in proposal.get("actions", [])
-    ]
-    return Behaviour(
-        id=behaviour_id or f"{BEHAVIOUR_ID_PREFIX}{uuid.uuid4().hex[:12]}",
-        name=str(proposal.get("name") or "Recorded routine")[:120],
-        description=str(proposal.get("description") or ""),
-        steps=steps,
-        actions=actions,
-        weekdays=set(int(day) for day in proposal.get("weekdays") or []),
-        time_start=_parse_hhmm(proposal.get("time_start")),
-        time_end=_parse_hhmm(proposal.get("time_end")),
-        confidence=1.0,
-        status=BehaviourStatus.CONFIRMED,
-        cooldown_seconds=_clamp_int(
-            proposal.get("cooldown_seconds"), default=3600, low=30, high=86400
-        ),
-    )
-
-
 def behaviour_definition_json(behaviour: Behaviour) -> dict[str, Any]:
     """Render an existing behaviour as the proposal JSON the prompts edit."""
     return {
@@ -1221,27 +1044,6 @@ def refine_session_from_behaviour(behaviour: Behaviour) -> RecordingSession:
     return session
 
 
-def apply_refined_definition(target: Behaviour, revised: Behaviour) -> None:
-    """Copy the LLM's revised definition onto a created automation.
-
-    Unlike the nightly ``_apply_update`` (candidates only, actions
-    user-owned), this is for automations the user confirmed from a
-    recording: the demonstration is theirs, so the model owns the whole
-    definition — steps, actions, timing, cooldown. The user's rename
-    (custom_name) still wins.
-    """
-    target.steps = revised.steps
-    target.actions = revised.actions
-    target.weekdays = revised.weekdays
-    target.time_start = revised.time_start
-    target.time_end = revised.time_end
-    target.cooldown_seconds = revised.cooldown_seconds
-    if not target.custom_name and revised.name:
-        target.name = revised.name
-    if revised.description:
-        target.description = revised.description
-
-
 # States whose replay needs a per-domain service name (everything else maps to
 # turn_on/turn_off). The direct (no-LLM) save handles only what can be derived
 # mechanically; anything fancier is the Propose button's job.
@@ -1274,57 +1076,3 @@ def state_to_action(entity_id: str, to_state: str) -> BehaviourAction | None:
     if service is None:
         return None
     return BehaviourAction(domain=domain, service=service, entity_id=entity_id)
-
-
-def direct_behaviour(session: RecordingSession) -> Behaviour:
-    """No-LLM conversion: recorded triggers→steps (observed gaps), actions→services.
-
-    Raises ValueError naming what cannot be replayed mechanically, so the
-    panel can point the user at Propose instead.
-    """
-    if not session.triggers:
-        raise ValueError("record at least one trigger first")
-    problems = [
-        f"{item.entity_id} → {item.to_state!r}"
-        for item in session.actions
-        if state_to_action(item.entity_id, item.to_state) is None
-    ]
-    if problems:
-        raise ValueError(
-            "cannot replay "
-            + ", ".join(problems)
-            + " mechanically — connect an LLM agent in PHIL9000's settings to "
-            "generalise this recording"
-        )
-    if not session.actions:
-        raise ValueError(
-            "record at least one action first (or connect an LLM agent to use Propose)"
-        )
-
-    steps: list[BehaviourStep] = []
-    previous: datetime | None = None
-    for item in session.triggers:
-        if previous is None:
-            gap = 300  # the engine ignores the first step's gap
-        else:
-            observed = round((item.at - previous).total_seconds())
-            gap = max(60, min(observed * 2, 3600))  # the observed rhythm, with slack
-        # Press-timestamp states never recur: record them as any-change.
-        to_state = ANY_CHANGE if _looks_like_timestamp(item.to_state) else item.to_state
-        steps.append(
-            BehaviourStep(entity_id=item.entity_id, to_state=to_state, max_gap_seconds=gap)
-        )
-        previous = item.at
-
-    actions = [state_to_action(item.entity_id, item.to_state) for item in session.actions]
-    trail = " → ".join(f"{s.entity_id}={s.to_state}" for s in steps)
-    notes = session.notes.strip()
-    return Behaviour(
-        id=f"{BEHAVIOUR_ID_PREFIX}{uuid.uuid4().hex[:12]}",
-        name="Recorded routine",
-        description=(f"Recorded: {trail}" + (f". Notes: {notes}" if notes else ""))[:500],
-        steps=steps,
-        actions=[action for action in actions if action is not None],
-        confidence=1.0,
-        status=BehaviourStatus.CONFIRMED,
-    )

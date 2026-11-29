@@ -15,6 +15,7 @@ import pytest
 from homeassistant.core import HomeAssistant, SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
 
+from custom_components.phil9000 import analysis
 from custom_components.phil9000.analyser import LLM_JSON_OUTPUT_RULE
 from custom_components.phil9000.analysis import (
     AnalysisUnavailableError,
@@ -31,13 +32,20 @@ from custom_components.phil9000.const import (
     OPTION_NOTIFY_ENTITY,
     SERVICE_RUN_ANALYSIS,
 )
-from custom_components.phil9000.models import BehaviourStatus
+from custom_components.phil9000.models import (
+    Behaviour,
+    BehaviourAction,
+    BehaviourStatus,
+    BehaviourStep,
+    NativeAutomationRecord,
+)
 from custom_components.phil9000.seed import end_of_work_day
 from tests.helpers import (
     KITCHEN,
     OFFICE,
     capture_calls,
     native_env,
+    native_rows,
     reload_behaviours,
     seed_behaviours,
     setup_entry,
@@ -145,7 +153,278 @@ async def test_run_analysis_refines_candidate_and_persists(hass: HomeAssistant) 
     assert refined.name == "Work's done"
     assert refined.steps[1].max_gap_seconds == 180
     assert refined.status.value == "candidate"
-    assert refined.occurrences == 2  # the engine's tally is untouched
+    # The support audit (E5) replaces the engine's running tally with the
+    # audited count replayed from this run's history: the refined OFFICE-off →
+    # kitchen-on sequence appears once in _fake_history.
+    assert refined.occurrences == 1
+    # On-demand (plan E4): the nightly stores the refinement as evidence only;
+    # no draft is authored until the user presses ✨ Propose.
+    assert refined.draft is None
+
+
+async def test_run_analysis_stores_new_candidate_without_draft(hass: HomeAssistant) -> None:
+    """On-demand (plan E4): a discovered pattern persists as evidence with NO
+    automation draft — it becomes a proposal only when ✨ Propose authors one."""
+    seed_behaviours(hass)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+
+    await async_run_analysis(
+        hass, entry, runtime, history_provider=_fake_history, agent_call=FakeAgent()
+    )
+    proposed = next(b for b in reload_behaviours(hass) if b.name == "Evening handoff")
+    assert proposed.draft is None
+    assert proposed.draft_authored_by is None
+    # the discovered pattern itself is stored for review and later authoring
+    assert [s.entity_id for s in proposed.steps] == [OFFICE, KITCHEN]
+    assert proposed.status is BehaviourStatus.CANDIDATE
+    # E5: the audit replayed it once against _fake_history, so it survived as a
+    # supported candidate with the audited count (phantoms are dropped instead).
+    assert proposed.occurrences == 1
+
+
+async def test_run_analysis_drops_phantom_with_no_support(hass: HomeAssistant) -> None:
+    """E5: a pattern the model invents that the recorded history never shows
+    (the replay matches zero times) is dropped — a phantom never reaches the
+    panel. The drop is logged so the run is not silently empty."""
+    seed_behaviours(hass)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.analysis_log.clear()
+
+    # OFFICE off then kitchen on, but the history has the entities the wrong way
+    # round (kitchen never goes on after the office goes off) → zero support.
+    phantom = {
+        "name": "Phantom",
+        "description": "Kitchen off then office on.",
+        "steps": [
+            {"entity_id": KITCHEN, "to_state": "off"},
+            {"entity_id": OFFICE, "to_state": "on", "max_gap_seconds": 120},
+        ],
+    }
+    reply = f"```json\n{json.dumps([phantom])}\n```"
+    summary = await async_run_analysis(
+        hass, entry, runtime, history_provider=_fake_history, agent_call=FakeAgent(reply)
+    )
+    assert summary == {"refined": [], "new": []}
+    assert [b for b in reload_behaviours(hass) if b.name == "Phantom"] == []
+    messages = [e["message"] for e in runtime.analysis_log]
+    assert any("Phantom" in m and "seen 0 times" in m for m in messages)
+
+
+async def test_nightly_wont_repropose_a_recorded_chain(hass: HomeAssistant, tmp_path) -> None:
+    """F1 cross-origin parity (decision E2): a chain the household already
+    realised by demonstration is reserved, so the nightly drops the model's
+    re-statement of it instead of proposing a duplicate of a live automation."""
+    native_env(hass, tmp_path)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.analysis_log.clear()
+    # A created RECORDED automation whose demo carries the office-off → kitchen-on
+    # chain (no kind key — a recording demo, not a learned pattern demo).
+    await runtime.async_upsert_native(
+        hass,
+        NativeAutomationRecord(
+            id="rec-existing",
+            name="Recorded handoff",
+            source="recorded",
+            demo={
+                "triggers": [
+                    {
+                        "entity_id": OFFICE,
+                        "from_state": "on",
+                        "to_state": "off",
+                        "at": "2026-11-20T17:30:00+00:00",
+                    },
+                    {
+                        "entity_id": KITCHEN,
+                        "from_state": "off",
+                        "to_state": "on",
+                        "at": "2026-11-20T17:32:00+00:00",
+                    },
+                ],
+                "actions": [],
+                "notes": "",
+                "entities": [OFFICE, KITCHEN],
+            },
+        ),
+    )
+    # The default reply proposes exactly that chain ("Evening handoff").
+    summary = await async_run_analysis(
+        hass,
+        entry,
+        runtime,
+        history_provider=_fake_history,
+        agent_call=FakeAgent(),
+        notify=False,
+    )
+    assert summary == {"refined": [], "new": []}
+    assert [b for b in reload_behaviours(hass) if b.name == "Evening handoff"] == []
+    messages = [e["message"] for e in runtime.analysis_log]
+    assert any("already recorded" in m for m in messages)
+
+
+async def test_run_analysis_stores_uncompilable_pattern(hass: HomeAssistant) -> None:
+    """E5 keeps the on-demand promise: a *supported* pattern the deterministic
+    compiler would later refuse (a same-entity toggle) is still stored as
+    evidence with no draft — nothing is eaten at discovery for being hard to
+    express, only phantoms with no support are dropped. The refusal happens at
+    Propose time."""
+    seed_behaviours(hass)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+
+    # History where the office really does flip on→off within 60s once, so the
+    # audit supports the pattern and only the compiler (not the audit) objects.
+    async def toggle_history():
+        day = datetime(2026, 11, 23, tzinfo=UTC)
+        return {OFFICE: [(day.replace(hour=10), "on"), (day.replace(hour=10, minute=1), "off")]}
+
+    toggle = {
+        "name": "Toggle pair",
+        "description": "Office on then off again.",
+        "steps": [
+            {"entity_id": OFFICE, "to_state": "on"},
+            {"entity_id": OFFICE, "to_state": "off", "max_gap_seconds": 60},
+        ],
+    }
+    reply = f"```json\n{json.dumps([toggle])}\n```"
+    summary = await async_run_analysis(
+        hass, entry, runtime, history_provider=toggle_history, agent_call=FakeAgent(reply)
+    )
+    assert summary == {"refined": [], "new": ["Toggle pair"]}
+    stored = next(b for b in reload_behaviours(hass) if b.name == "Toggle pair")
+    assert stored.occurrences == 1  # audited: supported once
+    assert stored.draft is None
+
+
+async def test_run_analysis_applies_refinement_as_evidence(hass: HomeAssistant) -> None:
+    """On-demand: a refinement updates the stored pattern in place and stays
+    draftless — there is no compiler gate at discovery any more, so even a
+    shape the deterministic build would refuse is accepted as evidence and
+    decided at Propose time."""
+    candidate = end_of_work_day(status=BehaviourStatus.CANDIDATE)
+    seed_behaviours(hass, candidate)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+
+    good = {
+        "id": "end_of_work_day",
+        "name": "End of work day",
+        "description": "Office off then kitchen on.",
+        "steps": [
+            {"entity_id": OFFICE, "to_state": "off"},
+            {"entity_id": KITCHEN, "to_state": "on", "max_gap_seconds": 180},
+        ],
+    }
+    await async_run_analysis(
+        hass,
+        entry,
+        runtime,
+        history_provider=_fake_history,
+        agent_call=FakeAgent(json.dumps({"updates": [good], "new": []})),
+    )
+    after_good = reload_behaviours(hass)[0]
+    assert after_good.steps[1].max_gap_seconds == 180
+    assert after_good.draft is None
+
+    # A restatement as a same-entity toggle is now accepted (no compile gate).
+    bad = {
+        "id": "end_of_work_day",
+        "name": "Work's done?",
+        "description": "Office on then off.",
+        "steps": [
+            {"entity_id": OFFICE, "to_state": "on"},
+            {"entity_id": OFFICE, "to_state": "off", "max_gap_seconds": 60},
+        ],
+    }
+    summary = await async_run_analysis(
+        hass,
+        entry,
+        runtime,
+        history_provider=_fake_history,
+        agent_call=FakeAgent(json.dumps({"updates": [bad], "new": []})),
+    )
+    assert summary == {"refined": ["Work's done?"], "new": []}
+    after = reload_behaviours(hass)[0]
+    assert after.name == "Work's done?"
+    assert [s.to_state for s in after.steps] == ["on", "off"]
+    assert after.draft is None
+
+
+async def test_run_analysis_ages_out_unseen_candidate(hass: HomeAssistant) -> None:
+    """E6 end-to-end: a stored candidate the history stops supporting ages one
+    run per night and auto-dismisses at the limit — without the model even
+    mentioning it — and the dismissal persists."""
+    ghost = Behaviour(
+        id="ghost",
+        name="Ghost rhythm",
+        steps=[
+            BehaviourStep(KITCHEN, "off"),  # never goes off in _fake_history
+            BehaviourStep(OFFICE, "on", max_gap_seconds=120),
+        ],
+        status=BehaviourStatus.CANDIDATE,
+    )
+    seed_behaviours(hass, ghost)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    agent = FakeAgent(json.dumps({"updates": [], "new": []}))  # model says nothing
+
+    for run in range(3):
+        await async_run_analysis(
+            hass, entry, runtime, history_provider=_fake_history, agent_call=agent
+        )
+        row = next(b for b in reload_behaviours(hass) if b.id == "ghost")
+        if run < 2:
+            assert row.status is BehaviourStatus.CANDIDATE
+            assert row.empty_runs == run + 1
+        else:
+            assert row.status is BehaviourStatus.DISMISSED
+
+
+async def test_run_analysis_flags_created_automation_missing_runs(
+    hass: HomeAssistant, tmp_path
+) -> None:
+    """E6 end-to-end: a created learned automation that has fired far less than
+    its pattern recurs in history gets a persisted "press Refine" note and an
+    Analysis-log line — without the live automation being touched."""
+    native_env(hass, tmp_path)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    await runtime.async_upsert_native(
+        hass,
+        NativeAutomationRecord(
+            id="learned-1",
+            name="End of work day",
+            source="learned",
+            hits=0,  # never fired in Home Assistant
+            demo={
+                "kind": "pattern",
+                "pattern": end_of_work_day().to_dict(),
+                "occurrences_at_creation": 2,
+            },
+        ),
+    )
+    runtime.analysis_log.clear()
+
+    async def two_day_history():
+        hist: dict = {OFFICE: [], KITCHEN: []}
+        for day in (datetime(2026, 11, 23, tzinfo=UTC), datetime(2026, 11, 24, tzinfo=UTC)):
+            hist[OFFICE] += [(day.replace(hour=8), "on"), (day.replace(hour=17, minute=30), "off")]
+            hist[KITCHEN] += [(day.replace(hour=17, minute=32), "on")]
+        return hist
+
+    await async_run_analysis(
+        hass,
+        entry,
+        runtime,
+        history_provider=two_day_history,
+        agent_call=FakeAgent(json.dumps({"updates": [], "new": []})),
+    )
+    row = next(r for r in native_rows(hass) if r.id == "learned-1")
+    assert "seen 2×" in row.feedback and "fired 0" in row.feedback and "Refine" in row.feedback
+    messages = [e["message"] for e in runtime.analysis_log]
+    assert any("missing runs" in m for m in messages)
 
 
 async def test_run_analysis_refuses_concurrent_runs(hass: HomeAssistant) -> None:
@@ -684,21 +963,19 @@ async def test_recording_propose_two_bad_replies_fail_with_evidence(
 
 def _seed_confirmed_recording(runtime, behaviour_id: str = "rec-refine01") -> str:
     """Add a confirmed recorded automation straight to the engine."""
-    from custom_components.phil9000.recording import proposal_to_behaviour
-
-    behaviour = proposal_to_behaviour(
-        {
-            "name": "Front Room TV Pause Light",
-            "description": "Light follows the TV.",
-            "steps": [
-                {"entity_id": OFFICE, "to_state": "on", "max_gap_seconds": 300},
-                {"entity_id": KITCHEN, "to_state": "off", "max_gap_seconds": 600},
-            ],
-            "actions": [{"domain": "switch", "service": "turn_on", "entity_id": "switch.desk"}],
-            "weekdays": [1, 2, 3, 4, 5],
-            "cooldown_seconds": 3600,
-        },
-        behaviour_id=behaviour_id,
+    behaviour = Behaviour(
+        id=behaviour_id,
+        name="Front Room TV Pause Light",
+        description="Light follows the TV.",
+        steps=[
+            BehaviourStep(entity_id=OFFICE, to_state="on", max_gap_seconds=300),
+            BehaviourStep(entity_id=KITCHEN, to_state="off", max_gap_seconds=600),
+        ],
+        actions=[BehaviourAction(domain="switch", service="turn_on", entity_id="switch.desk")],
+        weekdays={1, 2, 3, 4, 5},
+        confidence=1.0,
+        status=BehaviourStatus.CONFIRMED,
+        cooldown_seconds=3600,
     )
     runtime.engine.add_behaviour(behaviour)
     return behaviour_id
@@ -756,6 +1033,63 @@ async def test_refine_existing_recorded_automation(hass: HomeAssistant) -> None:
     assert any("staged for Create" in m for m in messages)
     # The terminal entry carries the post-event state: the panel's live
     # status (the Analysis running banner) must not stick after a refine.
+    assert runtime.analysis_log[-1]["running"] is False
+
+
+async def test_refine_failure_clears_running_banner(hass: HomeAssistant) -> None:
+    """F4 regression: a refine that FAILS must still log a terminal entry with
+    running=False, or the panel's "Analysis running" banner sticks forever."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+    behaviour_id = _seed_confirmed_recording(runtime)
+    runtime.analysis_log.clear()
+
+    agent = FakeAgent("this is not JSON at all — the agent misbehaved")
+    with pytest.raises(AnalysisUnavailableError):
+        await async_run_behaviour_refine(
+            hass, entry, runtime, behaviour_id, "make it fridays", agent_call=agent
+        )
+    assert runtime.analysis_running is False
+    assert runtime.analysis_log[-1]["level"] == "error"
+    # The bug: the error line used to be logged while running was still True.
+    assert runtime.analysis_log[-1]["running"] is False
+
+
+async def test_native_refine_failure_clears_running_banner(
+    hass: HomeAssistant, monkeypatch
+) -> None:
+    """F4 regression for the NATIVE refine pass too: a failed refine (here an
+    agent that never returns YAML) must leave running=False with a terminal
+    error entry, and clear any parked session — the same invariant the
+    engine-behaviour refine now shares via the llm_pass harness."""
+    import custom_components.phil9000.automation_writer as writer
+    from custom_components.phil9000.analysis import async_run_native_refine
+
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+    runtime.analysis_log.clear()
+    await runtime.async_upsert_native(
+        hass,
+        NativeAutomationRecord(
+            id="nat-refine1", name="TV pause light", source="recorded", demo={"entities": [OFFICE]}
+        ),
+    )
+
+    # The live item exists in automations.yaml (so the refine gets that far).
+    async def _fake_get_item(_hass: object, item_id: str) -> dict:
+        return {"id": item_id, "triggers": [], "actions": []}
+
+    monkeypatch.setattr(writer, "async_get_item", _fake_get_item)
+
+    agent = FakeAgent("not YAML, not an automation, just prose")
+    with pytest.raises(AnalysisUnavailableError):
+        await async_run_native_refine(
+            hass, entry, runtime, "nat-refine1", "make it dimmer", agent_call=agent
+        )
+    assert runtime.analysis_running is False
+    assert runtime.analysis_log[-1]["level"] == "error"
     assert runtime.analysis_log[-1]["running"] is False
 
 
@@ -919,3 +1253,107 @@ async def test_nightly_respects_created_learned_rows_and_drops_hallucinations(
     assert "light.hallway" in log_text
     # nothing new was ingested (legacy seed rows, if any, are not ours here)
     assert [b.id for b in reload_behaviours(hass) if b.id.startswith("llm-")] == []
+
+
+# -- the authoring seam: learned proposals, the same switch as recorded -------
+
+
+def _learned_candidate() -> Behaviour:
+    behaviour = end_of_work_day(status=BehaviourStatus.CANDIDATE)
+    behaviour.actions = []  # placeholder path (tolerated even if the service is absent)
+    return behaviour
+
+
+class _ExplodingAgent:
+    """A model that must never be reached in a deterministic run."""
+
+    async def __call__(self, hass, agent_id, prompt):  # noqa: ANN001
+        raise AssertionError("the model must not be consulted in deterministic mode")
+
+
+async def test_author_learned_without_a_model_is_deterministic(hass: HomeAssistant) -> None:
+    """No LLM route = the deterministic build, and the agent is never called."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    assert runtime.llm_available is False
+    behaviour = _learned_candidate()
+    runtime.engine.add_behaviour(behaviour)
+
+    result = await analysis.async_author_learned(
+        hass, entry, runtime, behaviour, agent_call=_ExplodingAgent()
+    )
+    assert result["authored_by"] == "deterministic"
+    assert behaviour.draft_authored_by == "deterministic"
+    assert OFFICE in result["yaml"]  # triggers on the pattern's own entity
+    assert any(b.id == behaviour.id and b.draft for b in reload_behaviours(hass))
+
+
+async def test_author_learned_forces_deterministic_even_with_a_model(
+    hass: HomeAssistant,
+) -> None:
+    """A configured model, but the user chose 'Build from what I have'."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.llm_available = True
+    behaviour = _learned_candidate()
+    runtime.engine.add_behaviour(behaviour)
+
+    result = await analysis.async_author_learned(
+        hass,
+        entry,
+        runtime,
+        behaviour,
+        mode="deterministic",
+        agent_call=_ExplodingAgent(),
+    )
+    assert result["authored_by"] == "deterministic"
+
+
+async def test_author_learned_uses_the_model_when_available(hass: HomeAssistant) -> None:
+    """Default mode + a route = the model writes YAML, validated against the
+    pattern's own entities, and the draft records the model as its author."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.llm_available = True
+    behaviour = _learned_candidate()
+    runtime.engine.add_behaviour(behaviour)
+
+    model_yaml = (
+        "triggers:\n  - platform: state\n    entity_id: " + OFFICE + '\n    to: "off"\n'
+        "conditions:\n  - condition: template\n    value_template: \"{{ states['"
+        + KITCHEN
+        + "'].state == 'on' }}\"\n"
+        "actions:\n  - action: persistent_notification.create\n    data:\n      message: hi\n"
+    )
+    agent = FakeAgent(model_yaml)
+    result = await analysis.async_author_learned(hass, entry, runtime, behaviour, agent_call=agent)
+    assert result["authored_by"] == "llm"
+    assert behaviour.draft_authored_by == "llm"
+    assert len(agent.calls) == 1
+    assert "persistent_notification.create" in result["yaml"]
+    # the prompt was grounded in the pattern's entities and its schedule
+    assert OFFICE in agent.calls[0][1] and KITCHEN in agent.calls[0][1]
+    assert "weekdays mon,tue,wed,thu,fri" in agent.calls[0][1]
+
+
+async def test_author_learned_model_refusal_falls_back_loudly(hass: HomeAssistant) -> None:
+    """A model that keeps proposing an undemonstrated entity is refused twice,
+    then the deterministic build runs — and the card and log say so."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.llm_available = True
+    behaviour = _learned_candidate()
+    runtime.engine.add_behaviour(behaviour)
+
+    bad_yaml = (
+        'triggers:\n  - platform: state\n    entity_id: light.halll\n    to: "on"\n'
+        "actions:\n  - action: persistent_notification.create\n    data:\n      message: hi\n"
+    )
+    agent = FakeAgent(bad_yaml)
+    result = await analysis.async_author_learned(hass, entry, runtime, behaviour, agent_call=agent)
+    assert result["authored_by"] == "deterministic (fallback)"
+    assert behaviour.draft_authored_by == "deterministic (fallback)"
+    assert len(agent.calls) == 2  # first attempt + one repair, then give up
+    assert OFFICE in result["yaml"]  # the deterministic compile, on the real trigger
+    messages = [e["message"] for e in runtime.analysis_log]
+    assert any("refused" in m and "pattern directly" in m for m in messages)

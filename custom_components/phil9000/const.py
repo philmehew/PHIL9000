@@ -106,14 +106,11 @@ OPTION_AGENT_ID = "agent_id"
 # keep their current (AI-enabled) behaviour.
 OPTION_AI_ENABLED = "ai_enabled"
 OPTION_NOTIFY_ENTITY = "notify_entity"
-OPTION_COOLDOWN_DEFAULT = "cooldown_default"
 OPTION_ANALYSIS_ENABLED = "analysis_enabled"
 OPTION_ANALYSIS_DAYS = "analysis_days"
 # Full override of the LLM prompt template ({summary}, {known}, {cap}).
 # Blank = the built-in template in analyser.py.
 OPTION_CUSTOM_PROMPT = "custom_prompt"
-
-DEFAULT_COOLDOWN_DEFAULT = 3600
 
 # Behaviour definitions live in <HA config>/phil9000/behaviours.yaml
 CONFIG_DIR = DOMAIN

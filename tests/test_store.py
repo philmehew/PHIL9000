@@ -52,6 +52,23 @@ class TestModelRoundTrip:
         behaviour = Behaviour(id="x", name="x", status="confirmed")  # type: ignore[arg-type]
         assert behaviour.status is BehaviourStatus.CONFIRMED
 
+    def test_from_dict_coerces_invalid_weekdays(self) -> None:
+        """F7 regression: ISO weekdays are 1..7 — a hand-edited 0 (would compile
+        to Sunday) or out-of-range/non-int value is dropped, not carried."""
+        behaviour = Behaviour.from_dict(
+            {"id": "x", "name": "x", "weekdays": [0, 3, 8, "wed", True, 7.5]}
+        )
+        assert behaviour.weekdays == {3}
+
+    def test_from_dict_drops_malformed_time_bound(self) -> None:
+        """F3 regression: an unreadable time_start is dropped (runs unbounded)
+        rather than raising and taking down the store load."""
+        behaviour = Behaviour.from_dict(
+            {"id": "x", "name": "x", "time_start": "not-a-time", "time_end": "22:30:00"}
+        )
+        assert behaviour.time_start is None
+        assert behaviour.time_end == time(22, 30)
+
 
 class TestYamlStore:
     def test_missing_file_returns_empty(self, tmp_path: Path) -> None:
@@ -96,6 +113,29 @@ class TestYamlStore:
         text = (tmp_path / "behaviours.yaml").read_text()
         assert "End of work day" in text
         assert "binary_sensor.office_presence" in text
+
+    def test_malformed_time_field_still_loads_via_store(self, tmp_path: Path) -> None:
+        """F3 regression: a stray bad time bound is a recoverable field — it is
+        coerced to None and the store loads (setup not delayed). A structurally
+        meaningless row is a separate, deliberately-loud case (below)."""
+        path = tmp_path / "behaviours.yaml"
+        path.write_text(
+            "version: 1\nbehaviours:\n"
+            "  - id: odd\n    name: Odd window\n    steps: []\n    time_start: nonsense\n",
+            encoding="utf-8",
+        )
+        loaded = BehaviourStore(path).load()
+        assert [b.id for b in loaded] == ["odd"]
+        assert loaded[0].time_start is None
+
+    def test_row_missing_id_raises(self, tmp_path: Path) -> None:
+        """The deliberate loud failure: a meaningless row (no id) must raise, so
+        setup retries rather than booting empty and clobbering the file on the
+        next save (save() persists exactly the in-memory rows)."""
+        path = tmp_path / "behaviours.yaml"
+        path.write_text("version: 1\nbehaviours:\n  - name: no id\n", encoding="utf-8")
+        with pytest.raises(KeyError):
+            BehaviourStore(path).load()
 
 
 class TestAnalysisLogStore:

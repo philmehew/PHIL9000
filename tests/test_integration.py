@@ -37,7 +37,7 @@ from custom_components.phil9000.models import (
     BehaviourStatus,
     BehaviourStep,
 )
-from custom_components.phil9000.recording import direct_behaviour
+from custom_components.phil9000.recording import direct_native_automation
 from custom_components.phil9000.seed import end_of_work_day
 from tests.helpers import (
     ACTION_DOMAIN,
@@ -186,6 +186,14 @@ async def test_confirm_service_creates_native_automation(hass: HomeAssistant, tm
         status=BehaviourStatus.CANDIDATE,
     )
     behaviour.actions = [BehaviourAction(ACTION_DOMAIN, ACTION_SERVICE, ACTION_TARGET, {})]
+    # The nightly's draft (D12): Create builds this exact stored config.
+    from custom_components.phil9000 import learned
+
+    behaviour.draft = learned.build_behaviour_draft(
+        behaviour,
+        allowed_entities={OFFICE, KITCHEN},
+        service_exists=lambda domain, service: True,
+    )
     native_env(hass, tmp_path)
     assert await async_setup_component(hass, "automation", {"automation": []})
     await hass.async_block_till_done()
@@ -551,13 +559,13 @@ async def test_recording_captures_presses(hass: HomeAssistant) -> None:
     captured = runtime.recording.triggers
     assert [(i.entity_id, i.from_state, i.to_state) for i in captured] == [(BUTTON, None, "toggle")]
 
-    # And direct (no-LLM) saving replays it: press step + a simple action.
+    # And direct (no-LLM) saving replays it: the exact press type + a simple action.
     runtime.recording.set_mode("action")
     _fire_state_changed(hass, DESK, "off", "on", datetime.now(UTC))
     await hass.async_block_till_done()
-    behaviour = direct_behaviour(runtime.recording)
-    assert behaviour.steps[0].entity_id == BUTTON
-    assert behaviour.steps[0].to_state == "toggle"
+    config = direct_native_automation(runtime.recording)
+    assert config["triggers"][0]["entity_id"] == BUTTON
+    assert config["triggers"][0]["to"] == "toggle"  # event types repeat: exact, not wildcarded
 
 
 # -- legacy device-trigger presses (MQTT/Z2M remotes without event entities) --
@@ -757,3 +765,34 @@ async def test_press_is_not_a_demonstrated_action(hass: HomeAssistant, monkeypat
     await attached["fire"]()
     await hass.async_block_till_done()
     assert runtime.recording.actions == []
+
+
+async def test_unload_flushes_buffered_events(hass: HomeAssistant) -> None:
+    """F6 regression: presses buffered inside the 30s debounce window are
+    flushed to disk on entry unload (which also runs on HA shutdown), not
+    silently lost — and the pending timer is cancelled so it cannot fire
+    against a runtime that is already being torn down."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.event_rows.append(
+        {
+            "entity_id": "button.demo_press",
+            "at": "2026-11-29T20:00:00+00:00",
+            "old_state": None,
+            "new_state": "press",
+            "event": True,
+        }
+    )
+    runtime.schedule_event_save(hass)
+    assert runtime._event_save_pending is True
+    assert runtime._event_save_cancel is not None
+
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert runtime._event_save_pending is False  # timer cancelled, not left pending
+
+    from custom_components.phil9000.const import CONFIG_DIR, EVENT_RING_FILE
+    from custom_components.phil9000.yaml_store import EventRingStore
+
+    rows = EventRingStore(hass.config.path(CONFIG_DIR, EVENT_RING_FILE)).load()
+    assert any(r["entity_id"] == "button.demo_press" for r in rows)

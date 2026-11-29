@@ -20,7 +20,7 @@ PURE_MODULES = [
     "__init__.py",
     "const.py",
     "models.py",
-    "detect.py",
+    "engine.py",
     "yaml_store.py",
     "seed.py",
     "activity.py",
@@ -31,6 +31,9 @@ PURE_MODULES = [
     "subscriptions.py",
     "pattern_native.py",
     "learned.py",
+    "proposal.py",
+    "authoring.py",
+    "support.py",
     "websocket_api.py",
 ]
 

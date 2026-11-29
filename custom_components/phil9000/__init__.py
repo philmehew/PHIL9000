@@ -14,6 +14,7 @@ rows (deleted in Phase 5, see docs/native-automations-migration.md).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from collections.abc import Callable
@@ -45,7 +46,7 @@ from .const import (
     UI_REGISTERED_FLAG,
     VERSION,
 )
-from .detect import DetectionEngine
+from .engine import BehaviourRegistry
 from .models import (
     Behaviour,
     BehaviourAction,
@@ -69,7 +70,7 @@ __all__ = [
     "BehaviourAction",
     "BehaviourStatus",
     "BehaviourStep",
-    "DetectionEngine",
+    "BehaviourRegistry",
     "Observation",
     "BehaviourStore",
 ]
@@ -88,9 +89,9 @@ class Phil9000Runtime:
     """Per-config-entry runtime state, stored in hass.data[DOMAIN]."""
 
     # The loaded rows (candidates + dismissed memory + any legacy row awaiting
-    # conversion). Phase 4 retired the detector: nothing is ever fed to this
-    # engine — it is a row container only, replaced wholesale in Phase 5.
-    engine: DetectionEngine
+    # conversion). Phase 4 retired the detector; the live matcher now lives in
+    # ``support`` as a history checker, so this is a plain row container.
+    engine: BehaviourRegistry
     store: BehaviourStore
     subscriptions: Subscriptions
     is_noise: Callable[[str], bool]
@@ -129,6 +130,16 @@ class Phil9000Runtime:
     event_rows: list[dict] = field(default_factory=list)
     event_store: EventRingStore | None = None
     _event_save_pending: bool = False
+    # Serialise each file's writes. Several coroutines persist the same store
+    # (the nightly analysis, panel edits, the hit counter, recording passes);
+    # without a lock an older in-memory snapshot can land after a newer one and
+    # silently revert a mutation.
+    _save_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    _native_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    # The debounce timer's cancel handle: kept so entry unload can cancel a
+    # pending flush and run it itself, rather than have it fire against a
+    # runtime that is already being torn down.
+    _event_save_cancel: Callable[[], None] | None = field(default=None, repr=False)
     # Whether the household has an LLM route for proposals (configured
     # agent, or an agent integration present). Drives the panel's
     # simplified no-LLM record flow. Recomputed on setup, entry data
@@ -142,6 +153,35 @@ class Phil9000Runtime:
         if behaviour is None:
             raise ValueError(f"unknown behaviour id {behaviour_id!r}")
         return behaviour
+
+    async def async_persist_behaviours(self, hass: HomeAssistant) -> None:
+        """Persist behaviours.yaml under the save lock.
+
+        The snapshot is taken *inside* the lock so the last writer always holds
+        the latest in-memory state; overlapping saves can no longer write an
+        older snapshot last. Persistence must never take the loop down.
+        """
+        async with self._save_lock:
+            try:
+                await hass.async_add_executor_job(
+                    self.store.save, list(self.engine.behaviours.values())
+                )
+            except Exception:  # noqa: BLE001 — persistence must not take the loop down
+                _LOGGER.exception("Failed to persist PHIL9000 behaviours")
+
+    async def async_persist_native(self, hass: HomeAssistant) -> None:
+        """Persist native_automations.yaml under the native lock."""
+        if self.native_store is None:
+            return
+        async with self._native_lock:
+            try:
+                await hass.async_add_executor_job(
+                    self.native_store.save, list(self.native_automations)
+                )
+            except OSError:
+                _LOGGER.warning(
+                    "PHIL9000 could not persist %s", "native_automations.yaml", exc_info=True
+                )
 
     async def async_confirm_to_native(
         self, hass: HomeAssistant, behaviour_id: str, name: str | None = None
@@ -188,15 +228,6 @@ class Phil9000Runtime:
             await _async_save(hass, self)
         return behaviour
 
-    async def async_set_actions(
-        self, hass: HomeAssistant, behaviour_id: str, actions: list[BehaviourAction]
-    ) -> Behaviour:
-        """Replace a behaviour's actions and persist immediately."""
-        behaviour = self.require_behaviour(behaviour_id)
-        behaviour.actions = list(actions)
-        await _async_save(hass, self)
-        return behaviour
-
     async def async_rename(self, hass: HomeAssistant, behaviour_id: str, name: str) -> Behaviour:
         """Give a behaviour the user's own name; LLM refinements then keep it."""
         behaviour = self.require_behaviour(behaviour_id)
@@ -217,35 +248,44 @@ class Phil9000Runtime:
     async def async_upsert_native(
         self, hass: HomeAssistant, record: NativeAutomationRecord
     ) -> list[NativeAutomationRecord]:
-        """Insert/replace one native-automation registry row and save."""
-        self.native_automations = [r for r in self.native_automations if r.id != record.id]
-        self.native_automations.append(record)
-        if self.native_store is not None:
-            try:
-                await hass.async_add_executor_job(
-                    self.native_store.save, list(self.native_automations)
-                )
-            except OSError:
-                _LOGGER.warning(
-                    "PHIL9000 could not persist %s", "native_automations.yaml", exc_info=True
-                )
-        return list(self.native_automations)
+        """Insert/replace one native-automation registry row and save.
+
+        The read-modify-write and the persist run under the native lock so the
+        hit counter racing a panel edit (or the nightly feedback pass) cannot
+        write an older registry snapshot last.
+        """
+        async with self._native_lock:
+            self.native_automations = [r for r in self.native_automations if r.id != record.id]
+            self.native_automations.append(record)
+            if self.native_store is not None:
+                try:
+                    await hass.async_add_executor_job(
+                        self.native_store.save, list(self.native_automations)
+                    )
+                except OSError:
+                    _LOGGER.warning(
+                        "PHIL9000 could not persist %s", "native_automations.yaml", exc_info=True
+                    )
+            return list(self.native_automations)
 
     async def async_remove_native(
         self, hass: HomeAssistant, automation_id: str
     ) -> list[NativeAutomationRecord]:
         """Drop one native-automation registry row and save."""
-        self.native_automations = [r for r in self.native_automations if r.id != automation_id]
-        if self.native_store is not None:
-            try:
-                await hass.async_add_executor_job(
-                    self.native_store.save, list(self.native_automations)
-                )
-            except OSError:
-                _LOGGER.warning(
-                    "PHIL9000 could not persist %s", "native_automations.yaml", exc_info=True
-                )
-        return list(self.native_automations)
+        async with self._native_lock:
+            self.native_automations = [r for r in self.native_automations if r.id != automation_id]
+            if self.native_store is not None:
+                try:
+                    await hass.async_add_executor_job(
+                        self.native_store.save, list(self.native_automations)
+                    )
+                except OSError:
+                    _LOGGER.warning(
+                        "PHIL9000 could not persist %s",
+                        "native_automations.yaml",
+                        exc_info=True,
+                    )
+            return list(self.native_automations)
 
     def push_recording(self) -> None:
         """Push the current session snapshot to every recording subscriber."""
@@ -268,14 +308,27 @@ class Phil9000Runtime:
 
         async def _flush(now: datetime) -> None:  # noqa: ARG001
             self._event_save_pending = False
-            if self.event_store is None:
-                return
-            try:
-                await hass.async_add_executor_job(self.event_store.save, list(self.event_rows))
-            except OSError:
-                _LOGGER.warning("PHIL9000 could not persist the events ring", exc_info=True)
+            self._event_save_cancel = None
+            await self._async_flush_events(hass)
 
-        async_call_later(hass, SAVE_DEBOUNCE_SECONDS, _flush)
+        # Keep the cancel handle so unload can stop this firing against a
+        # runtime that is already being torn down (and flush it itself).
+        self._event_save_cancel = async_call_later(hass, SAVE_DEBOUNCE_SECONDS, _flush)
+
+    async def _async_flush_events(self, hass: HomeAssistant) -> None:
+        if self.event_store is None:
+            return
+        try:
+            await hass.async_add_executor_job(self.event_store.save, list(self.event_rows))
+        except OSError:
+            _LOGGER.warning("PHIL9000 could not persist the events ring", exc_info=True)
+
+    def cancel_event_save(self) -> None:
+        """Stop any pending debounce flush (called on entry unload)."""
+        if self._event_save_cancel is not None:
+            self._event_save_cancel()
+            self._event_save_cancel = None
+        self._event_save_pending = False
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:  # noqa: ARG001
@@ -305,7 +358,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         raise ConfigEntryNotReady(f"{store.path} is invalid: {type(err).__name__}: {err}") from err
 
-    engine = DetectionEngine(behaviours)  # row container only: nothing feeds it
+    engine = BehaviourRegistry(behaviours)  # row container only: nothing feeds it
 
     # Whole-domain subscriptions need every state change, so we listen to all
     # entities and filter through the subscription model (cheap dict/set
@@ -509,7 +562,12 @@ async def _async_ensure_ui(hass: HomeAssistant) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runtime: Phil9000Runtime | None = hass.data[DOMAIN].pop(entry.entry_id, None)
     if runtime is not None:
-        await _async_save(hass, runtime)
+        # Cancel any pending debounce flush so it cannot fire against this
+        # popped runtime, then flush the event ring and behaviours ourselves.
+        # Entry unload also runs on HA shutdown, so this is the stop-flush.
+        runtime.cancel_event_save()
+        await runtime._async_flush_events(hass)
+        await runtime.async_persist_behaviours(hass)
     return True
 
 
@@ -836,9 +894,4 @@ async def _async_nightly_analysis(
 
 
 async def _async_save(hass: HomeAssistant, runtime: Phil9000Runtime) -> None:
-    try:
-        await hass.async_add_executor_job(
-            runtime.store.save, list(runtime.engine.behaviours.values())
-        )
-    except Exception:  # noqa: BLE001 — persistence must not take the loop down
-        _LOGGER.exception("Failed to persist PHIL9000 behaviours")
+    await runtime.async_persist_behaviours(hass)

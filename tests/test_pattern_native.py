@@ -147,6 +147,37 @@ def test_midnight_wrap_window_is_passed_through():
     assert (time_condition["after"], time_condition["before"]) == ("23:00", "06:00")
 
 
+def test_one_sided_window_compiles_one_sided():
+    """F7 regression: an after-only (or before-only) bound compiles a
+    one-sided time condition — not no condition, which would fire 24/7."""
+    after_only = _behaviour(BehaviourStep(OFFICE, "off"), time_start=time(17, 0))
+    (cond,) = [
+        c for c in compile_behaviour(after_only).config["conditions"] if c["condition"] == "time"
+    ]
+    assert cond["after"] == "17:00"
+    assert "before" not in cond
+
+    before_only = _behaviour(BehaviourStep(OFFICE, "off"), time_end=time(9, 0))
+    (cond2,) = [
+        c for c in compile_behaviour(before_only).config["conditions"] if c["condition"] == "time"
+    ]
+    assert cond2["before"] == "09:00"
+    assert "after" not in cond2
+
+
+def test_out_of_range_weekday_is_dropped_at_compile():
+    """F7 regression: a stray weekday 0 (would compile to Sunday via [-1]) or 8
+    (IndexError) is dropped; valid days survive."""
+    behaviour = _behaviour(
+        BehaviourStep(OFFICE, "off"),
+        weekdays={1, 0, 8},
+    )
+    (cond,) = [
+        c for c in compile_behaviour(behaviour).config["conditions"] if c["condition"] == "time"
+    ]
+    assert cond["weekday"] == ["mon"]
+
+
 def test_actions_compile_to_service_calls():
     behaviour = _behaviour(
         BehaviourStep(OFFICE, "off"),

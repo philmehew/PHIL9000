@@ -33,7 +33,6 @@ from homeassistant.helpers.selector import (
 from .analyser import DEFAULT_LOOKBACK_DAYS, PROMPT_TEMPLATE
 from .const import (
     CONF_ENTITIES,
-    DEFAULT_COOLDOWN_DEFAULT,
     DEFAULT_OBSERVABLE_DOMAINS,
     DOMAIN,
     OBSERVABLE_DOMAIN_LABELS,
@@ -42,7 +41,6 @@ from .const import (
     OPTION_AI_ENABLED,
     OPTION_ANALYSIS_DAYS,
     OPTION_ANALYSIS_ENABLED,
-    OPTION_COOLDOWN_DEFAULT,
     OPTION_CUSTOM_PROMPT,
     OPTION_NOTIFY_ENTITY,
 )
@@ -65,12 +63,13 @@ def _domain_picker() -> SelectSelector:
 def _agent_selector(hass: HomeAssistant | None, current: str | None) -> EntitySelector:
     """Prefer ai_task agents; fall back to conversation agents when none.
 
-    ai_task entities answer PHIL9000's structured prompt directly, and Home
-    Assistant validates the reply against our schema before we parse it.
-    Conversation agents add their own system prompt and style rules — real
-    installs have silently lost analysis results that way — so they are only
-    offered when no ai_task entity exists (older or conversation-only
-    providers), and a previously saved conversation agent stays selectable.
+    ai_task entities answer PHIL9000's structured prompt directly, which our
+    parser then validates (HA-side structured-output validation is pending —
+    see ANALYSIS_REPLY_SCHEMA in analyser.py). Conversation agents add their
+    own system prompt and style rules — real installs have silently lost
+    analysis results that way — so they are only offered when no ai_task
+    entity exists (older or conversation-only providers), and a previously
+    saved conversation agent stays selectable.
     """
     ai_tasks = sorted(hass.states.async_entity_ids("ai_task")) if hass is not None else []
     if not ai_tasks:
@@ -100,7 +99,6 @@ class Phil9000ConfigFlow(ConfigFlow, domain=DOMAIN):
                     options={
                         OPTION_AGENT_ID: None,
                         OPTION_NOTIFY_ENTITY: None,
-                        OPTION_COOLDOWN_DEFAULT: DEFAULT_COOLDOWN_DEFAULT,
                         OPTION_ANALYSIS_ENABLED: False,
                         OPTION_ANALYSIS_DAYS: DEFAULT_LOOKBACK_DAYS,
                     },
@@ -127,7 +125,6 @@ class _Settings(TypedDict):
     ai_enabled: bool
     agent_id: str | None
     notify_entity: str | None
-    cooldown_default: int
     analysis_enabled: bool
     analysis_days: int
     custom_prompt: str | None
@@ -193,12 +190,6 @@ class Phil9000OptionsFlow(OptionsFlow):
                     OPTION_NOTIFY_ENTITY,
                     default=current.get(OPTION_NOTIFY_ENTITY) or vol.UNDEFINED,
                 ): EntitySelector(EntitySelectorConfig(domain="notify")),
-                vol.Optional(
-                    OPTION_COOLDOWN_DEFAULT,
-                    default=current.get(OPTION_COOLDOWN_DEFAULT, DEFAULT_COOLDOWN_DEFAULT),
-                ): NumberSelector(
-                    NumberSelectorConfig(min=0, max=86400, step=60, mode=NumberSelectorMode.BOX)
-                ),
             }
         )
         return vol.Schema(fields)
@@ -228,7 +219,6 @@ class Phil9000OptionsFlow(OptionsFlow):
             ai_enabled=ai_on,
             agent_id=current.get(OPTION_AGENT_ID),
             notify_entity=(user_input.get(OPTION_NOTIFY_ENTITY) or "").strip() or None,
-            cooldown_default=int(user_input.get(OPTION_COOLDOWN_DEFAULT, DEFAULT_COOLDOWN_DEFAULT)),
             analysis_enabled=bool(current.get(OPTION_ANALYSIS_ENABLED, False)),
             analysis_days=int(current.get(OPTION_ANALYSIS_DAYS, DEFAULT_LOOKBACK_DAYS)),
             custom_prompt=current.get(OPTION_CUSTOM_PROMPT),
@@ -264,7 +254,6 @@ class Phil9000OptionsFlow(OptionsFlow):
                 OPTION_AI_ENABLED: settings["ai_enabled"],
                 OPTION_AGENT_ID: settings["agent_id"],
                 OPTION_NOTIFY_ENTITY: settings["notify_entity"],
-                OPTION_COOLDOWN_DEFAULT: settings["cooldown_default"],
                 OPTION_ANALYSIS_ENABLED: settings["analysis_enabled"],
                 OPTION_ANALYSIS_DAYS: settings["analysis_days"],
                 OPTION_CUSTOM_PROMPT: settings["custom_prompt"],

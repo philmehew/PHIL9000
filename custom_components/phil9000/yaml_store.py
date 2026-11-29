@@ -23,6 +23,28 @@ _LOGGER = logging.getLogger(__name__)
 _SCHEMA_VERSION = 1
 
 
+def _atomic_yaml_dump(path: Path, payload: Any) -> None:
+    """Write ``payload`` as YAML without ever leaving a half-written file.
+
+    Dump to a temp file in the destination directory, then ``os.replace`` it
+    over the target — an atomic rename within one filesystem. A crash
+    mid-write leaves the previous file intact, and the temp file is removed
+    on any failure so nothing litters the config dir. Shared by every store
+    here; the dumps all use the same options (key order preserved, unicode
+    literal).
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            yaml.safe_dump(payload, fh, sort_keys=False, allow_unicode=True)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
 class BehaviourStore:
     """Loads and saves a list of Behaviours from a single YAML file."""
 
@@ -40,6 +62,12 @@ class BehaviourStore:
         behaviours: list[Behaviour] = []
         seen_ids: set[str] = set()
         for entry in entries:
+            # No per-row skip here on purpose: save() persists exactly the
+            # in-memory rows, so silently dropping a row on load would delete it
+            # from disk on the next save. A structurally meaningless row (no id/
+            # name) therefore raises → setup retries and the file is preserved.
+            # Recoverable field problems (a bad time/weekday) are tolerated in
+            # Behaviour.from_dict, so they never reach here as an error.
             behaviour = Behaviour.from_dict(entry)
             if behaviour.id in seen_ids:
                 raise ValueError(f"duplicate behaviour id: {behaviour.id}")
@@ -54,16 +82,7 @@ class BehaviourStore:
             "version": _SCHEMA_VERSION,
             "behaviours": [b.to_dict() for b in behaviours],
         }
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                yaml.safe_dump(payload, fh, sort_keys=False, allow_unicode=True)
-            os.replace(tmp, self.path)
-        except BaseException:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-            raise
+        _atomic_yaml_dump(self.path, payload)
 
     # -- convenience ---------------------------------------------------
 
@@ -109,16 +128,7 @@ class RecordingStore:
 
     def save(self, session: RecordingSession) -> None:
         payload = {"version": _SCHEMA_VERSION, "recording": session.to_dict()}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                yaml.safe_dump(payload, fh, sort_keys=False, allow_unicode=True)
-            os.replace(tmp, self.path)
-        except BaseException:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-            raise
+        _atomic_yaml_dump(self.path, payload)
 
 
 class EventRingStore:
@@ -145,16 +155,7 @@ class EventRingStore:
 
     def save(self, rows: list[dict[str, Any]]) -> None:
         payload = {"version": _SCHEMA_VERSION, "events": rows}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                yaml.safe_dump(payload, fh, sort_keys=False, allow_unicode=True)
-            os.replace(tmp, self.path)
-        except BaseException:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-            raise
+        _atomic_yaml_dump(self.path, payload)
 
 
 class AnalysisLogStore:
@@ -180,16 +181,7 @@ class AnalysisLogStore:
             return []
 
     def save(self, entries: list[dict[str, Any]]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                yaml.safe_dump({"runs": entries}, fh, sort_keys=False, allow_unicode=True)
-            os.replace(tmp, self.path)
-        except BaseException:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-            raise
+        _atomic_yaml_dump(self.path, {"runs": entries})
 
 
 class NativeAutomationStore:
@@ -224,15 +216,7 @@ class NativeAutomationStore:
             "version": _SCHEMA_VERSION,
             "automations": [r.to_dict() for r in records],
         }
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                yaml.safe_dump(payload, fh, allow_unicode=True, sort_keys=False)
-            os.replace(tmp, self.path)
-        finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
+        _atomic_yaml_dump(self.path, payload)
 
     def upsert(self, record: NativeAutomationRecord) -> list[NativeAutomationRecord]:
         """Insert or replace the record with the same id, then save."""

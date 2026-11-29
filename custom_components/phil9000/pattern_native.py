@@ -46,7 +46,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .models import Behaviour, BehaviourStep
+from .models import Behaviour, BehaviourStep, action_to_script_call
 
 _EVENT_DOMAIN = "event"
 _NOTIFICATION_ID_PREFIX = "phil9000-detected-"
@@ -158,21 +158,26 @@ def compile_behaviour(behaviour: Behaviour) -> CompiledPattern:
 
     time_condition: dict[str, Any] = {"condition": "time"}
     if behaviour.weekdays:
-        time_condition["weekday"] = [_WEEKDAY_NAMES[day - 1] for day in sorted(behaviour.weekdays)]
-    if behaviour.time_start and behaviour.time_end:
+        # Defensive: a stray out-of-range day (a hand-built 0 would index to
+        # "sun", an 8 would IndexError) is dropped rather than misfired. Loaded
+        # rows are already coerced in Behaviour.from_dict.
+        time_condition["weekday"] = [
+            _WEEKDAY_NAMES[day - 1] for day in sorted(behaviour.weekdays) if 1 <= day <= 7
+        ]
+    # HA's time condition accepts `after` and/or `before` independently, so a
+    # one-sided bound compiles one-sided. Requiring both (the old `and`) dropped
+    # a single bound entirely — an after-only pattern then fired around the
+    # clock, the opposite of what was learned.
+    if behaviour.time_start:
         time_condition["after"] = behaviour.time_start.strftime("%H:%M")
+    if behaviour.time_end:
         time_condition["before"] = behaviour.time_end.strftime("%H:%M")
     if len(time_condition) > 1:
         conditions.append(time_condition)
 
     actions: list[dict[str, Any]] = []
     for action in behaviour.actions:
-        call: dict[str, Any] = {"action": f"{action.domain}.{action.service}"}
-        if action.entity_id:
-            call["target"] = {"entity_id": action.entity_id}
-        if action.data:
-            call["data"] = dict(action.data)
-        actions.append(call)
+        actions.append(action_to_script_call(action))
     if not actions:
         title = f"PHIL9000: {behaviour.name}"
         message = (behaviour.description or behaviour.name) + " just happened."

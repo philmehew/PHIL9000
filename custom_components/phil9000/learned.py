@@ -21,9 +21,8 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from .analyser import behaviour_signature
-from .automation_validate import validate_native_automation
-from .automation_writer import async_set_automation
-from .models import Behaviour, NativeAutomationRecord
+from .automation_validate import report_tolerates_placeholder, validate_native_automation
+from .models import Behaviour, BehaviourStatus, NativeAutomationRecord
 from .pattern_native import compile_behaviour
 from .recording import BEHAVIOUR_ID_PREFIX, summarise_automation
 
@@ -44,6 +43,122 @@ class LearnedCreateError(ValueError):
     """
 
 
+def prefix_alias(name: str) -> str:
+    """The HA alias carrying the visible PHIL9000 prefix (never doubled)."""
+    return name if name.startswith("P9000 - ") else f"P9000 - {name}"
+
+
+def build_behaviour_draft(
+    behaviour: Behaviour,
+    *,
+    allowed_entities: set[str],
+    service_exists: Any,  # Callable[[str, str], bool]
+) -> dict[str, Any]:
+    """Compile one pattern and validate it into an automation draft.
+
+    The one authoring path for drafts (unified pipeline D12): the nightly
+    runs it before a proposal or refinement reaches the panel and stores the
+    result on the row, so the card previews, and Create builds, exactly this
+    config. Raises ``LearnedCreateError`` — user-presentable — when the
+    pattern cannot compile or the draft would be refused.
+
+    One exception: a not-installed placeholder notification service is not a
+    defect of the pattern — the placeholder is what stands in until the user
+    refines in real actions. The create gate re-validates everything, so a
+    household that truly lacks the service still refuses at Create.
+    """
+    try:
+        compiled = compile_behaviour(behaviour)
+    except ValueError as err:
+        raise LearnedCreateError(str(err)) from err
+    # User-defined action targets are trusted (not the LLM's doing); the
+    # pattern's own entities must be in the caller's allowed set.
+    allowed = set(allowed_entities)
+    allowed.update(action.entity_id for action in behaviour.actions if action.entity_id)
+    report = validate_native_automation(
+        compiled.config,
+        allowed_entities=allowed,
+        service_exists=service_exists,
+    )
+    if not report.ok and report_tolerates_placeholder(report):
+        return compiled.config
+    if not report.ok:
+        raise LearnedCreateError("; ".join(report.errors[:3]))
+    return report.config
+
+
+def _draft_for_create(
+    hass: HomeAssistant, runtime: Phil9000Runtime, behaviour: Behaviour
+) -> dict[str, Any]:
+    """The config Create writes: the candidate's stored draft, always.
+
+    There is no compile-on-demand path for candidates (user decision
+    2026-11-29): the nightly draft gate is the single author, so a candidate
+    without a draft is an inconsistency (or a hand-written row) and refuses
+    with instructions instead of inventing a config the user never reviewed.
+
+    Pre-migration CONFIRMED rows — the Phase 4 conversion's and the retry
+    button's targets — predate drafts by definition, so the gate builds one
+    in-pass, against the same live whitelist Create enforces.
+    """
+    if behaviour.draft:
+        return behaviour.draft
+    if behaviour.status is not BehaviourStatus.CONFIRMED:
+        raise LearnedCreateError(
+            "this candidate has no proposal draft yet — press ✨ Propose "
+            "(or Build from what I have) to author one; Create appears once a "
+            "draft exists"
+        )
+    allowed = set(runtime.subscriptions.expand(hass.states.async_entity_ids(), runtime.is_noise))
+    return build_behaviour_draft(
+        behaviour,
+        allowed_entities=allowed,
+        service_exists=lambda domain, service: hass.services.has_service(domain, service),
+    )
+
+
+async def async_commit_automation(
+    hass: HomeAssistant,
+    runtime: Phil9000Runtime,
+    *,
+    automation_id: str,
+    name: str,
+    description: str,
+    config: dict[str, Any],
+    demo: dict[str, Any],
+    source: str,
+    created_at: str | None,
+    hits: int,
+) -> NativeAutomationRecord:
+    """Write one validated automation to HA and store its registry row.
+
+    The shared tail of every create path — recorded (``record_save``),
+    learned (``async_create_from_behaviour``) and the Phase 4 conversion that
+    routes through it: the P9000 alias, the item in HA's config collection,
+    the registry row. Both flows run their validators BEFORE this call, so
+    what lands here is already-checked config; nothing here re-judges it.
+    """
+    from .automation_writer import async_set_automation  # function-local: purity guard
+
+    alias = prefix_alias(name)
+    item: dict[str, Any] = {"id": automation_id, "alias": alias, **config}
+    if description:
+        item["description"] = description
+    await async_set_automation(hass, item)
+    record = NativeAutomationRecord(
+        id=automation_id,
+        name=name,
+        description=description,
+        config=item,
+        demo=demo,
+        created_at=created_at,
+        hits=hits,
+        source=source,
+    )
+    await runtime.async_upsert_native(hass, record)
+    return record
+
+
 async def async_create_from_behaviour(
     hass: HomeAssistant,
     runtime: Phil9000Runtime,
@@ -55,25 +170,27 @@ async def async_create_from_behaviour(
 ) -> NativeAutomationRecord:
     """Create the native automation for one engine behaviour.
 
-    Raises ``LearnedCreateError`` with a user-presentable reason when the
-    pattern cannot be compiled or the compiled automation fails validation —
-    no HA write has happened at that point, and the behaviour stays
-    untouched. ``name`` (typed by the user) beats the stored name. Origin:
+    Creates the candidate's stored draft (D12 — the exact config the card
+    previewed); legacy CONFIRMED rows get one built in-pass (see
+    ``_draft_for_create``). The create gate re-validates whatever config it
+    got: the whitelist is computed here, against the live state machine.
+
+    Raises ``LearnedCreateError`` with a user-presentable reason when there
+    is no draft (and none can be built) or the config fails validation — no
+    HA write has happened at that point, and the behaviour stays untouched.
+    ``name`` (typed by the user) beats the stored name. Origin:
     ``source``/``created_at`` are explicit for the Phase 4 conversion pass
     (``converted``, row created when the behaviour was); the user-facing
     paths derive it — legacy recorded rows (``rec-`` ids) keep provenance
     ``recorded``, nightly candidates become ``learned``.
     """
-    try:
-        compiled = compile_behaviour(behaviour)
-    except ValueError as err:
-        raise LearnedCreateError(str(err)) from err
+    base = _draft_for_create(hass, runtime, behaviour)
     allowed = set(runtime.subscriptions.expand(hass.states.async_entity_ids(), runtime.is_noise))
     # User-defined action targets are trusted (they are not the LLM's doing);
     # the pattern's own entities must still be observed.
     allowed.update(action.entity_id for action in behaviour.actions if action.entity_id)
     report = validate_native_automation(
-        compiled.config,
+        base,
         allowed_entities=allowed,
         service_exists=lambda domain, service: hass.services.has_service(domain, service),
     )
@@ -86,12 +203,9 @@ async def async_create_from_behaviour(
     description = (
         behaviour.description.strip() or "; ".join(summarise_automation(report.config))[:500]
     )
-    alias = display_name if display_name.startswith("P9000 - ") else f"P9000 - {display_name}"
-    item: dict[str, Any] = {"id": behaviour.id, "alias": alias, **report.config}
-    if description:
-        item["description"] = description
-    await async_set_automation(hass, item)
-
+    # The draft did its job — the live automation config in the registry row
+    # is the truth from here; the stored evidence stays the plain pattern.
+    behaviour.draft = None
     demo: dict[str, Any] = {
         "kind": "pattern",
         "pattern": behaviour.to_dict(),
@@ -102,21 +216,22 @@ async def async_create_from_behaviour(
         ),
         "occurrences_at_creation": behaviour.occurrences,
     }
-    record = NativeAutomationRecord(
-        id=behaviour.id,
+    record = await async_commit_automation(
+        hass,
+        runtime,
+        automation_id=behaviour.id,
         name=display_name,
         description=description,
-        config=item,
+        config=report.config,
         demo=demo,
-        created_at=created_at or datetime.now(UTC).isoformat(),
-        hits=0,
         source=source
         or ("recorded" if behaviour.id.startswith(BEHAVIOUR_ID_PREFIX) else "learned"),
+        created_at=created_at or datetime.now(UTC).isoformat(),
+        hits=0,
     )
-    await runtime.async_upsert_native(hass, record)
     # The engine stops watching what Home Assistant now runs.
     runtime.engine.remove_behaviour(behaviour.id)
-    await hass.async_add_executor_job(runtime.store.save, list(runtime.engine.behaviours.values()))
+    await runtime.async_persist_behaviours(hass)
     _LOGGER.info(
         "Created native automation %r (%s) from behaviour %s",
         display_name,

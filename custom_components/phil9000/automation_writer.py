@@ -8,11 +8,14 @@ an ``automation.reload`` service call (targeted at the item's id).
 
 HA owns the runtime and the storage — this module only writes items and
 reads state. Every public function takes ``hass`` so the HA test harness can
-exercise the real path end to end.
+exercise the real path end to end. ``automations.yaml`` can be large, so all
+file IO runs on HA's executor (``async_add_executor_job``), never on the event
+loop.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 from pathlib import Path
@@ -22,6 +25,8 @@ import yaml
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
+
+_LOGGER = logging.getLogger(__name__)
 
 _AUTOMATION_DOMAIN = "automation"
 
@@ -45,7 +50,18 @@ def _read_items(path: Path) -> list[dict[str, Any]]:
         return []
     with path.open("r", encoding="utf-8") as fh:
         raw = yaml.safe_load(fh) or []
-    return [dict(item) for item in raw]
+    if not isinstance(raw, list):
+        _LOGGER.warning("%s is not a list of automations — ignoring its contents", path)
+        return []
+    items: list[dict[str, Any]] = []
+    for entry in raw:
+        # One hand-edited scalar or sequence entry must not crash every
+        # create/delete/read path (``dict("x")`` raises): skip it, keep the rest.
+        if isinstance(entry, dict):
+            items.append(dict(entry))
+        else:
+            _LOGGER.warning("skipping a non-mapping entry in %s: %r", path, entry)
+    return items
 
 
 def _write_items(path: Path, items: list[dict[str, Any]]) -> None:
@@ -59,6 +75,18 @@ def _write_items(path: Path, items: list[dict[str, Any]]) -> None:
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def _remove_item_sync(path: Path, item_id: str) -> None:
+    kept = [i for i in _read_items(path) if str(i.get("id")) != item_id]
+    _write_items(path, kept)
+
+
+async def _async_reload(hass: HomeAssistant, item_id: str) -> None:
+    """Apply one item by id via HA's targeted automation reload."""
+    await hass.services.async_call(
+        _AUTOMATION_DOMAIN, _RELOAD_SERVICE, {"id": item_id}, blocking=True
+    )
 
 
 async def async_validate_item(hass: HomeAssistant, item: dict[str, Any]) -> None:
@@ -82,31 +110,41 @@ async def async_set_automation(hass: HomeAssistant, item: dict[str, Any]) -> str
     the entity is verified — HA degrades gracefully to an unavailable
     entity when the config only fails at build time (broken templates), and
     such an item is rolled back out of automations.yaml. The write is
-    atomic, other automations are untouched. The reload is called exactly
-    once per apply: HA's ReloadServiceHelper never resets its in-flight
-    flag when a reload handler raises, so a retry would deadlock the
-    helper for every future caller.
+    atomic, other automations are untouched.
     """
     item_id = str(item["id"])
     await async_validate_item(hass, item)
     path = _automations_path(hass)
-    items = [i for i in _read_items(path) if str(i.get("id")) != item_id]
+    items = [
+        i
+        for i in await hass.async_add_executor_job(_read_items, path)
+        if str(i.get("id")) != item_id
+    ]
     items.append(item)
-    _write_items(path, items)
-    await hass.services.async_call(
-        _AUTOMATION_DOMAIN, _RELOAD_SERVICE, {"id": item_id}, blocking=True
-    )
+    await hass.async_add_executor_job(_write_items, path, items)
+    try:
+        await _async_reload(hass, item_id)
+    except Exception as err:  # noqa: BLE001 — roll the file back, never leave a dead entry
+        # The item is already written; reload raised (a template HA's validator
+        # let through, or a transient error). Remove it so automations.yaml never
+        # persists a dead PHIL9000 entry. Do NOT reload again: HA's
+        # ReloadServiceHelper leaves its in-flight flag set when a reload handler
+        # raises, so a retry would deadlock every later caller. HA's next full
+        # reload simply will not see the item.
+        await hass.async_add_executor_job(_remove_item_sync, path, item_id)
+        raise AutomationBuildError(
+            f"Home Assistant could not reload the automation "
+            f"({type(err).__name__}: {err}) — the item was rolled back"
+        ) from err
     entity_id = async_lookup_entity_id(hass, item_id)
     state = hass.states.get(entity_id) if entity_id else None
     if state is None or state.state == "unavailable":
         # HA could not build the automation (late-failing templates and the
-        # like): roll the item back out so automations.yaml never holds a
-        # dead PHIL9000 entry, and surface the failure.
-        kept = [i for i in _read_items(path) if str(i.get("id")) != item_id]
-        _write_items(path, kept)
-        await hass.services.async_call(
-            _AUTOMATION_DOMAIN, _RELOAD_SERVICE, {"id": item_id}, blocking=True
-        )
+        # like): roll the item back out so automations.yaml never holds a dead
+        # PHIL9000 entry, then reload again to drop any stale entity (safe here —
+        # the previous reload completed, so the helper is not stuck).
+        await hass.async_add_executor_job(_remove_item_sync, path, item_id)
+        await _async_reload(hass, item_id)
         raise AutomationBuildError(
             f"Home Assistant could not build the automation (entity "
             f"{'missing' if state is None else state.state}) — the item was "
@@ -122,20 +160,19 @@ async def async_delete_automation(hass: HomeAssistant, item_id: str) -> bool:
     is gone from automations.yaml either way.
     """
     path = _automations_path(hass)
-    items = _read_items(path)
+    items = await hass.async_add_executor_job(_read_items, path)
     kept = [i for i in items if str(i.get("id")) != item_id]
     if len(kept) == len(items):
         return False
-    _write_items(path, kept)
-    await hass.services.async_call(
-        _AUTOMATION_DOMAIN, _RELOAD_SERVICE, {"id": item_id}, blocking=True
-    )
+    await hass.async_add_executor_job(_write_items, path, kept)
+    await _async_reload(hass, item_id)
     return True
 
 
-def async_get_item(hass: HomeAssistant, item_id: str) -> dict[str, Any] | None:
-    """The current stored config for one automation id (read-only, sync)."""
-    for item in _read_items(_automations_path(hass)):
+async def async_get_item(hass: HomeAssistant, item_id: str) -> dict[str, Any] | None:
+    """The current stored config for one automation id (read via the executor)."""
+    items = await hass.async_add_executor_job(_read_items, _automations_path(hass))
+    for item in items:
         if str(item.get("id")) == item_id:
             return item
     return None

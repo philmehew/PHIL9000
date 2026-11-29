@@ -19,8 +19,8 @@ from custom_components.phil9000.const import (
     OPTION_AI_ENABLED,
     OPTION_ANALYSIS_DAYS,
     OPTION_ANALYSIS_ENABLED,
-    OPTION_COOLDOWN_DEFAULT,
     OPTION_CUSTOM_PROMPT,
+    OPTION_NOTIFY_ENTITY,
 )
 from custom_components.phil9000.seed import end_of_work_day
 from tests.helpers import (
@@ -67,7 +67,9 @@ async def test_user_flow_creates_entry(hass: HomeAssistant) -> None:
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_ENTITIES] == ["binary_sensor", "switch"]
     assert result["options"][OPTION_ANALYSIS_ENABLED] is False
-    assert result["options"][OPTION_COOLDOWN_DEFAULT] == 3600
+    # The retired engine's cooldown setting stayed configurable long after
+    # nothing read it — a save must not resurrect it.
+    assert "cooldown_default" not in result["options"]
 
 
 async def test_user_flow_preselects_common_domains(hass: HomeAssistant) -> None:
@@ -104,7 +106,6 @@ async def test_options_flow_updates_settings_only(
         result["flow_id"],
         {
             OPTION_AI_ENABLED: True,
-            OPTION_COOLDOWN_DEFAULT: 1800,
             OPTION_ANALYSIS_ENABLED: True,
             OPTION_ANALYSIS_DAYS: 14,
         },
@@ -114,7 +115,7 @@ async def test_options_flow_updates_settings_only(
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options[OPTION_ANALYSIS_ENABLED] is True
     assert entry.options[OPTION_ANALYSIS_DAYS] == 14
-    assert entry.options[OPTION_COOLDOWN_DEFAULT] == 1800
+    assert "cooldown_default" not in entry.options
 
 
 async def test_options_flow_hides_llm_fields_when_ai_off(
@@ -138,7 +139,7 @@ async def test_options_flow_hides_llm_fields_when_ai_off(
     assert OPTION_AGENT_ID not in names and OPTION_CUSTOM_PROMPT not in names
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        {OPTION_AI_ENABLED: False, OPTION_COOLDOWN_DEFAULT: 3600},
+        {OPTION_AI_ENABLED: False},
     )
     await hass.async_block_till_done()
 
@@ -159,12 +160,13 @@ async def test_options_flow_reveals_llm_fields_when_ai_turns_on(
     step (keeping everything typed), and the next Submit saves it all."""
     seed_behaviours(hass, end_of_work_day())
     entry = await setup_entry(hass, options={OPTION_AI_ENABLED: False})
+    hass.states.async_set("notify.mobile", "off")
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
     names = _form_names(result)
     assert OPTION_AGENT_ID not in names
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {OPTION_AI_ENABLED: True, OPTION_COOLDOWN_DEFAULT: 3600}
+        result["flow_id"], {OPTION_AI_ENABLED: True, OPTION_NOTIFY_ENTITY: "notify.mobile"}
     )
     # Not saved yet: the LLM fields re-appear on this step instead.
     assert result["type"] is FlowResultType.FORM
@@ -180,7 +182,7 @@ async def test_options_flow_reveals_llm_fields_when_ai_turns_on(
     assert entry.options[OPTION_AI_ENABLED] is True
     assert entry.options[OPTION_ANALYSIS_ENABLED] is True
     # What was typed before the reveal survives it.
-    assert entry.options[OPTION_COOLDOWN_DEFAULT] == 3600
+    assert entry.options[OPTION_NOTIFY_ENTITY] == "notify.mobile"
 
 
 async def test_options_flow_never_touches_observations(
@@ -206,7 +208,7 @@ async def test_options_flow_never_touches_observations(
 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        {OPTION_AI_ENABLED: False, OPTION_COOLDOWN_DEFAULT: 3600},
+        {OPTION_AI_ENABLED: False},
     )
     await hass.async_block_till_done()
 
@@ -379,7 +381,7 @@ async def test_options_flow_ai_master_switch(hass: HomeAssistant) -> None:
     assert (default() if callable(default) else default) is True
 
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {OPTION_AI_ENABLED: False, OPTION_COOLDOWN_DEFAULT: 3600}
+        result["flow_id"], {OPTION_AI_ENABLED: False}
     )
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -392,9 +394,7 @@ async def test_options_flow_ai_defaults_to_enabled(hass: HomeAssistant) -> None:
     result = await hass.config_entries.options.async_init(entry.entry_id)
     # A user saving the form without touching the switch keeps AI on — the
     # one-step form saves straight away.
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {OPTION_COOLDOWN_DEFAULT: 3600}
-    )
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {})
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options[OPTION_AI_ENABLED] is True

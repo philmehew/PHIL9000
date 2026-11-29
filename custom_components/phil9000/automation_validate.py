@@ -19,7 +19,13 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-_ENTITY_ID_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
+from .subscriptions import is_valid_entity_id
+
+# Canonical entity-id shape for embedded template scanning: ``domain.object``
+# with a domain starting a letter (matches ``subscriptions.is_valid_entity_id``
+# exactly — that function is the single source of truth for value-form ids;
+# this core is reused so the template regexes can never drift looser).
+_ENTITY_CORE = r"[a-z][a-z0-9_]*\.[a-z0-9_]+"
 
 # Keys that would target anything other than the demonstrated entities.
 _TARGETING_KEYS = ("device_id", "area_id", "floor_id", "label_id")
@@ -37,14 +43,17 @@ _MAX_CHARS = 10000
 _WEEKDAY_STRINGS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _MAX_TRIGGERS = 50
 _MAX_ACTIONS = 100
-_STATE_IN_TEMPLATE_RE = re.compile(r"states?\(\s*'([a-z0-9_]+\.[a-z0-9_]+)'\s*\)")
+# Templates may quote with single OR double quotes (both are common LLM output);
+# matching only one would let a hallucinated entity in the other style skip the
+# whitelist scan entirely. Each captures one entity id in group 1.
+_STATE_IN_TEMPLATE_RE = re.compile(rf"""states?\(\s*['"]({_ENTITY_CORE})['"]\s*\)""")
 # ``states['sensor.x'].last_changed`` — the subscript form the pattern
 # compiler emits (and models write): the attribute access needs it, so the
 # whitelist scan must know the shape or a hallucinated entity would slip
 # through the template check.
-_STATE_SUBSCRIPT_RE = re.compile(r"states\[\s*'([a-z0-9_]+\.[a-z0-9_]+)'\s*\]")
+_STATE_SUBSCRIPT_RE = re.compile(rf"""states\[\s*['"]({_ENTITY_CORE})['"]\s*\]""")
 # ``state_attr('sensor.x', 'attr')``: one entity id, one attribute name.
-_STATE_ATTR_RE = re.compile(r"state_attr\(\s*'([a-z0-9_]+\.[a-z0-9_]+)'")
+_STATE_ATTR_RE = re.compile(rf"""state_attr\(\s*['"]({_ENTITY_CORE})['"]""")
 # `trigger.to_state == 'paused'` (without `.state`) compares a State object to
 # a string: HA's State has no string __eq__, so it is ALWAYS false and the
 # branch is silently dead. Models copy this from half-correct docs — refuse it
@@ -69,6 +78,26 @@ class NativeValidation:
         return not self.errors
 
 
+# A candidate with no actions compiles a persistent_notification.create so
+# creating is always safe (see pattern_native). When that service is not
+# installed the failure is not a defect of the pattern — both authoring paths
+# tolerate it and let Create re-validate against the live registry. Matching is
+# on the exact "service … does not exist" phrase, not a bare substring, so an
+# unrelated error that happens to name the service is never silently forgiven.
+PLACEHOLDER_SERVICE = "persistent_notification.create"
+
+
+def report_tolerates_placeholder(report: NativeValidation) -> bool:
+    """True when every error is solely the placeholder service being absent.
+
+    The one rule both ``learned.build_behaviour_draft`` and the LLM author
+    pass share, so the tolerance can never drift between the two routes.
+    """
+    return bool(report.errors) and all(
+        f"service {PLACEHOLDER_SERVICE} does not exist" in error for error in report.errors
+    )
+
+
 def _drop_trigger_duplicates(node: Any) -> int:
     """In place: remove ``trigger`` when ``platform`` says the same thing.
 
@@ -90,13 +119,24 @@ def _drop_trigger_duplicates(node: Any) -> int:
     return fixed
 
 
+def _is_time_node(node: dict[str, Any]) -> bool:
+    """A time trigger or time condition — the only place HA wants mon..sun."""
+    return (
+        node.get("platform") == "time"
+        or node.get("trigger") == "time"
+        or node.get("condition") == "time"
+    )
+
+
 def _normalise_weekdays(config: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     """Convert ISO weekday integers (1=Mon..7=Sun) to HA's day-name strings.
 
-    Only ``weekday`` keys (in time triggers/conditions) are touched: that is
-    the sole place HA wants ``mon``..``sun`` and small models hand over
-    integers. Other small ints — ``for``/``minutes``, ``offset`` — are left
-    alone. Returns the (copied) config and whether anything was converted.
+    Scoped to ``weekday`` keys *inside a time trigger/condition* (a dict whose
+    ``platform``/``trigger``/``condition`` is ``time``): that is the sole place
+    HA wants ``mon``..``sun`` and where small models hand over integers.
+    Converting ``weekday`` anywhere would also rewrite a legitimate service-call
+    payload (``data: {weekday: 3}``) to ``"wed"`` and silently break it. Returns
+    the (copied) config and whether anything was converted.
     """
     changed = False
 
@@ -111,8 +151,10 @@ def _normalise_weekdays(config: dict[str, Any]) -> tuple[dict[str, Any], bool]:
 
     def walk(node: Any) -> Any:
         if isinstance(node, dict):
+            in_time = _is_time_node(node)
             return {
-                key: conv(value) if key == "weekday" else walk(value) for key, value in node.items()
+                key: (conv(value) if in_time and key == "weekday" else walk(value))
+                for key, value in node.items()
             }
         if isinstance(node, list):
             return [walk(item) for item in node]
@@ -144,7 +186,7 @@ def automation_entities(config: dict[str, Any]) -> set[str]:
                 if key == "entity_id":
                     values = value if isinstance(value, list) else [value]
                     for entity in values:
-                        if isinstance(entity, str) and _ENTITY_ID_RE.match(entity.strip()):
+                        if isinstance(entity, str) and is_valid_entity_id(entity.strip()):
                             found.add(entity.strip())
                 visit(value)
         elif isinstance(node, list):
@@ -274,7 +316,7 @@ def _check_node(
             if not isinstance(entity, str):
                 continue
             entity = entity.strip()
-            if _ENTITY_ID_RE.match(entity) and entity not in allowed_entities:
+            if is_valid_entity_id(entity) and entity not in allowed_entities:
                 report.errors.append(
                     f"{path}: {entity} was never demonstrated or observed — refusing it"
                 )
@@ -283,7 +325,7 @@ def _check_node(
         isinstance(key, str)
         and key in _SERVICE_KEYS
         and isinstance(value, str)
-        and _ENTITY_ID_RE.match(value)
+        and is_valid_entity_id(value)
         and value.split(".", 1)[0] not in _NON_SERVICES
     ):
         domain, service = value.split(".", 1)

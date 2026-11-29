@@ -15,10 +15,13 @@ desk is powered down.
 
 1. **Observe first.** The initial purpose is to observe, identify patterns, and ask the user
    questions about what those patterns are. Do not act autonomously by default.
-2. **LLM for discovery, Python for execution.** LLM involvement is limited to periodic
-   parsing/analysis of data to identify and firm up behavioural patterns. Detecting a learned
-   pattern and executing its action must be pure Python logic (criteria matching → action) with
-   no LLM in the loop. Keep this separation architectural, not incidental.
+2. **No LLM in the execution loop.** This is the hard, permanent guarantee: a
+   behaviour that fires and acts does so through deterministic logic — today, a
+   native Home Assistant automation Home Assistant runs — with no LLM consulted
+   at trigger or action time. It says nothing about *who writes* that
+   automation: authoring a proposal's YAML may be LLM-driven or a deterministic
+   compile. Authoring is an origin-agnostic, switchable choice (LLM when one is
+   configured, deterministic otherwise), never a runtime dependency.
 3. **User in the loop.** PHIL9000 offers information on what it has learned and makes suggestions
    for what it should do. Users must be able to understand learned behaviours (and the entities
    involved), offer corrections, and define/adjust actions for when behaviours are detected.
@@ -26,6 +29,16 @@ desk is powered down.
    suggestions as data/models first, so any UI ( Lovelace card, config flow panel, etc.) can be
    layered on later. Consider a minimal service/API surface for inspecting and editing learned
    behaviours from the start.
+5. **Origin-agnostic proposals (parity).** How a candidate is *discovered*
+   differs — a recorded demonstration vs a nightly-discovered pattern — but from
+   the moment a proposal exists it runs through one code path: the same
+   authoring (LLM or deterministic), review card, refine loop, Create gate and
+   confirmed lifecycle. The user should see no difference between a recorded and
+   a learned proposal beyond where it came from. Recorded and learned evidence
+   share one structured shape (triggers, actions, schedule, a dedup signature),
+   so the two dedup against each other. PHIL9000's remit has grown from
+   "learn patterns" to "turn any evidence into a native automation" — maximise
+   parity between the two discovery routes.
 
 ## Domain vocabulary (working)
 
@@ -40,7 +53,8 @@ desk is powered down.
   day? Would you like me to do Y when it happens?"
 
 - **Confirmed behaviour / action:** a behaviour the user has confirmed, plus the action(s) to
-  execute when it is detected. Executed via pure Python matching, no LLM.
+  run when it is detected — realized as a native Home Assistant automation, so Home Assistant
+  runs it deterministically (no LLM at run time).
 
 ## Technical constraints
 

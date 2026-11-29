@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import analysis
 from .activity import DEFAULT_LIMIT, merge_event_history
+from .analyser import DEFAULT_LOOKBACK_DAYS
 from .automation_validate import automation_entities
 from .automation_writer import (
     automation_state,
@@ -24,10 +25,10 @@ from .const import (
     CONFIG_DIR,
     DOMAIN,
     OBSERVABLE_DOMAINS,
+    OPTION_ANALYSIS_DAYS,
     domain_label_parts,
 )
-from .models import Behaviour, BehaviourAction, BehaviourStatus
-from .pattern_native import compile_behaviour
+from .models import Behaviour, BehaviourStatus
 from .recording import direct_native_automation, suggest_native_name, summarise_automation
 from .subscriptions import is_valid_entity_id
 
@@ -105,18 +106,47 @@ def _event_feed(runtime: Phil9000Runtime) -> list[dict[str, Any]]:
 
 
 def _preview(behaviour: Behaviour) -> dict[str, Any]:
-    """What Create automation would build — compiled and summarised on read.
+    """What Create automation would build — the unified proposal payload (D12).
 
-    Compilation is pure and cheap, so a nightly-refined candidate's preview
-    is always current; there is no stored draft to keep in sync. A pattern
-    that cannot be expressed natively reports the reason instead, and the
-    card shows it in place of the Create button.
+    Candidates are created *from their stored draft* and nothing else: the
+    authoring switch (✨ Propose / Build from what I have) is the single author,
+    so the card previews exactly the config Create will write, in the same shape
+    a recorded proposal shows (summary lines plus the YAML Home Assistant will
+    run). A candidate with no draft yet — the normal pre-Propose state, or a
+    hand-written row — says so in place of the Create button.
     """
-    try:
-        compiled = compile_behaviour(behaviour)
-    except ValueError as err:
-        return {"preview": None, "preview_error": str(err)}
-    return {"preview": summarise_automation(compiled.config)[:6], "preview_notes": compiled.notes}
+    import yaml  # function-local: purity guard
+
+    if not behaviour.draft:
+        return {
+            "preview": None,
+            "preview_error": "No automation drafted yet — press ✨ Propose to draft one "
+            "with the model, or Build from what I have to compile it from the pattern.",
+        }
+    # A pattern with no actions compiles to the placeholder notification
+    # (pattern_native); re-surface the "press Refine" hint the compiler notes
+    # carry, derived here so the draft stays just the config.
+    notes = (
+        [
+            "no actions are defined yet — it announces the detection instead; "
+            "press Refine after creating to give it real actions"
+        ]
+        if not behaviour.actions
+        else []
+    )
+    # The loud deterministic fallback (E3): when an LLM pass was asked for and
+    # refused, the draft is the pattern's own build — the user must see that,
+    # not silently get less than they chose.
+    if behaviour.draft_authored_by == "deterministic (fallback)":
+        notes = [
+            "the model's proposal was refused — built from the pattern directly; "
+            "press ✨ again to try the model, or Refine to adjust it"
+        ] + notes
+    return {
+        "preview": summarise_automation(behaviour.draft)[:6],
+        "preview_notes": notes,
+        "preview_yaml": yaml.safe_dump(behaviour.draft, allow_unicode=True, sort_keys=False),
+    }
 
 
 def _entry(hass: HomeAssistant):  # noqa: ANN202 — ConfigEntry (HA type, purity guard)
@@ -163,11 +193,23 @@ def async_setup(hass: HomeAssistant) -> None:
     ) -> None:
         if (runtime := _require(hass, connection, msg)) is None:
             return
+        entries = hass.config_entries.async_entries(DOMAIN)
+        window_days = (
+            int(entries[0].options.get(OPTION_ANALYSIS_DAYS, DEFAULT_LOOKBACK_DAYS))
+            if entries
+            else DEFAULT_LOOKBACK_DAYS
+        )
         connection.send_result(
             msg["id"],
             {
                 "path": hass.config.path(CONFIG_DIR, BEHAVIOURS_FILE),
                 "observed_entities": _observed_entities(hass),
+                # The authoring switch: the learned cards show ✨ Propose only
+                # when a model route exists (deterministic is always available).
+                "llm_available": runtime.llm_available,
+                # The audit window, so a candidate's "seen N times" reads
+                # "...in the last M days" honestly.
+                "window_days": window_days,
                 "behaviours": [
                     {
                         **behaviour.to_dict(),
@@ -183,6 +225,7 @@ def async_setup(hass: HomeAssistant) -> None:
                         "created_at": record.created_at,
                         "hits": record.hits,
                         "source": record.source,
+                        "feedback": record.feedback,
                         "origin": (
                             record.demo.get("occurrences_at_creation")
                             if record.demo.get("kind") == "pattern"
@@ -237,44 +280,7 @@ def async_setup(hass: HomeAssistant) -> None:
             )
             return
         runtime.engine.remove_behaviour(msg["behaviour_id"])
-        await hass.async_add_executor_job(
-            runtime.store.save, list(runtime.engine.behaviours.values())
-        )
-        connection.send_result(msg["id"])
-
-    @websocket_api.websocket_command(
-        {
-            "type": "phil9000/set_actions",
-            vol.Required(ATTR_BEHAVIOUR_ID): str,
-            vol.Required("actions"): [
-                vol.Schema(
-                    {
-                        vol.Required("domain"): str,
-                        vol.Required("service"): str,
-                        vol.Optional("entity_id", default=""): str,
-                        vol.Optional("data", default=dict): dict,
-                    }
-                )
-            ],
-        }
-    )
-    @websocket_api.async_response
-    async def handle_set_actions(
-        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
-    ) -> None:
-        if (runtime := _require(hass, connection, msg, admin=True)) is None:
-            return
-        actions = [
-            BehaviourAction(
-                action["domain"], action["service"], action["entity_id"], dict(action["data"])
-            )
-            for action in msg["actions"]
-        ]
-        try:
-            await runtime.async_set_actions(hass, msg[ATTR_BEHAVIOUR_ID], actions)
-        except ValueError as err:
-            connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
-            return
+        await runtime.async_persist_behaviours(hass)
         connection.send_result(msg["id"])
 
     @websocket_api.websocket_command(
@@ -415,6 +421,35 @@ def async_setup(hass: HomeAssistant) -> None:
             return
         connection.send_result(msg["id"])
 
+    @websocket_api.websocket_command(
+        {
+            "type": "phil9000/set_notes",
+            vol.Required(ATTR_BEHAVIOUR_ID): str,
+            vol.Required("notes"): vol.All(str, vol.Length(max=2000)),
+        }
+    )
+    @websocket_api.async_response
+    async def handle_set_notes(
+        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+    ) -> None:
+        """Save the user's notes on a learned pattern before proposing it.
+
+        The learned counterpart of the recording notes box: text the authoring
+        model is told alongside the pattern (plan E4). Persisted on the engine
+        row so it survives a reload and rides into every Propose from then on.
+        """
+        if (runtime := _require(hass, connection, msg, admin=True)) is None:
+            return
+        behaviour = runtime.engine.behaviours.get(msg[ATTR_BEHAVIOUR_ID])
+        if behaviour is None:
+            connection.send_error(
+                msg["id"], websocket_api.ERR_NOT_FOUND, f"no behaviour {msg[ATTR_BEHAVIOUR_ID]}"
+            )
+            return
+        behaviour.notes = msg["notes"].strip()
+        await runtime.async_persist_behaviours(hass)
+        connection.send_result(msg["id"])
+
     @websocket_api.websocket_command({"type": "phil9000/monitoring"})
     @websocket_api.async_response
     async def handle_monitoring(
@@ -470,6 +505,9 @@ def async_setup(hass: HomeAssistant) -> None:
         if _require(hass, connection, msg, admin=True) is None:
             return
         entry = _entry(hass)
+        if entry is None:
+            connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "PHIL9000 is not set up")
+            return
         entity_id = msg["entity_id"].strip().lower()
         if not is_valid_entity_id(entity_id):
             connection.send_error(
@@ -512,6 +550,9 @@ def async_setup(hass: HomeAssistant) -> None:
         if (runtime := _require(hass, connection, msg, admin=True)) is None:
             return
         entry = _entry(hass)
+        if entry is None:
+            connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "PHIL9000 is not set up")
+            return
         entity_id = msg["entity_id"].strip().lower()
         if not is_valid_entity_id(entity_id):
             connection.send_error(
@@ -555,6 +596,9 @@ def async_setup(hass: HomeAssistant) -> None:
         if _require(hass, connection, msg, admin=True) is None:
             return
         entry = _entry(hass)
+        if entry is None:
+            connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "PHIL9000 is not set up")
+            return
         wanted = {domain.strip().lower() for domain in msg["domains"]}
         unknown = sorted(wanted - OBSERVABLE_DOMAINS)
         if unknown:
@@ -667,9 +711,7 @@ def async_setup(hass: HomeAssistant) -> None:
             pending = runtime.engine.behaviours.get(proposal_id or "")
             if pending is not None and pending.status is BehaviourStatus.CANDIDATE:
                 runtime.engine.remove_behaviour(proposal_id or "")
-                await hass.async_add_executor_job(
-                    runtime.store.save, list(runtime.engine.behaviours.values())
-                )
+                await runtime.async_persist_behaviours(hass)
         await runtime.async_persist_recording(hass)
         runtime.push_recording()
         connection.send_result(msg["id"], _recording_snapshot(runtime))
@@ -744,9 +786,7 @@ def async_setup(hass: HomeAssistant) -> None:
         from custom_components.phil9000.automation_writer import (
             async_get_item,
             async_lookup_entity_id,
-            async_set_automation,
         )
-        from custom_components.phil9000.models import NativeAutomationRecord
 
         session = runtime.recording
         if msg["direct"]:
@@ -803,7 +843,7 @@ def async_setup(hass: HomeAssistant) -> None:
             # A revision of an existing automation: its entities were taught
             # once already, so they stay legitimate even though the demo
             # session that created them is long spent.
-            current = async_get_item(hass, automation_id)
+            current = await async_get_item(hass, automation_id)
             if current is not None:
                 allowed |= automation_entities(current)
             allowed |= set(existing.demo.get("entities") or ())
@@ -819,22 +859,9 @@ def async_setup(hass: HomeAssistant) -> None:
                 "the staged automation was refused: " + "; ".join(report.errors[:3]),
             )
             return
-        # The HA alias carries a visible PHIL9000 prefix so these automations
-        # are recognisable in HA's own lists; the registry row keeps the bare
-        # name (re-saving always rebuilds the alias, never double-prefixes).
-        alias = name if name.startswith("P9000 - ") else f"P9000 - {name}"
-        item: dict[str, Any] = {"id": automation_id, "alias": alias, **report.config}
-        if description:
-            item["description"] = description
-        try:
-            await async_set_automation(hass, item)
-        except Exception as err:  # noqa: BLE001 — surface HA's refusal as panel error
-            connection.send_error(
-                msg["id"],
-                websocket_api.ERR_NOT_SUPPORTED,
-                f"Home Assistant could not apply the automation: {err}",
-            )
-            return
+        # The write + registry-row tail is shared with the learned path
+        # (async_commit_automation): the P9000 alias, HA's config collection,
+        # the registry row carrying provenance through a revision.
         if existing is not None:
             demo = existing.demo  # the original teaching evidence survives
         else:
@@ -846,20 +873,32 @@ def async_setup(hass: HomeAssistant) -> None:
                     {t.entity_id for t in session.triggers} | {a.entity_id for a in session.actions}
                 ),
             }
-        await runtime.async_upsert_native(
-            hass,
-            NativeAutomationRecord(
-                id=automation_id,
+        from custom_components.phil9000.learned import async_commit_automation
+
+        try:
+            await async_commit_automation(
+                hass,
+                runtime,
+                automation_id=automation_id,
                 name=name,
                 description=description,
-                config=item,
+                config=report.config,
                 demo=demo,
                 created_at=(
                     existing.created_at if existing is not None else datetime.now(UTC).isoformat()
                 ),
                 hits=existing.hits if existing is not None else 0,
-            ),
-        )
+                # A revision keeps its provenance (D15): a learned automation
+                # refined and re-created stays learned — and on its tab.
+                source=existing.source if existing is not None else "recorded",
+            )
+        except Exception as err:  # noqa: BLE001 — surface HA's refusal as panel error
+            connection.send_error(
+                msg["id"],
+                websocket_api.ERR_NOT_SUPPORTED,
+                f"Home Assistant could not apply the automation: {err}",
+            )
+            return
         runtime.recording.clear()
         await runtime.async_persist_recording(hass)
         runtime.push_recording()
@@ -985,6 +1024,49 @@ def async_setup(hass: HomeAssistant) -> None:
 
     @websocket_api.websocket_command(
         {
+            "type": "phil9000/learned_author",
+            vol.Required(ATTR_BEHAVIOUR_ID): str,
+            # The per-proposal authoring choice: omit for the household default
+            # (the model when one is configured, the deterministic build
+            # otherwise); "deterministic" forces a build from the pattern.
+            vol.Optional("mode"): vol.In(["llm", "deterministic"]),
+        }
+    )
+    @websocket_api.async_response
+    async def handle_learned_author(
+        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+    ) -> None:
+        """Author a learned candidate's proposal draft on demand (plan E4).
+
+        The learned counterpart of the recording flow's "✨ Propose automation":
+        it runs the shared authoring switch (LLM when a route is available, the
+        deterministic compile otherwise, with a loud deterministic fallback) and
+        stores the validated draft on the candidate, so the card previews and
+        Create builds exactly this. Nothing is written to Home Assistant here.
+        """
+        if (runtime := _require(hass, connection, msg, admin=True)) is None:
+            return
+        entry = _entry(hass)
+        behaviour = runtime.engine.behaviours.get(msg[ATTR_BEHAVIOUR_ID])
+        if behaviour is None:
+            connection.send_error(
+                msg["id"],
+                websocket_api.ERR_NOT_FOUND,
+                f"no candidate {msg[ATTR_BEHAVIOUR_ID]} to draft",
+            )
+            return
+        try:
+            result = await analysis.async_author_learned(
+                hass, entry, runtime, behaviour, mode=msg.get("mode")
+            )
+        except (analysis.AuthoringError, analysis.AnalysisUnavailableError, ValueError) as err:
+            connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
+            return
+        _LOGGER.info("Learned candidate %r drafted by %s", behaviour.name, result["authored_by"])
+        connection.send_result(msg["id"], result)
+
+    @websocket_api.websocket_command(
+        {
             "type": "phil9000/refine_behaviour",
             vol.Required("behaviour_id"): str,
             vol.Required("message"): vol.All(str, vol.Length(min=1, max=500)),
@@ -1048,13 +1130,13 @@ def async_setup(hass: HomeAssistant) -> None:
         handle_behaviours,
         handle_set_status,
         handle_delete_behaviour,
-        handle_set_actions,
         handle_activity,
         handle_subscribe_activity,
         handle_analysis_log,
         handle_subscribe_analysis_log,
         handle_run_analysis,
         handle_set_name,
+        handle_set_notes,
         handle_monitoring,
         handle_mute_entity,
         handle_unmute_entity,
@@ -1071,6 +1153,7 @@ def async_setup(hass: HomeAssistant) -> None:
         handle_native_delete,
         handle_native_set_enabled,
         handle_learned_create,
+        handle_learned_author,
         handle_refine_behaviour,
         handle_subscribe_recording,
     ):

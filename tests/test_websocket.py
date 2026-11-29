@@ -16,7 +16,7 @@ from custom_components.phil9000.const import (
     OPTION_AGENT_ID,
     OPTION_AI_ENABLED,
 )
-from custom_components.phil9000.models import Behaviour, BehaviourStatus, BehaviourStep
+from custom_components.phil9000.models import BehaviourStatus
 from custom_components.phil9000.seed import end_of_work_day
 from tests.helpers import (
     KITCHEN,
@@ -25,6 +25,7 @@ from tests.helpers import (
     capture_calls,
     fire_evening,
     native_env,
+    native_rows,
     reload_behaviours,
     seed_behaviours,
     set_state,
@@ -47,18 +48,28 @@ async def _send(client, msg_id: int, payload: dict) -> dict:
 async def test_behaviours_list_preview_and_learned_create(
     hass: HomeAssistant, hass_ws_client, tmp_path
 ) -> None:
-    """The Phase 3 card data: compile-on-read preview, then Create → native.
+    """The unified card data: the stored draft previews the Create, then
+    Create → native.
 
     Confirming a candidate through the websocket no longer flips a status:
-    the compiled automation is created in Home Assistant, the engine row
+    the stored draft is created in Home Assistant, the engine row
     disappears, and the native list gains a ``learned`` row with the
     pattern's sighting count as provenance.
     """
+    from homeassistant.setup import async_setup_component
+
+    from custom_components.phil9000 import learned
+
     behaviour = end_of_work_day(status=BehaviourStatus.CANDIDATE)
     # Drop the schedule so the replay is clock-proof.
     behaviour.weekdays = set()
     behaviour.time_start = behaviour.time_end = None
-    from homeassistant.setup import async_setup_component
+    # The nightly's draft (D12): what the card previews is what Create builds.
+    behaviour.draft = learned.build_behaviour_draft(
+        behaviour,
+        allowed_entities={OFFICE, KITCHEN},
+        service_exists=lambda domain, service: True,
+    )
 
     native_env(hass, tmp_path)
     assert await async_setup_component(hass, "automation", {"automation": []})
@@ -73,7 +84,8 @@ async def test_behaviours_list_preview_and_learned_create(
 
     client = await hass_ws_client(hass)
 
-    # List: the candidate is visible with its steps and a Create preview.
+    # List: the candidate is visible with its steps and a Create preview —
+    # the draft's summary lines plus the exact YAML.
     out = await _send(client, 1, {"type": "phil9000/behaviours"})
     assert out["success"] is True
     assert out["result"]["observed_entities"] == sorted(
@@ -87,8 +99,9 @@ async def test_behaviours_list_preview_and_learned_create(
     assert listed["preview"] and "preview_error" not in listed
     assert any("kitchen_presence" in line for line in listed["preview"])
     assert any("announces" in line for line in listed["preview_notes"])
+    assert "triggers:" in listed["preview_yaml"]
 
-    # Create automation: HA builds it, the engine row is gone.
+    # Create automation: HA builds the draft, the engine row is gone.
     out = await _send(
         client, 2, {"type": "phil9000/learned_create", "behaviour_id": "end_of_work_day"}
     )
@@ -115,78 +128,71 @@ async def test_behaviours_list_preview_and_learned_create(
     assert "unknown behaviour" in out["error"]["message"]
 
 
-async def test_learned_create_refuses_uncompilable_pattern(
+async def test_candidate_without_draft_authors_on_demand(
     hass: HomeAssistant, hass_ws_client, tmp_path
 ) -> None:
-    """A pattern native automations cannot express: preview says why, Create
-    refuses, and the old confirm command reports the same reason."""
+    """A candidate with no draft previews nothing and refuses Create — until the
+    on-demand Propose step (`learned_author`) authors it through the switch,
+    after which Create lands a native automation built from that draft."""
     from homeassistant.setup import async_setup_component
 
-    behaviour = Behaviour(
-        id="llm-toggle",
-        name="Toggle pair",
-        steps=[BehaviourStep(OFFICE, "on"), BehaviourStep(OFFICE, "off", max_gap_seconds=60)],
-    )
     native_env(hass, tmp_path)
     assert await async_setup_component(hass, "automation", {"automation": []})
     await hass.async_block_till_done()
-    seed_behaviours(hass, behaviour)
+    # the deterministic draft of an action-less pattern announces via a
+    # placeholder; register it so Create's full re-validation accepts the draft
+    hass.services.async_register("persistent_notification", "create", lambda call: None)
+    seed_behaviours(hass, end_of_work_day(status=BehaviourStatus.CANDIDATE))
     hass.states.async_set(OFFICE, "on")
+    hass.states.async_set(KITCHEN, "off")
     await setup_entry(hass)
 
     client = await hass_ws_client(hass)
     out = await _send(client, 1, {"type": "phil9000/behaviours"})
     listed = out["result"]["behaviours"][0]
     assert listed["preview"] is None
-    assert "two states" in listed["preview_error"]
+    assert "No automation drafted" in listed["preview_error"]
+    # the payload carries the authoring switch and the audit window
+    assert out["result"]["llm_available"] is False
+    assert out["result"]["window_days"] >= 1
 
-    out = await _send(client, 2, {"type": "phil9000/learned_create", "behaviour_id": "llm-toggle"})
+    # No draft: Create and the legacy confirm both refuse, pointing at Propose.
+    out = await _send(
+        client, 2, {"type": "phil9000/learned_create", "behaviour_id": "end_of_work_day"}
+    )
     assert out["success"] is False
-    assert "two states" in out["error"]["message"]
-
-    # The legacy confirm path routes into the same gate and reports the same
-    # reason; the candidate stays put, untouched.
+    assert "no proposal draft" in out["error"]["message"]
     out = await _send(
         client,
         3,
-        {"type": "phil9000/set_status", "behaviour_id": "llm-toggle", "status": "confirmed"},
+        {"type": "phil9000/set_status", "behaviour_id": "end_of_work_day", "status": "confirmed"},
     )
     assert out["success"] is False
-    assert "two states" in out["error"]["message"]
-    assert reload_behaviours(hass)[0].id == "llm-toggle"
-    out = await _send(client, 4, {"type": "phil9000/behaviours"})
-    assert out["result"]["native_automations"] == []
+    assert "no proposal draft" in out["error"]["message"]
 
-
-async def test_set_actions_persists(hass: HomeAssistant, hass_ws_client) -> None:
-    seed_behaviours(hass, end_of_work_day())
-    await setup_entry(hass)
-
-    client = await hass_ws_client(hass)
+    # On-demand authoring (deterministic — no model configured) fills a draft.
     out = await _send(
         client,
-        1,
+        4,
         {
-            "type": "phil9000/set_actions",
+            "type": "phil9000/learned_author",
             "behaviour_id": "end_of_work_day",
-            "actions": [
-                {
-                    "domain": "tts",
-                    "service": "speak",
-                    "entity_id": "tts.home_assistant_cloud",
-                    "data": {"message": "welcome home"},
-                },
-                {"domain": "switch", "service": "turn_off", "entity_id": "switch.desk"},
-            ],
+            "mode": "deterministic",
         },
     )
     assert out["success"] is True
+    assert out["result"]["authored_by"] == "deterministic"
+    out = await _send(client, 5, {"type": "phil9000/behaviours"})
+    listed = out["result"]["behaviours"][0]
+    assert listed["preview"] and "persistent_notification.create" in listed["preview_yaml"]
 
-    reloaded = reload_behaviours(hass)[0]
-    assert len(reloaded.actions) == 2
-    assert reloaded.actions[0].data == {"message": "welcome home"}
-    # entity_id defaulted in the schema
-    assert reloaded.actions[1].entity_id == "switch.desk"
+    # Create now lands a native automation built from exactly that draft.
+    out = await _send(
+        client, 6, {"type": "phil9000/learned_create", "behaviour_id": "end_of_work_day"}
+    )
+    assert out["success"] is True
+    out = await _send(client, 7, {"type": "phil9000/behaviours"})
+    assert [r["id"] for r in out["result"]["native_automations"]] == ["end_of_work_day"]
 
 
 async def test_websocket_error_paths(hass: HomeAssistant, hass_ws_client) -> None:
@@ -650,7 +656,6 @@ async def test_mutating_commands_require_admin(
     mutations: list[dict] = [
         {"type": "phil9000/set_status", "behaviour_id": "end_of_work_day", "status": "dismissed"},
         {"type": "phil9000/set_name", "behaviour_id": "end_of_work_day", "name": "Nope"},
-        {"type": "phil9000/set_actions", "behaviour_id": "end_of_work_day", "actions": []},
         {"type": "phil9000/mute_entity", "entity_id": OFFICE},
         {"type": "phil9000/unmute_entity", "entity_id": OFFICE},
         {"type": "phil9000/set_observed", "entity_id": OFFICE, "observed": False},
@@ -960,7 +965,7 @@ async def test_refine_behaviour_command(
     )
     out = await _send(client, 6, {"type": "phil9000/record_save"})
     assert out["success"] is True, out
-    baseline = async_get_item(hass, automation_id)
+    baseline = await async_get_item(hass, automation_id)
     assert baseline is not None and "conditions" not in baseline
 
     # Refine sends the STORED config and the request; the reply is staged.
@@ -979,7 +984,7 @@ async def test_refine_behaviour_command(
     assert out["success"] is True, out
     assert "only while occupied" in agent.calls[-1]
     assert "switch.desk" in agent.calls[-1]  # HA's stored config was shown
-    assert async_get_item(hass, automation_id) == baseline  # untouched
+    assert await async_get_item(hass, automation_id) == baseline  # untouched
     assert runtime.recording.proposal_id == automation_id
     out = await _send(client, 8, {"type": "phil9000/record_status"})
     assert out["result"]["proposal_revises"] == "Office presence on → turn on desk"
@@ -997,14 +1002,14 @@ async def test_refine_behaviour_command(
     staged = out["result"]["proposal"]
     assert staged["native"] is True and staged["automation_id"] == automation_id
     assert staged["config"]["conditions"][0]["for"] == {"minutes": 5}
-    assert async_get_item(hass, automation_id) == baseline  # still untouched
+    assert await async_get_item(hass, automation_id) == baseline  # still untouched
 
     # Create applies the staged revision in place: same id, one registry row.
     runtime.native_automations[0].hits = 2  # pretend it fired twice since Create
     out = await _send(client, 10, {"type": "phil9000/record_save"})
     assert out["success"] is True, out
     assert out["result"]["behaviour_id"] == automation_id
-    applied = async_get_item(hass, automation_id)
+    applied = await async_get_item(hass, automation_id)
     assert applied is not None and applied != baseline and applied["id"] == automation_id
     assert applied["conditions"][0]["for"] == {"minutes": 5}
     assert len(runtime.native_automations) == 1
@@ -1026,7 +1031,7 @@ async def test_refine_behaviour_command(
     out = await _send(client, 12, {"type": "phil9000/record_clear"})
     assert out["success"] is True
     assert runtime.recording.proposal is None
-    assert async_get_item(hass, automation_id) == applied  # the discard changed nothing
+    assert await async_get_item(hass, automation_id) == applied  # the discard changed nothing
 
     # Unknown and legacy ids refuse with the evidence.
     out = await _send(
@@ -1041,6 +1046,77 @@ async def test_refine_behaviour_command(
         {"type": "phil9000/refine_behaviour", "behaviour_id": "end_of_work_day", "message": "x"},
     )
     assert out["success"] is False and "only recorded automations" in out["error"]["message"]
+
+
+async def test_learned_refine_and_create_keeps_provenance(
+    hass: HomeAssistant, hass_ws_client, tmp_path, monkeypatch
+) -> None:
+    """Refine + Create of a LEARNED automation preserves provenance (D15):
+    the registry row and native_automations.yaml keep ``source: learned``
+    (the card keeps its Learn-tab home), the id and the hit counter."""
+    from homeassistant.setup import async_setup_component
+
+    from custom_components.phil9000.automation_writer import async_get_item
+
+    behaviour = end_of_work_day(status=BehaviourStatus.CANDIDATE)
+    from custom_components.phil9000 import learned
+
+    behaviour.draft = learned.build_behaviour_draft(
+        behaviour,
+        allowed_entities={OFFICE, KITCHEN, "switch.desk"},
+        service_exists=lambda domain, service: True,
+    )
+    native_env(hass, tmp_path)
+    assert await async_setup_component(hass, "automation", {"automation": []})
+    await hass.async_block_till_done()
+    capture_calls(hass, "persistent_notification", "create")
+    capture_calls(hass, "switch", "turn_on")
+    agent = _FakeRecordAgent(NATIVE_REPLY)
+    monkeypatch.setattr(analysis, "async_call_agent", agent)
+    seed_behaviours(hass, behaviour)
+    hass.states.async_set(OFFICE, "on")
+    hass.states.async_set(KITCHEN, "off")
+    hass.states.async_set("switch.desk", "off")
+    await setup_entry(hass, data={CONF_ENTITIES: [OFFICE, KITCHEN, "switch.desk"]})
+    client = await hass_ws_client(hass)
+
+    # Create the learned automation, then bump its counter like a live week.
+    out = await _send(
+        client, 1, {"type": "phil9000/learned_create", "behaviour_id": "end_of_work_day"}
+    )
+    assert out["success"] is True, out
+    runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
+    assert runtime.native_automations[0].source == "learned"
+    runtime.native_automations[0].hits = 3
+
+    # Refine stages a revision of the live automation...
+    agent.reply = NATIVE_REPLY + (
+        f'conditions:\n  - condition: state\n    entity_id: {OFFICE}\n    state: "on"\n'
+    )
+    out = await _send(
+        client,
+        2,
+        {
+            "type": "phil9000/refine_behaviour",
+            "behaviour_id": "end_of_work_day",
+            "message": "only while occupied",
+        },
+    )
+    assert out["success"] is True, out
+    # ...and Create applies it in place — provenance and counter survive.
+    out = await _send(client, 3, {"type": "phil9000/record_save"})
+    assert out["success"] is True, out
+    applied = await async_get_item(hass, "end_of_work_day")
+    assert applied is not None and applied.get("conditions")
+    row = runtime.native_automations[0]
+    assert row.source == "learned"
+    assert row.hits == 3
+    stored = next(r for r in native_rows(hass) if r.id == "end_of_work_day")
+    assert stored.source == "learned"
+    # It stays a Learn-tab row: the panel groups on the persisted source.
+    out = await _send(client, 4, {"type": "phil9000/behaviours"})
+    (listed,) = out["result"]["native_automations"]
+    assert listed["source"] == "learned"
 
 
 async def test_delete_behaviour_command(hass: HomeAssistant, hass_ws_client) -> None:
@@ -1469,3 +1545,33 @@ async def test_record_card_respects_the_ai_master_switch(
     client = await hass_ws_client(hass)
     out = await _send(client, 1, {"type": "phil9000/record_status"})
     assert out["result"]["llm_available"] is False
+
+
+async def test_set_notes_persists_on_a_candidate(hass: HomeAssistant, hass_ws_client) -> None:
+    """Notes saved before Propose persist on the engine row (the learned
+    counterpart of the recording notes box; they ride into the author prompt)."""
+    seed_behaviours(hass, end_of_work_day(status=BehaviourStatus.CANDIDATE))
+    await setup_entry(hass)
+    client = await hass_ws_client(hass)
+
+    out = await _send(
+        client,
+        1,
+        {
+            "type": "phil9000/set_notes",
+            "behaviour_id": "end_of_work_day",
+            "notes": "  weekdays only  ",
+        },
+    )
+    assert out["success"] is True
+    assert reload_behaviours(hass)[0].notes == "weekdays only"  # trimmed on save
+
+    # Clearing works too, and an unknown id is refused rather than swallowed.
+    out = await _send(
+        client, 2, {"type": "phil9000/set_notes", "behaviour_id": "end_of_work_day", "notes": ""}
+    )
+    assert reload_behaviours(hass)[0].notes == ""
+    out = await _send(
+        client, 3, {"type": "phil9000/set_notes", "behaviour_id": "nope", "notes": "x"}
+    )
+    assert out["success"] is False

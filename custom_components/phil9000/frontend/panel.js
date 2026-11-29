@@ -1,19 +1,23 @@
 /**
- * PHIL9000 sidebar panel — recent activity feed, learned behaviours with
- * confidence and evidence; confirm / dismiss / reopen, rename, edit actions,
- * and an "Analyse now" button that runs the LLM pattern analysis.
+ * PHIL9000 sidebar panel — recent activity feed, learned proposals with
+ * their audited evidence; create / dismiss / reopen, rename, and an
+ * "Analyse now" button that runs the LLM pattern analysis.
+ *
+ * Unified proposal pipeline: a learned candidate and a recorded proposal
+ * review through the same card — "what it would do" summary lines plus the
+ * exact YAML — and confirmed automations of every origin share one card.
  *
  * Plain JS web component, no build step and no framework. Data flows over
  * the Home Assistant websocket API (phil9000/behaviours, phil9000/activity,
  * phil9000/subscribe_activity, phil9000/analysis_log,
  * phil9000/subscribe_analysis_log, phil9000/run_analysis, phil9000/set_status,
- * phil9000/set_name, phil9000/set_actions, phil9000/monitoring,
+ * phil9000/set_name, phil9000/monitoring,
  * phil9000/set_observed, phil9000/set_domains, phil9000/mute_entity,
  * phil9000/unmute_entity, phil9000/record_status, phil9000/record_mode,
  * phil9000/record_remove, phil9000/record_notes, phil9000/record_clear,
  * phil9000/record_propose, phil9000/record_refine, phil9000/record_save,
  * phil9000/native_delete, phil9000/native_set_enabled,
- * phil9000/subscribe_recording). Rows refresh through the websocket
+ * phil9000/subscribe_recording, phil9000/learned_author). Rows refresh through the websocket
  * subscriptions below — the engine's old phil9000_behaviour_detected
  * event retired with Phase 4.
  */
@@ -39,7 +43,9 @@ const weekdaySummary = (days) => {
 
 const timeWindow = (b) => {
   if (!b.time_start || !b.time_end) return "any time";
-  return `${b.time_start.slice(0, 5)}–${b.time_end.slice(0, 5)}`;
+  // Pattern times are UTC end to end (the digest the LLM reads and the
+  // compiled time condition both are) — say so, people schedule by clock.
+  return `${b.time_start.slice(0, 5)}–${b.time_end.slice(0, 5)} UTC`;
 };
 
 // "*" is the any-change to_state (input_button helpers, change-only sensors).
@@ -104,23 +110,12 @@ const STYLE = `
     .pill.dismissed { background: rgba(120,120,120,.18); color: #757575; }
     .pill.missing { background: rgba(198,40,40,.14); color: #c62828; }
     .id { font-family: monospace; font-size: 11px; color: var(--secondary-text-color); }
-    .conf { display: flex; align-items: center; gap: 8px; margin: 8px 0 4px;
-            font-size: 12px; color: var(--secondary-text-color); }
-    .bar { flex: 0 0 120px; height: 6px; border-radius: 3px;
-           background: var(--divider-color); overflow: hidden; }
-    .bar i { display: block; height: 100%; background: var(--primary-color); }
     .steps { font-size: 13px; margin: 6px 0; }
     .lines { font-size: 12px; color: var(--secondary-text-color); margin: 4px 0; }
+    .draft-line { font-family: monospace; font-size: 12px; margin: 2px 0; }
     .actions-list { font-size: 12px; margin: 6px 0; padding-left: 0; list-style: none; }
     .actions-list li { font-family: monospace; margin: 2px 0; }
     .row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
-    .editor { margin-top: 10px; border-top: 1px solid var(--divider-color);
-              padding-top: 10px; }
-    .editor .action-row { display: grid; gap: 6px; margin-bottom: 6px;
-              grid-template-columns: 1fr 1fr 1.4fr 2fr auto; }
-    .editor input { padding: 6px 8px; border: 1px solid var(--divider-color);
-              border-radius: 6px; background: var(--card-background-color);
-              color: var(--primary-text-color); font-size: 12px; min-width: 0; }
     .error { background: rgba(192,57,43,.12); color: #c0392b; padding: 10px 14px;
              border-radius: 8px; margin-bottom: 12px; font-size: 13px; }
     .note { background: rgba(25,118,210,.10); color: #1976d2; padding: 10px 14px;
@@ -266,8 +261,9 @@ class Phil9000Panel extends HTMLElement {
     this._meta = { path: "", observed_entities: [] };
     this._error = null;
     this._busy = false;
-    this._editing = null; // behaviour_id while its action editor is open
-    this._draft = []; // actions being edited (copy of stored actions)
+    this._llmAvailable = false; // authoring switch, from the behaviours payload
+    this._windowDays = 7; // audit window, for the "seen N times" line
+    this._authoringId = null; // candidate id whose draft is being authored now
     this._renaming = null; // behaviour_id while its name input is open
     this._activity = [];
     this._activityFilter = ""; // live filter over the loaded feed rows
@@ -286,6 +282,10 @@ class Phil9000Panel extends HTMLElement {
     this._recording = null;
     this._proposing = false;
     this._notesDraft = null;
+    // Per-candidate notes typed before Propose, keyed by behaviour id, kept out
+    // of the DOM so live pushes don't wipe them mid-edit (the learned
+    // counterpart of _notesDraft; saved via phil9000/set_notes on blur).
+    this._learnedNotesDrafts = {};
     // The Create-automation name the user typed (proposal or direct card);
     // kept out of the DOM so live pushes don't wipe it mid-edit.
     this._nameDraft = null;
@@ -311,6 +311,7 @@ class Phil9000Panel extends HTMLElement {
       <div class="tabs">
         <button class="tab active" data-act="tab-record">Record</button>
         <button class="tab" data-act="tab-learn">Learn</button>
+        <button class="tab" data-act="tab-live">Live</button>
         <button class="tab" data-act="tab-settings">Settings</button>
       </div></header>
       <p class="meta"></p><div id="banner"></div>
@@ -321,17 +322,22 @@ class Phil9000Panel extends HTMLElement {
             title="Capture the changes the automation should replay">● Record action</button>
         </div>
         <div id="recording"></div>
+        <h2 class="section">Proposed automations</h2><div id="body-record-proposed"><p class="empty">Nothing proposed yet — record a demonstration and press ✨ Propose.</p></div>
         <h2 class="section">Recorded automations</h2><div id="body-record"><p class="empty">Loading…</p></div>
       </div>
       <div id="tab-learn" class="tab-page" hidden>
         <div class="row"><button data-act="analyse" ${this._analysing || this._readOnly ? "disabled" : ""}>Analyse now</button></div>
-        <div class="section-head"><h2 class="section">Recent activity</h2>
+        <h2 class="section">Learned activities</h2><div id="body-learn-activities"><p class="empty">Loading…</p></div>
+        <h2 class="section">Proposed automations</h2><div id="body-learn-proposed"><p class="empty">No automations proposed yet — press ✨ Propose on a learned activity above.</p></div>
+        <h2 class="section">Learned automations</h2><div id="body-learn-created"><p class="empty">No learned automations yet — Create one from a proposed pattern.</p></div>
+      </div>
+      <div id="tab-live" class="tab-page" hidden>
+        <div class="section-head"><h2 class="section">Live activity</h2>
           <input class="activity-search" type="search" placeholder="Filter — entity or state…" />
           <button class="secondary" data-act="pause">Pause</button></div>
         <div id="activity"><div class="card"><ul class="act-list">
           <li class="empty">Loading…</li>
         </ul></div></div>
-        <h2 class="section">Learned automations</h2><div id="body-learn"><p class="empty">Loading…</p></div>
       </div>
       <div id="tab-settings" class="tab-page" hidden>
         <p class="meta" id="observe-note"></p>
@@ -376,6 +382,8 @@ class Phil9000Panel extends HTMLElement {
         this._renderActivity();
       }
       if (ev.target.id === "rec-notes") this._notesDraft = ev.target.value;
+      if (ev.target.classList.contains("learned-notes"))
+        this._learnedNotesDrafts[ev.target.dataset.id] = ev.target.value;
       if (ev.target.classList.contains("automation-name")) this._nameDraft = ev.target.value;
       if (ev.target.classList.contains("refine-input")) this._refineDraft = ev.target.value;
       if (ev.target.classList.contains("beh-refine-input") && this._refiningId)
@@ -391,7 +399,12 @@ class Phil9000Panel extends HTMLElement {
     // otherwise defer past the click. The old "Save notes" button became
     // redundant.
     this.shadow.addEventListener("focusout", (ev) => {
-      if (ev.target.id !== "rec-notes") return;
+      const isRec = ev.target.id === "rec-notes";
+      const isLearned =
+        ev.target.classList && ev.target.classList.contains("learned-notes");
+      if (!isRec && !isLearned) return;
+      const id = ev.target.dataset ? ev.target.dataset.id : null;
+      const flush = () => (isRec ? this._flushNotes() : this._flushLearnedNotes(id));
       // Live bug: typing notes then clicking Propose did nothing the first
       // time. focusout fires on the button's mousedown; the flush's server
       // push rebuilt the card before mouseup, so no click event ever fired.
@@ -400,8 +413,8 @@ class Phil9000Panel extends HTMLElement {
       // themselves before sending; the draft survives re-renders regardless.
       if (ev.relatedTarget && ev.relatedTarget.closest && ev.relatedTarget.closest("button, a"))
         return;
-      if (ev.relatedTarget === null) this._flushNotes();
-      else setTimeout(() => this._flushNotes(), 0);
+      if (ev.relatedTarget === null) flush();
+      else setTimeout(flush, 0);
     });
     this.shadow.addEventListener("change", (ev) => {
       const box = ev.target.closest("input[data-act='set-observed']");
@@ -704,6 +717,35 @@ class Phil9000Panel extends HTMLElement {
       });
   }
 
+  _flushLearnedNotes(id) {
+    // Persist a learned pattern's notes if they differ from the saved row — the
+    // learned counterpart of _flushNotes. Fired on focus-out and before Propose
+    // (the author reads notes off the stored row, not the message); idempotent.
+    if (!id || !this._hass || !this._hass.connection || this._readOnly)
+      return Promise.resolve();
+    let el = null;
+    for (const node of this.shadow.querySelectorAll(".learned-notes"))
+      if (node.dataset.id === id) {
+        el = node;
+        break;
+      }
+    const text = el ? el.value : this._learnedNotesDrafts[id];
+    if (text === null || text === undefined) return Promise.resolve();
+    const row = (this._behaviours || []).find((b) => b.id === id);
+    const saved = (row && row.notes) || "";
+    if (text.trim() === saved) return Promise.resolve();
+    delete this._learnedNotesDrafts[id];
+    return this._hass.connection
+      .sendMessagePromise({ type: "phil9000/set_notes", behaviour_id: id, notes: text })
+      .then(() => {
+        // Reflect the save locally so a re-render keeps it without refetching.
+        if (row) row.notes = text.trim();
+      })
+      .catch(() => {
+        /* next flush or blur will retry; nothing catastrophic */
+      });
+  }
+
   async _recordPropose(message) {
     this._proposing = true;
     this._error = null;
@@ -732,6 +774,31 @@ class Phil9000Panel extends HTMLElement {
     // still needed: confirm/discard later mutate the behaviour list.
     await this._refresh();
     this._renderBanner();
+  }
+
+  async _authorLearned(id, mode) {
+    // Draft (or re-draft) a learned candidate through the shared authoring
+    // switch — the learned counterpart of the recorded "✨ Propose automation":
+    // "llm" asks the model, "deterministic" compiles from the pattern. Either
+    // way the card then previews exactly what Create will write; nothing
+    // lands in Home Assistant until Create.
+    this._authoringId = id;
+    this._error = null;
+    this._render();
+    try {
+      // Belt on top of the focus-out autosave: never let typed-but-unfocused
+      // notes be silently ignored by the model (parity with _recordPropose).
+      await this._flushLearnedNotes(id);
+      await this._hass.connection.sendMessagePromise({
+        type: "phil9000/learned_author",
+        behaviour_id: id,
+        ...(mode ? { mode } : {}),
+      });
+    } catch (err) {
+      this._error = err.message || String(err);
+    }
+    this._authoringId = null;
+    await this._refresh();
   }
 
   async _recordSave(direct) {
@@ -849,6 +916,9 @@ class Phil9000Panel extends HTMLElement {
         !s.proposal);
     if (empty) {
       el.innerHTML = "";
+      const propEl = this.shadow.querySelector("#body-record-proposed");
+      if (propEl)
+        propEl.innerHTML = `<p class="empty">Nothing proposed yet — record a demonstration and press ✨ Propose.</p>`;
       return;
     }
     const locked = this._readOnly || this._busy;
@@ -883,57 +953,73 @@ class Phil9000Panel extends HTMLElement {
     // or captures on the session).
     const revising = !!(s && s.proposal_revises);
     const notes = this._notesDraft !== null ? this._notesDraft : s.notes || "";
-    let html = `<div class="rec-card">`;
+    const busy = locked || this._proposing;
+    // Two homes for parity with Learn: the capture card (what you taught) and
+    // the Proposed section (what ✨ produced, awaiting Create). A parked
+    // revision has no capture — its proposal is the whole story.
+    let cap = "";
+    let prop = "";
     if (!revising) {
+      cap = `<div class="rec-card">`;
       if (mode === "trigger")
-        html += `<div class="running">Recording triggers — go and do the thing that should set the automation off.</div>`;
+        cap += `<div class="running">Recording triggers — go and do the thing that should set the automation off.</div>`;
       if (mode === "action")
-        html += `<div class="running">Recording actions — now change what the automation should replay later; press the button again to stop.</div>`;
-      html += `${heading("Recorded triggers", s.triggers, "trigger")}${list(s.triggers, "trigger")}`;
-      html += `${heading("Recorded actions", s.actions, "action")}${list(s.actions, "action")}`;
+        cap += `<div class="running">Recording actions — now change what the automation should replay later; press the button again to stop.</div>`;
+      cap += `${heading("Recorded triggers", s.triggers, "trigger")}${list(s.triggers, "trigger")}`;
+      cap += `${heading("Recorded actions", s.actions, "action")}${list(s.actions, "action")}`;
       // An LLM route (configured agent or agent integration) enables the full
       // propose/refine flow; without one the card simplifies: no notes, no
       // proposal — Create automation builds exactly what was demonstrated.
       if (!simple)
-        html += `<div class="rec-heading">Notes for the proposal (auto-saved)</div>
+        cap += `<div class="rec-heading">Notes for the proposal (auto-saved)</div>
       <textarea id="rec-notes" class="rec-notes" ${locked ? "disabled" : ""}
         placeholder="What should the LLM know? e.g. weekdays only; dim the strip to 30% warm…">${esc(notes)}</textarea>`;
       else
-        html += `<div class="rec-hint">No LLM agent configured — Create automation builds what you demonstrated, exactly as shown. Add an agent in PHIL9000's settings for generalised, refined proposals.</div>`;
+        cap += `<div class="rec-hint">No LLM agent configured — Create automation builds what you demonstrated, exactly as shown. Add an agent in PHIL9000's settings for generalised, refined proposals.</div>`;
+      if (simple) {
+        cap += `<div class="rec-heading">Name (optional)</div>
+        <input class="automation-name" value="${esc(this._nameDraft ?? "")}" ${busy ? "disabled" : ""}
+          maxlength="120" placeholder="e.g. TV paused → big light on — blank names it from what you recorded" />`;
+        cap += `<div class="row">
+        <button data-act="rec-save-direct" ${busy ? "disabled" : ""}
+          title="Create the behaviour exactly as demonstrated (no LLM configured)">✔ Create automation</button>
+        <button class="danger" data-act="rec-clear" ${busy ? "disabled" : ""}>Discard</button>
+      </div>`;
+      } else if (s.proposal) {
+        // A proposal is already staged below; the capture offers a fresh pass.
+        cap += `<div class="row">
+        <button data-act="rec-propose" ${busy ? "disabled" : ""}
+          title="Draft the automation again with the model">✨ Propose again</button>
+      </div>`;
+      } else {
+        cap += `<div class="row">
+        <button data-act="rec-propose" ${busy ? "disabled" : ""}
+          title="Generalise the demonstration into a full automation with the LLM">✨ Propose automation</button>
+        <button class="danger" data-act="rec-clear" ${busy ? "disabled" : ""}>Discard</button>
+      </div>`;
+      }
+      if (this._proposing && !revising)
+        cap += `<div class="running">Asking the model — this can take a minute; progress appears in the Analysis log.</div>`;
+      cap += `</div>`;
     }
-    if (s.proposal && !simple)
-      html += this._proposalCard(s.proposal, s.proposal_revises || null);
-    const busy = locked || this._proposing;
+    // The Proposed section: the staged proposal, its preview, and the decision
+    // row (Create lands it, Refine rewrites it, Discard drops it).
     if (s.proposal && !simple) {
-      // One flow, one row: refine rewrites the proposal (the message typed
-      // in the card above, Enter works too), Create lands it as confirmed.
-      html += `<div class="row">
+      prop = this._proposalCard(s.proposal, s.proposal_revises || null);
+      prop += `<div class="row">
         <button data-act="rec-save" ${busy ? "disabled" : ""}
           title="Confirm the proposal: detected and executed from now on">✔ Create automation</button>
         <button data-act="rec-refine-open" ${busy ? "disabled" : ""}
           title="Show the box to rewrite the proposal with the model">Refine</button>
         <button class="danger" data-act="rec-clear" ${busy ? "disabled" : ""}>Discard</button>
       </div>`;
-    } else if (simple) {
-      html += `<div class="rec-heading">Name (optional)</div>
-        <input class="automation-name" value="${esc(this._nameDraft ?? "")}" ${busy ? "disabled" : ""}
-          maxlength="120" placeholder="e.g. TV paused → big light on — blank names it from what you recorded" />`;
-      html += `<div class="row">
-        <button data-act="rec-save-direct" ${busy ? "disabled" : ""}
-          title="Create the behaviour exactly as demonstrated (no LLM configured)">✔ Create automation</button>
-        <button class="danger" data-act="rec-clear" ${busy ? "disabled" : ""}>Discard</button>
-      </div>`;
-    } else {
-      html += `<div class="row">
-        <button data-act="rec-propose" ${busy ? "disabled" : ""}
-          title="Generalise the demonstration into a full automation with the LLM">✨ Propose automation</button>
-        <button class="danger" data-act="rec-clear" ${busy ? "disabled" : ""}>Discard</button>
-      </div>`;
+      if (this._proposing)
+        prop += `<div class="running">Asking the model — this can take a minute; progress appears in the Analysis log.</div>`;
     }
-    if (this._proposing)
-      html += `<div class="running">Asking the model — this can take a minute; progress appears in the Analysis log.</div>`;
-    html += `</div>`;
-    el.innerHTML = html;
+    el.innerHTML = cap;
+    const propEl = this.shadow.querySelector("#body-record-proposed");
+    if (propEl)
+      propEl.innerHTML = prop || `<p class="empty">Nothing proposed yet — record a demonstration and press ✨ Propose.</p>`;
     // Overflow hints once the DOM exists (sync, before paint).
     el.querySelectorAll(".rec-list").forEach((ul) => this._markMore(ul));
   }
@@ -947,6 +1033,22 @@ class Phil9000Panel extends HTMLElement {
     wrap.classList.toggle("at-end", atEnd);
   }
 
+
+  _draftView(lines, notes, yamlText) {
+    // One draft renderer for every proposal source (D14): the recorded
+    // staged proposal and a learned candidate's stored draft show the same
+    // "what it would do" lines plus the exact YAML Home Assistant will run.
+    let html = (lines || [])
+      .map((line) => `<div class="draft-line">${esc(line)}</div>`)
+      .join("");
+    for (const note of notes || []) html += `<div class="lines">${esc(note)}</div>`;
+    if (yamlText)
+      html += `<details class="yaml">
+        <summary>YAML Home Assistant will run</summary>
+        <pre>${esc(yamlText)}</pre>
+      </details>`;
+    return html;
+  }
 
   _proposalCard(p, revises) {
     const busy = this._readOnly || this._busy || this._proposing;
@@ -972,11 +1074,7 @@ class Phil9000Panel extends HTMLElement {
           ${busy ? "disabled" : ""} maxlength="120" placeholder="Name for this automation"
           title="Rename it here — Create applies this name in Home Assistant" />
         ${p.description ? `<div class="lines">${esc(p.description)}</div>` : ""}
-        <ul class="actions-list">${(p.summary || []).map((line) => `<li>${esc(line)}</li>`).join("")}</ul>
-        <details class="yaml">
-          <summary>YAML Home Assistant will run</summary>
-          <pre>${esc(p.yaml || "")}</pre>
-        </details>
+        ${this._draftView(p.summary, [], p.yaml)}
         ${refineRow}
       </div>`;
     }
@@ -1036,6 +1134,10 @@ class Phil9000Panel extends HTMLElement {
       r.description ? `<div class="lines">${esc(r.description)}</div>` : "",
       `<div class="lines">${hitLine}</div>`,
     ];
+    // E6: the nightly flagged that this learned automation has fired on far
+    // fewer chains than the history supports — a nudge to Refine, never an
+    // automatic change (Home Assistant still owns the automation).
+    if (r.feedback) parts.push(`<div class="warn lines">${esc(r.feedback)}</div>`);
     if (r.missing)
       parts.push(
         `<div class="warn lines">Home Assistant no longer has this automation — deleted or renamed there. Delete forgets the stale row here too.</div>`,
@@ -1217,6 +1319,8 @@ class Phil9000Panel extends HTMLElement {
         type: "phil9000/behaviours",
       });
       this._behaviours = result.behaviours;
+      this._llmAvailable = !!result.llm_available;
+      if (result.window_days) this._windowDays = result.window_days;
       // Native automations: Home Assistant runs them; these rows are the
       // shortcuts (state + entry points), joined server-side.
       this._nativeAutomations = result.native_automations || [];
@@ -1240,51 +1344,6 @@ class Phil9000Panel extends HTMLElement {
         this._busy = false;
         this._refresh();
       });
-  }
-
-  _collectDraft() {
-    // Pull current input values into the draft before mutating it.
-    if (!this._editing) return;
-    this.shadow.querySelectorAll(".action-row").forEach((row) => {
-      const idx = Number(row.dataset.idx);
-      this._draft[idx] = {
-        domain: row.querySelector('[data-field="domain"]').value.trim(),
-        service: row.querySelector('[data-field="service"]').value.trim(),
-        entity_id: row.querySelector('[data-field="entity_id"]').value.trim(),
-        dataRaw: row.querySelector('[data-field="data"]').value,
-      };
-    });
-  }
-
-  async _saveDraft() {
-    this._collectDraft();
-    const actions = [];
-    for (const a of this._draft) {
-      if (!a.domain || !a.service) continue;
-      let data = {};
-      const raw =
-        a.dataRaw !== undefined
-          ? a.dataRaw
-          : a.data && Object.keys(a.data).length
-            ? JSON.stringify(a.data)
-            : "";
-      if (raw.trim()) {
-        try {
-          data = JSON.parse(raw);
-        } catch (err) {
-          this._error = `Action ${actions.length + 1}: data is not valid JSON (${err.message})`;
-          this._render();
-          return;
-        }
-      }
-      actions.push({ domain: a.domain, service: a.service, entity_id: a.entity_id, data });
-    }
-    this._editing = null;
-    await this._send({
-      type: "phil9000/set_actions",
-      behaviour_id: this._saveTarget,
-      actions,
-    });
   }
 
   async _onClick(ev) {
@@ -1368,6 +1427,7 @@ class Phil9000Panel extends HTMLElement {
         return undefined;
       return this._send({ type: "phil9000/learned_create", behaviour_id: id });
     }
+    if (act === "learned-author") return this._authorLearned(id, btn.dataset.mode);
     if (act === "dismiss") return this._send({ type: "phil9000/set_status", behaviour_id: id, status: "dismissed" });
     if (act === "reopen") return this._send({ type: "phil9000/set_status", behaviour_id: id, status: "candidate" });
     if (act === "delete-behaviour") {
@@ -1392,30 +1452,6 @@ class Phil9000Panel extends HTMLElement {
       )
         return undefined;
       return this._send({ type: "phil9000/native_delete", automation_id: id });
-    }
-    if (act === "edit-actions") {
-      const behaviour = this._behaviours.find((b) => b.id === id);
-      this._editing = id;
-      this._draft = JSON.parse(JSON.stringify(behaviour.actions || []));
-      return this._render();
-    }
-    if (act === "add-action") {
-      this._collectDraft();
-      this._draft.push({ domain: "", service: "", entity_id: "", data: {} });
-      return this._render();
-    }
-    if (act === "remove-action") {
-      this._collectDraft();
-      this._draft.splice(Number(btn.dataset.idx), 1);
-      return this._render();
-    }
-    if (act === "save-actions") {
-      this._saveTarget = id;
-      return this._saveDraft();
-    }
-    if (act === "cancel-actions") {
-      this._editing = null;
-      return this._render();
     }
     return undefined;
   }
@@ -1445,7 +1481,7 @@ class Phil9000Panel extends HTMLElement {
     // Record, Learn and Settings are separate workspaces; all stay rendered
     // so a hidden-tab refresh (live pushes) keeps every view fresh on switch.
     this._tab = tab;
-    for (const name of ["record", "learn", "settings"]) {
+    for (const name of ["record", "learn", "live", "settings"]) {
       const page = this.shadow.querySelector(`#tab-${name}`);
       if (page) page.hidden = name !== tab;
     }
@@ -1479,12 +1515,13 @@ class Phil9000Panel extends HTMLElement {
     }
 
     const bodyRecord = this.shadow.querySelector("#body-record");
-    const bodyLearn = this.shadow.querySelector("#body-learn");
+    const bodyLearnActivities = this.shadow.querySelector("#body-learn-activities");
+    const bodyLearnProposed = this.shadow.querySelector("#body-learn-proposed");
+    const bodyLearnCreated = this.shadow.querySelector("#body-learn-created");
     if (!this._behaviours) return;
     // A background refresh (live event, another command) must not wipe what
-    // the user is typing: harvest the editor inputs first, and restore the
-    // rename box's typed text after the re-render.
-    if (this._editing) this._collectDraft();
+    // the user is typing: restore the rename box's typed text after the
+    // re-render.
     const openNameInput = this.shadow.querySelector(".name-input");
     const typedName = this._renaming && openNameInput ? openNameInput.value : null;
     const sorted = [...this._behaviours].sort(
@@ -1512,15 +1549,39 @@ class Phil9000Panel extends HTMLElement {
         ? nativeRecorded.map((r) => this._nativeCard(r)).join("") +
           legacyRec.map((b) => this._card(b)).join("")
         : `<p class="empty">No recorded automations yet — press ● Record trigger to teach one.</p>`;
+    // Learn's three sections mirror Record's three, for parity: a discovered
+    // pattern (Learned activities) → a drafted proposal awaiting review
+    // (Proposed automations) → a created automation (Learned automations). A
+    // candidate's stage is decided by whether it has a draft yet: with none it
+    // is something the nightly only noticed (or that ✨ Propose has not run on
+    // yet), so it shows a notes box and the Propose buttons; with one it is a
+    // proposal awaiting Create. Dismissed patterns and legacy confirmed
+    // leftovers sit at the bottom alongside the created automations.
+    const learned = sorted.filter((b) => !b.id.startsWith("rec-"));
+    const isDrafted = (b) => b.status === "candidate" && !!(b.preview && b.preview.length);
+    const activities = learned.filter((b) => b.status === "candidate" && !isDrafted(b));
+    const proposed = learned.filter(isDrafted);
+    const settled = learned.filter((b) => b.status !== "candidate");
     this._renderBehaviourList(
-      bodyLearn,
-      sorted.filter((b) => !b.id.startsWith("rec-")),
-      "No behaviours learned yet. PHIL9000 is observing your entities and will suggest patterns as it learns — run the analysis here to propose some. You can also add candidate behaviours directly to the YAML file.",
+      bodyLearnActivities,
+      activities,
+      "No patterns learned yet. PHIL9000 observes your entities and the nightly analysis suggests patterns here — press Analyse now to look immediately.",
+    );
+    this._renderBehaviourList(
+      bodyLearnProposed,
+      proposed,
+      "No automations proposed yet — press ✨ Propose (with the model) or Build from what I have (straight from the pattern) on a learned activity above; it appears here to review before Create.",
+    );
+    this._renderBehaviourList(
+      bodyLearnCreated,
+      settled,
+      "No learned automations yet — Create one from a proposed pattern above.",
       nativeLearned.map((r) => this._nativeCard(r)).join(""),
     );
     if (this._renaming) {
       const input =
-        bodyRecord.querySelector(".name-input") || bodyLearn.querySelector(".name-input");
+        bodyRecord.querySelector(".name-input") ||
+        this.shadow.querySelector("#tab-learn .name-input");
       if (input) {
         if (typedName !== null) input.value = typedName;
         input.focus();
@@ -1530,17 +1591,17 @@ class Phil9000Panel extends HTMLElement {
   }
 
   _renderBehaviourList(body, items, emptyHtml, prependHtml = "") {
-    // Candidates and dismissed rows live here permanently. Nothing on this
-    // list runs any more (Phase 4): confirming converts a row into a Home
-    // Assistant automation — which then lives on the native cards — so a
-    // row that stays "confirmed" is one that conversion refused.
+    // One list renderer for every Learned section: prependHtml (the created
+    // native cards) heads the rows, then the engine rows this section owns.
+    // Nothing on these lists runs any more (Phase 4): confirming converts a row
+    // into a Home Assistant automation — which then lives on the native cards —
+    // so a row that stays "confirmed" is one that conversion refused.
     body.innerHTML = items.length || prependHtml
       ? prependHtml + items.map((b) => this._card(b)).join("")
       : `<p class="empty">${emptyHtml}</p>`;
   }
 
   _card(b) {
-    const pct = Math.round(b.confidence * 100);
     const parts = [
       `<div class="card">`,
       this._renaming === b.id
@@ -1548,11 +1609,15 @@ class Phil9000Panel extends HTMLElement {
         : `<h3>${esc(b.name)}<span class="pill ${b.status}">${b.status}</span></h3>`,
       `<div class="id">${esc(b.id)}${b.custom_name ? " · named by you" : ""}</div>`,
       b.description ? `<div class="lines">${esc(b.description)}</div>` : "",
-      `<div class="conf"><span class="bar"><i style="width:${pct}%"></i></span>
-         ${pct}% confidence · seen ${b.occurrences} time${b.occurrences === 1 ? "" : "s"}</div>`,
       `<div class="steps">${stepSummary(b)}</div>`,
-      `<div class="lines">${weekdaySummary(b.weekdays)} · ${timeWindow(b)} ·
-         cooldown ${Math.round(b.cooldown_seconds / 60)} min</div>`,
+      `<div class="lines">${weekdaySummary(b.weekdays)} · ${timeWindow(b)}</div>`,
+      // E5: the audited support the nightly replay counted — how real this
+      // pattern is. Quiet candidates (recent empty runs) say so honestly.
+      b.status === "candidate" && b.occurrences > 0
+        ? `<div class="lines">seen ${b.occurrences}× in the last ${this._windowDays} days${
+            b.empty_runs > 0 ? ` · quiet lately (${b.empty_runs} empty night${b.empty_runs > 1 ? "s" : ""})` : ""
+          }</div>`
+        : "",
     ];
 
     // Phase 4: the engine runs nothing. A row still marked confirmed means
@@ -1566,36 +1631,44 @@ class Phil9000Panel extends HTMLElement {
       );
     }
 
-    // Phase 3 preview: what Create automation would build, compiled and
-    // summarised server-side from the current pattern (always current after
-    // a nightly refinement). A pattern that cannot be expressed natively
-    // says why instead of offering the button.
+    // The unified proposal view (D14): what Create automation would build —
+    // the candidate's stored draft, compiled and validated by the nightly,
+    // shown with the exact YAML, same as a recorded proposal. A pattern
+    // that cannot be expressed natively says why instead of offering the
+    // button.
+    const authoring = this._authoringId === b.id;
+    const disabled = this._busy || this._readOnly || authoring ? "disabled" : "";
     if (b.status === "candidate") {
-      if (b.preview_error) {
-        parts.push(`<div class="warn lines">${esc(b.preview_error)}</div>`);
-      } else if (b.preview && b.preview.length) {
+      if (b.preview && b.preview.length) {
         parts.push(
-          `<div class="lines">Create automation would build:</div>
-           <div class="steps">${b.preview.map((l) => `<div>${esc(l)}</div>`).join("")}</div>`,
+          `<div class="rec-heading">Create automation would build</div>`,
+          this._draftView(b.preview, b.preview_notes, b.preview_yaml),
         );
-        for (const note of b.preview_notes || [])
-          parts.push(`<div class="lines">${esc(note)}</div>`);
+      } else {
+        // Pre-Propose stage ("Learned activity"): the nightly only noticed
+        // this pattern — there is no automation yet. Add notes for the model
+        // (the learned counterpart of the recording notes box), then ✨ Propose
+        // or Build from what I have authors one and it moves to Proposed.
+        const note =
+          this._learnedNotesDrafts[b.id] !== undefined
+            ? this._learnedNotesDrafts[b.id]
+            : b.notes || "";
+        parts.push(
+          `<div class="rec-heading">Notes for the proposal (auto-saved)</div>
+           <textarea class="learned-notes" data-id="${esc(b.id)}" ${disabled}
+             placeholder="What should the model know? e.g. only when the house is dark; dim to 30% warm…">${esc(note)}</textarea>`,
+        );
+        if (b.preview_error)
+          // Not a failure: the pattern simply has no draft yet.
+          parts.push(`<div class="lines">${esc(b.preview_error)}</div>`);
       }
-    }
-
-    if (this._editing === b.id) {
-      parts.push(this._actionEditor(b));
-    } else {
-      const actions = b.actions || [];
-      parts.push(
-        actions.length
-          ? `<ul class="actions-list">${actions.map((a) => `<li>${actionLabel(a)}</li>`).join("")}</ul>`
-          : `<div class="lines">no actions defined</div>`,
-      );
+      if (authoring)
+        parts.push(
+          `<div class="running">Drafting this proposal — a model pass can take a minute; progress appears in the Analysis log.</div>`,
+        );
     }
 
     const locked = this._busy || this._readOnly;
-    const editing = this._busy || this._editing || this._readOnly;
     // Refine is a recorded-automation flow: pressing its button reveals the
     // instruction box; Send applies the model's revision in place, keeping
     // the automation's identity, status and the user's rename.
@@ -1615,15 +1688,27 @@ class Phil9000Panel extends HTMLElement {
       buttons.push(`<button data-act="save-name" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}>Save name</button>`);
       buttons.push(`<button class="secondary" data-act="cancel-name">Cancel</button>`);
     } else {
-      buttons.push(`<button class="secondary" data-act="rename" data-id="${esc(b.id)}" ${editing ? "disabled" : ""}>Rename</button>`);
+      buttons.push(`<button class="secondary" data-act="rename" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}>Rename</button>`);
     }
     if (b.id.startsWith("rec-"))
-      buttons.push(`<button class="secondary" data-act="beh-refine" data-id="${esc(b.id)}" ${editing ? "disabled" : ""}>Refine</button>`);
+      buttons.push(`<button class="secondary" data-act="beh-refine" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}>Refine</button>`);
+    if (b.status === "candidate") {
+      // The learned proposal step (plan E4): author the automation on demand,
+      // with the same LLM / deterministic choice a recorded proposal gets. ✨
+      // runs the model (press again to retry after a refused pass); "Build
+      // from what I have" compiles straight from the pattern. Either fills the
+      // draft shown above, which Create then builds verbatim.
+      if (this._llmAvailable)
+        buttons.push(`<button data-act="learned-author" data-id="${esc(b.id)}" data-mode="llm" ${disabled}
+          title="Draft this pattern into an automation with the model — press again to try again">✨ Propose automation</button>`);
+      buttons.push(`<button class="secondary" data-act="learned-author" data-id="${esc(b.id)}" data-mode="deterministic" ${disabled}
+        title="Compile an automation straight from the pattern, no model">Build from what I have</button>`);
+    }
     if (b.status === "candidate" && !b.preview_error)
       // Confirm means "make it real": the pattern compiles to a native
       // Home Assistant automation (Phase 3 parity with Recorded) — hits,
       // pause, Open and Refine come with it.
-      buttons.push(`<button data-act="learned-create" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}
+      buttons.push(`<button data-act="learned-create" data-id="${esc(b.id)}" ${disabled}
         title="Create a Home Assistant automation from this pattern — you can Refine it afterwards">Create automation</button>`);
     if (b.status === "confirmed")
       // A conversion leftover: re-running the create gate is the retry
@@ -1638,34 +1723,10 @@ class Phil9000Panel extends HTMLElement {
       buttons.push(`<button class="danger" data-act="dismiss" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}>Dismiss</button>`);
     if (b.status === "dismissed" && !b.id.startsWith("rec-"))
       buttons.push(`<button class="secondary" data-act="reopen" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}>Reopen</button>`);
-    buttons.push(`<button class="secondary" data-act="edit-actions" data-id="${esc(b.id)}" ${editing ? "disabled" : ""}>Edit actions</button>`);
     buttons.push(`<button class="danger" data-act="delete-behaviour" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}
-      title="Remove this automation permanently (engine and store)">Delete</button>`);
+      title="Remove this behaviour permanently (learning store)">Delete</button>`);
     parts.push(`<div class="row">${buttons.join("")}</div></div>`);
     return parts.join("");
-  }
-
-  _actionEditor(b) {
-    const rows = this._draft
-      .map(
-        (a, i) => `<div class="action-row" data-idx="${i}">
-          <input data-field="domain" value="${esc(a.domain)}" placeholder="domain" />
-          <input data-field="service" value="${esc(a.service)}" placeholder="service" />
-          <input data-field="entity_id" value="${esc(a.entity_id)}" placeholder="target entity" />
-          <input data-field="data" value="${esc(a.data && Object.keys(a.data).length ? JSON.stringify(a.data) : "")}" placeholder='data JSON, e.g. {"message": "hi"}' />
-          <button class="danger" data-act="remove-action" data-idx="${i}">×</button>
-        </div>`,
-      )
-      .join("");
-    return `<div class="editor">
-      <div class="lines">Actions run in order when this behaviour is detected.</div>
-      ${rows}
-      <div class="row">
-        <button class="secondary" data-act="add-action">Add action</button>
-        <button data-act="save-actions" data-id="${esc(b.id)}">Save actions</button>
-        <button class="secondary" data-act="cancel-actions">Cancel</button>
-      </div>
-    </div>`;
   }
 }
 

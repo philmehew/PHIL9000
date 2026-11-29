@@ -11,10 +11,16 @@ and disappears live within the running HA.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from homeassistant.setup import async_setup_component
 
-from custom_components.phil9000.automation_validate import validate_native_automation
+from custom_components.phil9000.automation_validate import (
+    NativeValidation,
+    report_tolerates_placeholder,
+    validate_native_automation,
+)
 from custom_components.phil9000.automation_writer import (
     AutomationBuildError,
     async_delete_automation,
@@ -88,7 +94,7 @@ async def test_writer_creates_updates_and_deletes_live(live_automation_hass) -> 
     # Update in place: the stored config changes under the same id.
     updated = _item(alias="Writer test v2")
     await async_set_automation(hass, updated)
-    stored = async_get_item(hass, item["id"])
+    stored = await async_get_item(hass, item["id"])
     assert stored is not None and stored["alias"] == "Writer test v2"
 
     # The live state follows HA's own last_triggered/enable attributes.
@@ -99,7 +105,7 @@ async def test_writer_creates_updates_and_deletes_live(live_automation_hass) -> 
 
     # Delete: the item leaves automations.yaml and the entity disappears.
     assert await async_delete_automation(hass, item["id"])
-    assert async_get_item(hass, item["id"]) is None
+    assert await async_get_item(hass, item["id"]) is None
     assert (await async_delete_automation(hass, item["id"])) is False  # idempotent
     # The removed entity leaves a restored snapshot in the state machine —
     # HA's standard behaviour for deleted registry entities.
@@ -114,7 +120,7 @@ async def test_writer_refuses_configs_ha_rejects(live_automation_hass) -> None: 
     broken["triggers"] = [{"platform": "not_a_platform", "entity_id": "light.kitchen"}]
     with pytest.raises(Exception):  # noqa: B017,PT011 — vol.Invalid
         await async_set_automation(hass, broken)
-    assert async_get_item(hass, broken["id"]) is None  # nothing written
+    assert await async_get_item(hass, broken["id"]) is None  # nothing written
 
 
 async def test_writer_rolls_back_when_the_entity_fails(live_automation_hass, monkeypatch) -> None:  # noqa: F821
@@ -128,7 +134,41 @@ async def test_writer_rolls_back_when_the_entity_fails(live_automation_hass, mon
     monkeypatch.setattr(automation_writer, "async_lookup_entity_id", lambda h, item_id: None)
     with pytest.raises(AutomationBuildError):
         await async_set_automation(hass, _item())
-    assert async_get_item(hass, "rec-writetest01") is None  # rolled out of the file
+    assert await async_get_item(hass, "rec-writetest01") is None  # rolled out of the file
+
+
+async def test_reader_skips_malformed_entries(live_automation_hass) -> None:  # noqa: F821
+    """F9 regression: one hand-edited scalar entry in automations.yaml must not
+    crash every read/create path — it is skipped, valid items still resolve."""
+    from custom_components.phil9000 import automation_writer
+
+    hass = live_automation_hass
+    automation_writer._automations_path(hass).write_text(
+        "- just a string\n- id: good_item\n  alias: Good\n"
+    )
+    assert await async_get_item(hass, "good_item") == {"id": "good_item", "alias": "Good"}
+    assert await async_get_item(hass, "missing") is None
+
+
+async def test_writer_rolls_back_when_reload_raises(
+    live_automation_hass,
+    monkeypatch,  # noqa: F821
+) -> None:
+    """F9 regression: if automation.reload raises after the item is written,
+    the item is rolled out of automations.yaml (never a dead entry)."""
+    from custom_components.phil9000 import automation_writer
+
+    hass = live_automation_hass
+
+    async def boom(h: Any, item_id: str) -> None:
+        raise RuntimeError("reload exploded")
+
+    monkeypatch.setattr(automation_writer, "_async_reload", boom)
+    with pytest.raises(AutomationBuildError):
+        await async_set_automation(hass, _item())
+    # The bad item must not linger in the file (read it directly — reload is mocked).
+    items = automation_writer._read_items(automation_writer._automations_path(hass))
+    assert all(str(i.get("id")) != "rec-writetest01" for i in items)
 
 
 # -- the pure whitelist validator ------------------------------------------------
@@ -333,7 +373,34 @@ def test_validator_checks_service_existence() -> None:
     assert any("light.blink_like_2026" in err for err in result.errors)
 
 
-def test_validator_checks_template_entity_references() -> None:
+def test_placeholder_tolerance_is_a_token_match_not_a_substring() -> None:
+    """Only a report whose every error is the placeholder service being absent
+    is forgiven. An unrelated refusal that merely mentions the service name
+    must NOT be silently tolerated (the substring bug)."""
+    missing = NativeValidation(
+        errors=[
+            ".actions[0]: service persistent_notification.create does not exist in Home Assistant"
+        ]
+    )
+    assert report_tolerates_placeholder(missing)
+
+    # Same words, different problem — a template reference, not a missing service.
+    unrelated = NativeValidation(
+        errors=[".actions[0]: template references persistent_notification.create, never observed"]
+    )
+    assert not report_tolerates_placeholder(unrelated)
+
+    # A real refusal alongside the placeholder still fails: the pattern is broken.
+    mixed = NativeValidation(
+        errors=[
+            ".actions[0]: service persistent_notification.create does not exist in Home Assistant",
+            ".triggers[0]: light.ghost was never demonstrated or observed — refusing it",
+        ]
+    )
+    assert not report_tolerates_placeholder(mixed)
+
+    # No errors at all → nothing to tolerate.
+    assert not report_tolerates_placeholder(NativeValidation())
     result = validate_native_automation(
         {
             "triggers": [{"platform": "state", "entity_id": "light.kitchen"}],
@@ -366,6 +433,45 @@ def test_validator_converts_integer_weekdays() -> None:
     assert result.ok and result.adjusted
     assert result.config["conditions"][0]["weekday"] == ["mon", "fri", "sat"]
     assert any("Home Assistant needs mon..sun" in warning for warning in result.warnings)
+
+
+def test_validator_refuses_double_quoted_template_entity() -> None:
+    """F5 regression: the whitelist scan must catch double-quoted ``states("…")``
+    (common LLM output), not just single quotes — else a hallucinated entity
+    slips past the check entirely."""
+    result = validate_native_automation(
+        {
+            "triggers": [{"platform": "state", "entity_id": "light.kitchen"}],
+            "actions": [
+                {
+                    "action": "light.turn_on",
+                    "target": {"entity_id": "light.kitchen"},
+                    "data": {"brightness_pct": '{{ states("light.secret") == "on" and 60 or 10 }}'},
+                }
+            ],
+        },
+        allowed_entities=_ALLOWED,
+        service_exists=_service_exists,
+    )
+    assert not result.ok
+    assert any("light.secret" in err for err in result.errors)
+
+
+def test_validator_leaves_weekday_payload_outside_time_nodes() -> None:
+    """F7 regression: a ``weekday`` int in a service-call payload (not a time
+    trigger/condition) is a legitimate value — never rewritten to a day name."""
+    result = validate_native_automation(
+        {
+            "triggers": [{"platform": "state", "entity_id": "light.kitchen"}],
+            "actions": [
+                {"action": "test.schedule", "data": {"weekday": 3, "hour": 7}},
+            ],
+        },
+        allowed_entities=_ALLOWED,
+        service_exists=lambda domain, service: True,
+    )
+    assert result.config["actions"][0]["data"]["weekday"] == 3
+    assert not any("mon..sun" in warning for warning in result.warnings)
 
 
 def test_validator_drops_duplicate_trigger_platform_keys() -> None:

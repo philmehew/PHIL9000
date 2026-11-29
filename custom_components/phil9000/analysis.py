@@ -13,7 +13,8 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -23,11 +24,16 @@ from .activity import DEFAULT_LIMIT, dedupe_activity, ring_history
 from .analyser import (
     DEFAULT_LOOKBACK_DAYS,
     build_prompt,
+    evidence_trigger_key,
     extract_reply_json,
     parse_analysis_reply,
     summarise_history,
 )
-from .automation_validate import automation_entities, validate_native_automation
+from .automation_validate import (
+    automation_entities,
+    report_tolerates_placeholder,
+    validate_native_automation,
+)
 from .const import (
     ANALYSIS_LOG_LIMIT,
     CONF_ENTITIES,
@@ -39,6 +45,7 @@ from .const import (
 )
 from .models import Behaviour, BehaviourStatus
 from .notifier import async_notify
+from .proposal import pattern_evidence_from_recording_demo
 from .recording import (
     BEHAVIOUR_ID_PREFIX,
     build_behaviour_refine_prompt,
@@ -51,6 +58,9 @@ from .recording import (
     summarise_automation,
 )
 from .subscriptions import Subscriptions, registry_is_noise
+from .support import AGING_DISMISS_RUNS
+from .support import audit as run_support_audit
+from .support import created_feedback as run_created_feedback
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -69,8 +79,84 @@ class AnalysisUnavailableError(Exception):
     """Raised when a run cannot proceed (no recorder, no history, agent error)."""
 
 
+class AuthoringError(ValueError):
+    """A proposal's automation could not be authored.
+
+    Distinct from :class:`AnalysisUnavailableError` (the agent is down) and
+    from ``learned.LearnedCreateError`` (the pattern cannot compile): this is
+    the authoring seam's own, user-presentable failure, raised when even the
+    deterministic build has nothing valid to produce.
+    """
+
+
 # A hung conversation agent must not hold the in-flight guard until restart.
 AGENT_TIMEOUT_SECONDS = 600
+
+
+def _repair_prompt(*, prompt: str, failure: str, retry: str, previous: str) -> str:
+    """A retry message: the FULL original brief, the failure stated plainly,
+    and the previous reply. Restating the whole instructions (not just the
+    broken tail) is what lets a truncated answer re-derive correctly.
+    """
+    return f"{prompt}\n\nIMPORTANT: {failure}. {retry}\n\nPrevious reply:\n{previous.strip()[:800]}"
+
+
+async def _automation_yaml_reply(
+    runtime: Phil9000Runtime,
+    reply: str,
+    *,
+    prompt: str,
+    call: AgentCall,
+    hass: HomeAssistant,
+    agent_id: str | None,
+) -> tuple[dict[str, Any], str]:
+    """Parse one automation out of an agent reply; one repair retry if not.
+
+    Shared by every pass that expects raw YAML (recorded proposals, native
+    refines): parse → one repair retry restating the full brief → parse again.
+    Returns the config plus the reply it came from (a caller repairing a
+    validator refusal must quote the model's LAST text, not the original).
+    Raises AnalysisUnavailableError quoting the reply head when even the
+    repair fails, so a misconfigured agent reads identically wherever it is
+    used.
+    """
+    config = extract_automation_yaml(reply)
+    if config is None:
+        log_run(runtime, "info", "The reply was not automation YAML — asking again (one retry)")
+        repair = _repair_prompt(
+            prompt=prompt,
+            failure="your previous reply was not valid automation YAML",
+            retry=(
+                "Reply with ONLY one Home Assistant automation as YAML — a single "
+                "mapping with `triggers` and `actions`, no prose, no analysis."
+            ),
+            previous=reply,
+        )
+        reply = await call(hass, agent_id, repair)
+        config = extract_automation_yaml(reply)
+    if config is None:
+        head = " ".join(reply.split())[:160]
+        raise AnalysisUnavailableError(
+            f"the agent reply was not automation YAML (starts: “{head}”) — "
+            "check the agent's model and max-tokens settings"
+        )
+    return config, reply
+
+
+async def _ask_agent(
+    call: AgentCall, hass: HomeAssistant, agent_id: str | None, prompt: str
+) -> str:
+    """One agent call whose transport failure becomes a friendly error.
+
+    Every pass shows the same “agent call failed: …” wording instead of a raw
+    TimeoutError, whether the failure happens before or after a repair retry.
+    """
+    try:
+        return await call(hass, agent_id, prompt)
+    except AnalysisUnavailableError:
+        raise
+    except Exception as err:  # noqa: BLE001 — surface as a friendly error
+        raise AnalysisUnavailableError(f"agent call failed: {err}") from err
 
 
 async def _call_agent_with_json_repair(
@@ -90,18 +176,21 @@ async def _call_agent_with_json_repair(
     states the failure plainly; whichever reply comes back second, the
     pass's own parser judges it and its error carries the evidence.
     """
-    reply = await call(hass, agent_id, prompt)
+    reply = await _ask_agent(call, hass, agent_id, prompt)
     if extract_reply_json(reply) is not None:
         return reply
     log_run(runtime, "info", "The reply was not JSON — asking the agent to reformat (one retry)")
-    repair = (
-        f"{prompt}\n\n"
-        "IMPORTANT: your previous reply (shown below) was not valid JSON. Reply with "
-        "ONLY the corrected JSON object — your very first character must be \u201c{\u201d "
-        "and your very last \u201c}\u201d — no prose, no markdown, no code fences.\n\n"
-        f"Previous reply:\n{reply.strip()[:800]}"
+    repair = _repair_prompt(
+        prompt=prompt,
+        failure="your previous reply (shown below) was not valid JSON",
+        retry=(
+            "Reply with ONLY the corrected JSON object — your very first character must be "
+            "\u201c{\u201d and your very last \u201c}\u201d — "
+            "no prose, no markdown, no code fences."
+        ),
+        previous=reply,
     )
-    second = await call(hass, agent_id, repair)
+    second = await _ask_agent(call, hass, agent_id, repair)
     log_run(
         runtime,
         "info",
@@ -275,10 +364,12 @@ async def async_call_agent(hass: HomeAssistant, agent_id: str | None, prompt: st
 
     Two routes, picked by the configured agent's domain:
 
-    - ``ai_task.*`` — HA's purpose-built structured-data route. The reply
-      is validated against ANALYSIS_REPLY_SCHEMA by Home Assistant before
-      PHIL9000 sees it, and no voice-assistant system prompt, tool set or
-      word limit stands between the analysis and its JSON (a real install
+    - ``ai_task.*`` — HA's purpose-built structured-data route. The reply's
+      shape is the one ANALYSIS_REPLY_SCHEMA documents (enforced by PHIL9000's
+      reply parser; HA-side schema validation is deliberately not requested yet
+      — see ``_async_call_ai_task_agent``), and no voice-assistant system
+      prompt, tool set or word limit stands between the analysis and its JSON
+      (a real install
       spent months silently losing results to a conversation agent whose
       instructions demanded one-sentence plain-text replies).
     - ``conversation.*`` (or blank) — the household conversation agent.
@@ -392,6 +483,73 @@ async def async_persist_log(hass: HomeAssistant, runtime: Phil9000Runtime) -> No
         _LOGGER.warning("PHIL9000 could not persist the analysis log", exc_info=True)
 
 
+class _LlmPass:
+    """Handle yielded by :func:`llm_pass`; its ``finish`` emits the terminal line."""
+
+    def __init__(self, runtime: Phil9000Runtime, error_prefix: str, started_at: float) -> None:
+        self._runtime = runtime
+        self.error_prefix = error_prefix
+        self.started_at = started_at
+        self.finished = False
+
+    @property
+    def elapsed(self) -> float:
+        return time.monotonic() - self.started_at
+
+    def finish(self, message: str, *, level: str = "info") -> None:
+        # Clear the in-flight flag BEFORE the terminal log, so the last
+        # live-pushed entry carries running:False — otherwise the panel's
+        # "running…" banner sticks forever (finding 4).
+        self._runtime.analysis_running = False
+        self.finished = True
+        log_run(self._runtime, level, message)
+
+
+@asynccontextmanager
+async def llm_pass(
+    hass: HomeAssistant,
+    runtime: Phil9000Runtime,
+    *,
+    error_prefix: str,
+    started: str,
+    persist_recording: bool = False,
+) -> AsyncIterator[_LlmPass]:
+    """One LLM pass's shared lifecycle, so finding 4's invariant holds by
+    construction.
+
+    Refuses re-entry, sets the running flag, logs ``started``, and — whatever
+    the body does — guarantees exactly ONE terminal log line with the flag
+    already cleared, then persists the analysis log (and, when asked, the
+    recording session). The body runs with a :class:`_LlmPass` handle and calls
+    ``run.finish(message)`` for its own success line (an unremarkable pass that
+    forgets gets a default "Finished in Ns"). No error path can log while the
+    flag is still set: that ordering used to live in every pass's ``except`` and
+    broke in exactly one of them.
+    """
+    if runtime.analysis_running:
+        raise AnalysisUnavailableError("a PHIL9000 LLM run is already in progress")
+    runtime.analysis_running = True
+    run = _LlmPass(runtime, error_prefix, time.monotonic())
+    log_run(runtime, "info", started)
+    try:
+        yield run
+    except AnalysisUnavailableError as err:
+        if not run.finished:
+            run.finish(f"{error_prefix}: {err}", level="error")
+        raise
+    except Exception as err:  # noqa: BLE001 — log, then let the caller surface it
+        run.finish(f"{error_prefix}: {type(err).__name__}: {err}", level="error")
+        raise
+    else:
+        if not run.finished:
+            run.finish(f"Finished in {run.elapsed:.0f}s")
+    finally:
+        runtime.analysis_running = False
+        await async_persist_log(hass, runtime)
+        if persist_recording:
+            await runtime.async_persist_recording(hass)
+
+
 async def async_run_analysis(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -417,40 +575,27 @@ async def async_run_analysis(
             "AI is disabled in PHIL9000's settings — enable it to run analysis"
         )
     if runtime.analysis_running:
+        # The nightly pass logs its skip before persisting: a scheduled run
+        # must leave a trace even when nothing else executes (the harness's
+        # generic guard raises before the try block, so it cannot).
         log_run(runtime, "error", "Skipped: another analysis run is already in progress")
         await async_persist_log(hass, runtime)  # the run path never saves for us
         raise AnalysisUnavailableError("a PHIL9000 analysis run is already in progress")
-    runtime.analysis_running = True
-    started = time.monotonic()
-    log_run(runtime, "info", f"Run started ({trigger})")
-    try:
-        try:
-            summary = await _async_analysis_pass(
-                hass, entry, runtime, history_provider, agent_call, notify
-            )
-        except AnalysisUnavailableError as err:
-            # Terminal lines log the post-event state, so the "Finished"/"Run
-            # failed" entries carry running=False (the finally below re-clears
-            # idempotently).
-            runtime.analysis_running = False
-            log_run(runtime, "error", f"Run failed: {err}")
-            raise
-        except Exception as err:  # noqa: BLE001 — log, then let HA surface it
-            runtime.analysis_running = False
-            log_run(runtime, "error", f"Run failed: {type(err).__name__}: {err}")
-            raise
+
+    async with llm_pass(
+        hass, runtime, error_prefix="Run failed", started=f"Run started ({trigger})"
+    ) as run:
+        summary = await _async_analysis_pass(
+            hass, entry, runtime, history_provider, agent_call, notify
+        )
         details: list[str] = []
         if summary["refined"]:
             details.append(f"refined {', '.join(summary['refined'])}")
         if summary["new"]:
             details.append(f"proposed {', '.join(summary['new'])}")
         outcome = "; ".join(details) if details else "no new convincing patterns"
-        runtime.analysis_running = False
-        log_run(runtime, "info", f"Finished in {time.monotonic() - started:.0f}s — {outcome}")
+        run.finish(f"Finished in {run.elapsed:.0f}s — {outcome}")
         return summary
-    finally:
-        runtime.analysis_running = False
-        await async_persist_log(hass, runtime)
 
 
 def _analysis_whitelist(
@@ -497,6 +642,21 @@ def _created_learned(runtime: Phil9000Runtime) -> list[Behaviour]:
         behaviour.status = BehaviourStatus.CONFIRMED
         rows.append(behaviour)
     return rows
+
+
+def _reserved_trigger_keys(runtime: Phil9000Runtime) -> set[str]:
+    """Chains already realised as recorded automations.
+
+    Cross-origin parity (decision E2): the nightly must not re-propose a chain
+    the household already taught by demonstration — Home Assistant runs it.
+    Schedule-agnostic, so the match survives the model's differing window guesses.
+    """
+    keys: set[str] = set()
+    for record in runtime.native_automations:
+        evidence = pattern_evidence_from_recording_demo(record.demo or {})
+        if evidence is not None:
+            keys.add(evidence_trigger_key(evidence))
+    return keys
 
 
 async def _async_analysis_pass(
@@ -558,10 +718,8 @@ async def _async_analysis_pass(
         f"{agent_id or 'the default conversation agent'} — "
         "LLM analysis can take a few minutes; results appear here when it replies",
     )
-    try:
-        reply = await _call_agent_with_json_repair(runtime, hass, agent_id, prompt, call)
-    except Exception as err:  # noqa: BLE001 — surface as a friendly service error
-        raise AnalysisUnavailableError(f"conversation agent call failed: {err}") from err
+    # Transport failures arrive already friendly from _ask_agent inside.
+    reply = await _call_agent_with_json_repair(runtime, hass, agent_id, prompt, call)
 
     # A reply that isn't JSON at all is an agent problem (wrong model,
     # error speech, a reasoning model whose content was starved by a small
@@ -580,33 +738,95 @@ async def _async_analysis_pass(
             "check the agent's model and max-tokens settings"
         )
 
+    allowed = _analysis_whitelist(runtime, hass, events_by_entity, existing)
     result = parse_analysis_reply(
         reply,
         existing,
-        allowed_entities=_analysis_whitelist(runtime, hass, events_by_entity, existing),
+        allowed_entities=allowed,
+        reserved_trigger_keys=_reserved_trigger_keys(runtime),
     )
+    # On-demand authoring (plan E4): the nightly is a DISCOVERER only — it
+    # stores the patterns it found (and the refinements it accepted) as
+    # evidence, with no automation draft. A candidate becomes a proposed
+    # automation only when the user presses ✨ Propose, exactly as a recorded
+    # demonstration is proposed on demand. The parser above already dropped
+    # hallucinated entities and malformed steps (logged below).
+
+    # The support audit (plan E5/E6): replay every pattern against the history
+    # just collected and drop phantoms the model invented. A brand-new pattern
+    # the history never shows (occurrences 0) is dropped so it never reaches the
+    # panel; a stored candidate that stopped recurring ages out through
+    # ``empty_runs`` and auto-dismisses after AGING_DISMISS_RUNS empty nights.
+    # Survivors get their occurrences/confidence set to the audited count (what
+    # the card shows) and an under-covering time window rewritten to the cluster.
+    stored_candidates = [
+        b for b in runtime.engine.behaviours.values() if b.status is BehaviourStatus.CANDIDATE
+    ]
+    support_run = run_support_audit(
+        fresh=result.new,
+        stored_candidates=stored_candidates,
+        history=events_by_entity,
+        window_days=days,
+        aging_limit=AGING_DISMISS_RUNS,
+    )
+    result.new = support_run.accepted_new
+    result.dropped.extend(support_run.dropped_new)
+    # A refined row can age out the same night it was touched; don't report it
+    # as refined if the audit just dismissed it.
+    dismissed_ids = {b.id for b in support_run.dismissed}
+    if dismissed_ids:
+        result.refined = [b for b in result.refined if b.id not in dismissed_ids]
+
     # Guardrail drops are visible: a run that silently eats everything the
     # model proposed is indistinguishable from a model that proposed nothing.
     for name, reason in result.dropped:
         log_run(runtime, "info", f"Dropped candidate '{name}': {reason}")
-    if not result.refined and not result.new:
+    for line in support_run.log:
+        log_run(runtime, "info", line)
+
+    if (
+        not result.refined
+        and not result.new
+        and not support_run.dismissed
+        and not support_run.changed
+    ):
         head = " ".join(reply.split())[:150]
         log_run(runtime, "info", f"Empty result — reply head: “{head}”")
-    if result.refined or result.new:
+    if result.refined or result.new or support_run.dismissed or support_run.changed:
         for behaviour in result.new:
             runtime.engine.add_behaviour(behaviour)
-        # Refinements rewrite steps of existing behaviours (possibly onto
-        # new entities), so the engine's step-entity index must be rebuilt.
-        runtime.engine.rebuild_index()
-        await hass.async_add_executor_job(
-            runtime.store.save, list(runtime.engine.behaviours.values())
-        )
+        # Dismissals and audited occurrences are already mutated in place on the
+        # engine's rows, so one save persists the whole updated store.
+        await runtime.async_persist_behaviours(hass)
+
+    # E6 created-row feedback: a learned automation whose live hit count badly
+    # lags a fresh replay of its own pattern is nudged with a "press Refine"
+    # note on its card — never auto-edited (HA owns the live automation). Only
+    # logged when a concern newly surfaces; silently cleared once hits catch up.
+    created_rows = [
+        r for r in runtime.native_automations if (r.demo or {}).get("kind") == "pattern"
+    ]
+    flagged = 0
+    native_changed = False
+    for record, note in run_created_feedback(created_rows, events_by_entity, days):
+        if note and not record.feedback:
+            log_run(runtime, "info", f"“{record.name}” may be missing runs: {note}")
+            flagged += 1
+        if note != record.feedback:
+            record.feedback = note
+            native_changed = True
+    if native_changed:
+        await runtime.async_persist_native(hass)
 
     parts: list[str] = []
     if result.refined:
         parts.append(f"Refined {len(result.refined)} candidate(s): {_names(result.refined)}")
     if result.new:
         parts.append(f"Proposed {len(result.new)} new candidate behaviour(s): {_names(result.new)}")
+    if support_run.dismissed:
+        parts.append(f"Aged out {len(support_run.dismissed)}: {_names(support_run.dismissed)}")
+    if flagged:
+        parts.append(f"Flagged {flagged} learned automation(s) as possibly missing runs")
     message = " · ".join(parts) if parts else "No new convincing patterns this time."
     if notify:
         await async_notify(hass, entry, "PHIL9000 pattern analysis", message)
@@ -656,8 +876,6 @@ async def async_run_recording_pass(
             "AI is disabled in PHIL9000's settings — enable it to use Propose"
         )
     session = runtime.recording
-    if runtime.analysis_running:
-        raise AnalysisUnavailableError("a PHIL9000 LLM run is already in progress")
 
     # Refines edit the STAGED native proposal when one exists; without one the
     # message has nowhere to land (fresh recordings go through Propose first).
@@ -697,11 +915,14 @@ async def async_run_recording_pass(
         else build_native_recording_prompt(session, allowed_entities=allowed)
     )
     agent_id = entry.options.get(OPTION_AGENT_ID)
-    runtime.analysis_running = True
-    started = time.monotonic()
     kind = "refine" if message is not None else "proposal"
-    log_run(runtime, "info", f"Recording {kind} started (native)")
-    try:
+    async with llm_pass(
+        hass,
+        runtime,
+        error_prefix="Recording proposal failed",
+        started=f"Recording {kind} started (native)",
+        persist_recording=True,
+    ) as run:
         log_run(
             runtime,
             "info",
@@ -710,31 +931,11 @@ async def async_run_recording_pass(
             "take a minute or two",
         )
         call = agent_call or async_call_agent
-        try:
-            reply = await call(hass, agent_id, prompt)
-        except AnalysisUnavailableError:
-            raise
-        except Exception as err:  # noqa: BLE001 — surface as a friendly error
-            raise AnalysisUnavailableError(f"agent call failed: {err}") from err
+        reply = await _ask_agent(call, hass, agent_id, prompt)
 
-        config = extract_automation_yaml(reply)
-        if config is None:
-            log_run(runtime, "info", "The reply was not automation YAML — asking again (one retry)")
-            repair = (
-                f"{prompt}\n\n"
-                "IMPORTANT: your previous reply was not valid automation YAML. Reply with "
-                "ONLY one Home Assistant automation as YAML — a single mapping with "
-                "`triggers` and `actions`, no prose, no analysis.\n\n"
-                f"Previous reply:\n{reply.strip()[:800]}"
-            )
-            reply = await call(hass, agent_id, repair)
-            config = extract_automation_yaml(reply)
-        if config is None:
-            head = " ".join(reply.split())[:160]
-            raise AnalysisUnavailableError(
-                f"the agent reply was not automation YAML (starts: “{head}”) — "
-                "check the agent's model and max-tokens settings"
-            )
+        config, reply = await _automation_yaml_reply(
+            runtime, reply, prompt=prompt, call=call, hass=hass, agent_id=agent_id
+        )
 
         report = validate_native_automation(
             config,
@@ -746,20 +947,23 @@ async def async_run_recording_pass(
         if not report.ok:
             detail = "; ".join(report.errors[:3])
             log_run(runtime, "info", f"Recording proposal refused: {detail} — asking again")
-            repair = (
-                f"{prompt}\n\n"
-                "IMPORTANT: your previous automation was refused: "
-                f"{detail}. Write it again with ONLY the demonstrated entities "
-                "and the suggested service calls.\n\n"
-                f"Previous reply:\n{reply.strip()[:800]}"
+            repair = _repair_prompt(
+                prompt=prompt,
+                failure=f"your previous automation was refused: {detail}",
+                retry=(
+                    "Write it again with ONLY the demonstrated entities "
+                    "and the suggested service calls."
+                ),
+                previous=reply,
             )
             reply = await call(hass, agent_id, repair)
-            config = extract_automation_yaml(reply)
-            if config is None:
+            retried = extract_automation_yaml(reply)
+            if retried is None:
                 head = " ".join(reply.split())[:160]
                 raise AnalysisUnavailableError(
                     f"the agent reply was not automation YAML (starts: “{head}”)"
                 )
+            config = retried
             report = validate_native_automation(
                 config,
                 allowed_entities=allowed,
@@ -794,28 +998,202 @@ async def async_run_recording_pass(
         }
         session.proposal = staged
         session.proposal_id = proposal_id
-        runtime.analysis_running = False
         for line in summary[:6]:
             log_run(runtime, "info", f"Staged: {line}")
-        log_run(
-            runtime,
-            "info",
-            f"Recording {kind} finished in {time.monotonic() - started:.0f}s — staged "
-            f"“{name}” for Create (nothing written to Home Assistant yet)",
+        run.finish(
+            f"Recording {kind} finished in {run.elapsed:.0f}s — staged "
+            f"“{name}” for Create (nothing written to Home Assistant yet)"
         )
         return staged
-    except AnalysisUnavailableError as err:
-        runtime.analysis_running = False
-        log_run(runtime, "error", f"Recording proposal failed: {err}")
-        raise
-    except Exception as err:  # noqa: BLE001 — log, then let the caller surface it
-        runtime.analysis_running = False
-        log_run(runtime, "error", f"Recording proposal failed: {type(err).__name__}: {err}")
-        raise
-    finally:
-        runtime.analysis_running = False
-        await async_persist_log(hass, runtime)
-        await runtime.async_persist_recording(hass)
+
+
+async def _author_pattern_yaml(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    runtime: Phil9000Runtime,
+    behaviour: Behaviour,
+    *,
+    allowed: set[str],
+    agent_call: AgentCall | None,
+) -> dict[str, Any]:
+    """One LLM pass: pattern → automation YAML → validated config.
+
+    Mirrors the recorded ``async_run_recording_pass`` — YAML → whitelist
+    validator → one repair retry → validate again — so both origins author the
+    same way and are bounded by the same validator. Raises
+    :class:`AuthoringError` when the model still will not produce an accepted
+    automation, so the caller falls back to the deterministic build loudly.
+    """
+    from . import authoring
+
+    agent_id = entry.options.get(OPTION_AGENT_ID)
+    call = agent_call or async_call_agent
+
+    def service_exists(domain: str, service: str) -> bool:
+        return hass.services.has_service(domain, service)
+
+    def clean(config: dict[str, Any]) -> dict[str, Any]:
+        # PHIL9000 owns id/alias/description; never let the model set them.
+        for key in ("id", "alias", "description"):
+            config.pop(key, None)
+        return config
+
+    def accepted(config: dict[str, Any]) -> dict[str, Any] | None:
+        report = validate_native_automation(
+            clean(dict(config)), allowed_entities=allowed, service_exists=service_exists
+        )
+        for warning in report.warnings:
+            log_run(runtime, "info", f"Author draft: {warning}")
+        if report.ok:
+            return report.config
+        # A missing placeholder notification service is not a defect of the
+        # pattern (build_behaviour_draft applies the same tolerance); the
+        # create gate re-validates everything against the live whitelist.
+        if report_tolerates_placeholder(report):
+            return config
+        return None
+
+    prompt = authoring.build_pattern_yaml_prompt(behaviour, allowed_entities=allowed)
+    reply = await call(hass, agent_id, prompt)
+    config = extract_automation_yaml(reply)
+    if config is not None:
+        result = accepted(config)
+        if result is not None:
+            return result
+        detail = "not a valid automation"
+    else:
+        detail = "not automation YAML"
+
+    # One repair retry carrying the failure and the full original instructions,
+    # exactly like the recording pass (a truncated YAML tail re-derives best
+    # when the whole brief is restated).
+    log_run(runtime, "info", f"Model draft {detail} — asking again (one retry)")
+    repair = _repair_prompt(
+        prompt=prompt,
+        failure=f"your previous reply was {detail}",
+        retry=(
+            "Reply with ONLY one Home Assistant automation as YAML — a single mapping "
+            "with `triggers` and `actions`, using only the whitelisted entities."
+        ),
+        previous=reply,
+    )
+    reply = await call(hass, agent_id, repair)
+    config = extract_automation_yaml(reply)
+    if config is None:
+        raise AuthoringError("the model's reply was not automation YAML")
+    result = accepted(config)
+    if result is None:
+        report = validate_native_automation(
+            clean(dict(config)), allowed_entities=allowed, service_exists=service_exists
+        )
+        raise AuthoringError("; ".join(report.errors[:3]) or "the automation was refused")
+    return result
+
+
+async def _draft_via_switch(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    runtime: Phil9000Runtime,
+    behaviour: Behaviour,
+    *,
+    allowed: set[str],
+    mode: str | None,
+    agent_call: AgentCall | None,
+) -> tuple[dict[str, Any], str]:
+    """Author one proposal draft through the single, origin-agnostic switch.
+
+    This is the ONE authoring decision every site uses — the nightly draft
+    gate, the on-demand learned Propose, and (through the recorded flow)
+    teaching: the model writes and validates the YAML when a route is
+    available, a deterministic compile runs otherwise, and a model refused
+    after its repair falls back to the deterministic build **loudly**
+    (``AUTHORED_FALLBACK`` plus an Analysis-log line). The caller owns the
+    in-flight guard and persistence; this only decides and builds. Returns
+    ``(config, authored_by)``; raises :class:`AuthoringError` when even the
+    deterministic build cannot produce a valid automation.
+    """
+    from . import authoring, learned
+
+    def deterministic_config() -> dict[str, Any]:
+        # build_behaviour_draft already compiles + validates against the given
+        # whitelist, with the placeholder-service tolerance both routes share.
+        try:
+            return learned.build_behaviour_draft(
+                behaviour,
+                allowed_entities=allowed,
+                service_exists=lambda domain, service: hass.services.has_service(domain, service),
+            )
+        except learned.LearnedCreateError as err:
+            raise AuthoringError(str(err)) from err
+
+    if authoring.decide_authoring_mode(runtime.llm_available, mode) == authoring.AUTHORED_LLM:
+        if not ai_enabled(entry):
+            raise AnalysisUnavailableError(
+                "AI is disabled in PHIL9000's settings — enable it to propose with the model"
+            )
+        try:
+            config = await _author_pattern_yaml(
+                hass, entry, runtime, behaviour, allowed=allowed, agent_call=agent_call
+            )
+            return config, authoring.AUTHORED_LLM
+        except AuthoringError as err:
+            log_run(
+                runtime,
+                "info",
+                f"Model draft refused ({err}) — built from the pattern directly instead",
+            )
+            return deterministic_config(), authoring.AUTHORED_FALLBACK
+    return deterministic_config(), authoring.AUTHORED_DETERMINISTIC
+
+
+async def async_author_learned(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    runtime: Phil9000Runtime,
+    behaviour: Behaviour,
+    *,
+    mode: str | None = None,
+    agent_call: AgentCall | None = None,
+) -> dict[str, Any]:
+    """Author one learned candidate's automation draft on demand (plan E3/E4).
+
+    The shared authoring switch, applied to a discovered pattern exactly as a
+    recorded demonstration is authored: when an LLM route is available the
+    model writes and validates the YAML (one repair retry); otherwise the
+    deterministic compile runs. An LLM pass refused after its repair falls back
+    to the deterministic build and **says so** — ``authored_by`` on the draft,
+    a line in the Analysis log, and a warning the card shows — never silently.
+
+    The candidate's stored ``draft`` is replaced with the result (and its
+    author recorded); Create builds exactly what is previewed here. Nothing is
+    written to Home Assistant at this stage.
+    """
+    allowed = set(_observed_entities(runtime, hass))
+    # The pattern was learned from these entities, so they are legitimate even
+    # if HA has not republished their states since a restart; an entity the
+    # model invents beyond these stays refused by the validator.
+    allowed.update(step.entity_id for step in behaviour.steps)
+    allowed.update(action.entity_id for action in behaviour.actions if action.entity_id)
+    async with llm_pass(
+        hass,
+        runtime,
+        error_prefix="Authoring failed",
+        started=f"Authoring a draft for “{behaviour.name}”",
+    ) as run:
+        config, authored_by = await _draft_via_switch(
+            hass, entry, runtime, behaviour, allowed=allowed, mode=mode, agent_call=agent_call
+        )
+        behaviour.draft = config
+        behaviour.draft_authored_by = authored_by
+        await runtime.async_persist_behaviours(hass)
+        run.finish(f"Draft authored in {run.elapsed:.0f}s — {authored_by}")
+
+    return {
+        "authored_by": authored_by,
+        "config": config,
+        "summary": summarise_automation(config),
+        "yaml": yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
+    }
 
 
 async def async_run_native_refine(
@@ -843,8 +1221,6 @@ async def async_run_native_refine(
     message = message.strip()
     if not message:
         raise AnalysisUnavailableError("type what to change first")
-    if runtime.analysis_running:
-        raise AnalysisUnavailableError("a PHIL9000 LLM run is already in progress")
 
     from homeassistant.core import StateMachine  # function-local: typing nudge
 
@@ -857,7 +1233,7 @@ async def async_run_native_refine(
     )
     if record is None:
         raise AnalysisUnavailableError(f"no automation {automation_id} to refine")
-    current = async_get_item(hass, automation_id)
+    current = await async_get_item(hass, automation_id)
     if current is None:
         raise AnalysisUnavailableError(
             f"automation {automation_id} is no longer in Home Assistant "
@@ -890,15 +1266,15 @@ async def async_run_native_refine(
     allowed = set(_observed_entities(runtime, hass))
     allowed |= set(record.demo.get("entities") or ())
     allowed |= automation_entities(current)
-    allowed.add(automation_id and "")  # normalise set
-    allowed.discard("")
 
     prompt = build_native_refine_prompt(current, message=message, allowed_entities=allowed)
     agent_id = entry.options.get(OPTION_AGENT_ID)
-    runtime.analysis_running = True
-    started = time.monotonic()
-    log_run(runtime, "info", f"Refining native automation “{record.name}” ({automation_id})")
-    try:
+    async with llm_pass(
+        hass,
+        runtime,
+        error_prefix="Refine failed",
+        started=f"Refining native automation “{record.name}” ({automation_id})",
+    ) as run:
         log_run(
             runtime,
             "info",
@@ -907,30 +1283,11 @@ async def async_run_native_refine(
             "take a minute or two",
         )
         call = agent_call or async_call_agent
-        try:
-            reply = await call(hass, agent_id, prompt)
-        except AnalysisUnavailableError:
-            raise
-        except Exception as err:  # noqa: BLE001 — surface as a friendly error
-            raise AnalysisUnavailableError(f"agent call failed: {err}") from err
+        reply = await _ask_agent(call, hass, agent_id, prompt)
 
-        config = extract_automation_yaml(reply)
-        if config is None:
-            log_run(runtime, "info", "The reply was not automation YAML — asking again")
-            repair = (
-                f"{prompt}\n\n"
-                "IMPORTANT: your previous reply was not valid automation YAML. Reply with "
-                "ONLY one Home Assistant automation as YAML.\n\n"
-                f"Previous reply:\n{reply.strip()[:800]}"
-            )
-            reply = await call(hass, agent_id, repair)
-            config = extract_automation_yaml(reply)
-        if config is None:
-            head = " ".join(reply.split())[:160]
-            raise AnalysisUnavailableError(
-                f"the agent reply was not automation YAML (starts: “{head}”) — "
-                "check the agent's model and max-tokens settings"
-            )
+        config, _reply = await _automation_yaml_reply(
+            runtime, reply, prompt=prompt, call=call, hass=hass, agent_id=agent_id
+        )
         report = validate_native_automation(
             config,
             allowed_entities=allowed,
@@ -957,25 +1314,11 @@ async def async_run_native_refine(
         session.proposal = staged
         session.proposal_id = automation_id
         await runtime.async_persist_recording(hass)
-        runtime.analysis_running = False
-        log_run(
-            runtime,
-            "info",
-            f"Refine staged for Create in {time.monotonic() - started:.0f}s "
-            "(the automation runs unchanged until Create)",
+        run.finish(
+            f"Refine staged for Create in {run.elapsed:.0f}s "
+            "(the automation runs unchanged until Create)"
         )
         return staged
-    except AnalysisUnavailableError as err:
-        runtime.analysis_running = False
-        log_run(runtime, "error", f"Refine failed: {err}")
-        raise
-    except Exception as err:  # noqa: BLE001 — log, then let the caller surface it
-        runtime.analysis_running = False
-        log_run(runtime, "error", f"Refine failed: {type(err).__name__}: {err}")
-        raise
-    finally:
-        runtime.analysis_running = False
-        await async_persist_log(hass, runtime)
 
 
 async def async_run_behaviour_refine(
@@ -1005,8 +1348,6 @@ async def async_run_behaviour_refine(
     message = message.strip()
     if not message:
         raise AnalysisUnavailableError("type what to change first")
-    if runtime.analysis_running:
-        raise AnalysisUnavailableError("a PHIL9000 LLM run is already in progress")
     behaviour = runtime.engine.behaviours.get(behaviour_id)
     if behaviour is None:
         raise AnalysisUnavailableError(f"no behaviour {behaviour_id} to refine")
@@ -1028,10 +1369,12 @@ async def async_run_behaviour_refine(
         raise AnalysisUnavailableError(
             "the recording card already holds work — create or discard it first"
         )
-    runtime.analysis_running = True
-    started = time.monotonic()
-    log_run(runtime, "info", f"Refining recorded automation “{behaviour.name}” ({behaviour_id})")
-    try:
+    async with llm_pass(
+        hass,
+        runtime,
+        error_prefix="Refine failed",
+        started=f"Refining recorded automation “{behaviour.name}” ({behaviour_id})",
+    ) as run:
         prompt = build_behaviour_refine_prompt(behaviour, message)
         agent_id = entry.options.get(OPTION_AGENT_ID)
         log_run(
@@ -1042,12 +1385,7 @@ async def async_run_behaviour_refine(
             "take a minute or two",
         )
         call = agent_call or async_call_agent
-        try:
-            reply = await _call_agent_with_json_repair(runtime, hass, agent_id, prompt, call)
-        except AnalysisUnavailableError:
-            raise
-        except Exception as err:  # noqa: BLE001 — surface as a friendly error
-            raise AnalysisUnavailableError(f"agent call failed: {err}") from err
+        reply = await _call_agent_with_json_repair(runtime, hass, agent_id, prompt, call)
         result = parse_automation_reply(reply, refine_session_from_behaviour(behaviour))
         if result is None:
             head = " ".join(reply.split())[:160]
@@ -1069,24 +1407,9 @@ async def async_run_behaviour_refine(
         session.proposal_id = behaviour_id
         await runtime.async_persist_recording(hass)
         reply_line = str(result.proposal.get("reply") or "").strip()
-        # Terminal lines log the post-event state: running must be False in
-        # this final entry, or the panel's live status (the banner) sticks
-        # after a staged refine.
-        runtime.analysis_running = False
-        log_run(
-            runtime,
-            "info",
-            f"Refine staged for Create in {time.monotonic() - started:.0f}s "
+        run.finish(
+            f"Refine staged for Create in {run.elapsed:.0f}s "
             "(the automation runs unchanged until Create)"
-            + (f" — “{reply_line}”" if reply_line else ""),
+            + (f" — “{reply_line}”" if reply_line else "")
         )
         return reply_line
-    except AnalysisUnavailableError as err:
-        log_run(runtime, "error", f"Refine failed: {err}")
-        raise
-    except Exception as err:  # noqa: BLE001 — log, then let the caller surface it
-        log_run(runtime, "error", f"Refine failed: {type(err).__name__}: {err}")
-        raise
-    finally:
-        runtime.analysis_running = False
-        await async_persist_log(hass, runtime)
