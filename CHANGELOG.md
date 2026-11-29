@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.15.5 — 2026-11-29
+
+### Named automations, and the card keeps its story
+
+- **You name it.** The proposal card has an editable name field
+  (pre-filled); the no-AI Create card has one too. What you type wins.
+- **When nobody names it, it names itself**: a plain-English name is
+  derived from the automation — “Front room appletv paused → turn on
+  front room big light” — instead of every recorded routine being
+  “Recorded routine”.
+- **Home Assistant shows `P9000 - <name>`** so PHIL9000's automations
+  stand out in HA's lists; the panel keeps the bare name.
+- **Created cards keep their detail**: the summary lines
+  (“when paused → light.turn_on …”) are stored as the description, so
+  after Create you can still tell what the automation was for.
+- “Open in HA” is now just **Open**.
+
+Existing automations keep their old name until you delete and
+re-create them (or rename via the new field on a Refine).
+
 ## v0.15.4 — 2026-11-29
 
 ### Dead choose branches are now impossible
