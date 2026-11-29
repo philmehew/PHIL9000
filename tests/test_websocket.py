@@ -1035,7 +1035,9 @@ async def test_record_save_direct_builds_a_native_automation(
     _fire_state_changed(hass, OFFICE, "off", "on", datetime(2026, 11, 26, 18, 0, tzinfo=UTC))
     _fire_state_changed(hass, KITCHEN, "off", "on", datetime(2026, 11, 26, 18, 1, tzinfo=UTC))
     await hass.async_block_till_done()
-    assert len(calls) == 1
+    # Queued (the multi-trigger normalisation): each firing runs the action —
+    # turn_on twice is harmless, whereas 'single' could silently drop one.
+    assert len(calls) == 2
 
 
 # -- the event ring in the activity feed ---------------------------------------

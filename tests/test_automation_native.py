@@ -28,7 +28,8 @@ from custom_components.phil9000.yaml_store import NativeAutomationStore
 
 pytest.importorskip("pytest_homeassistant_custom_component")
 
-_ALLOWED = {"light.kitchen", "media_player.front_room_appletv"}
+OFFICE = "binary_sensor.office_presence"
+_ALLOWED = {OFFICE, "light.kitchen", "media_player.front_room_appletv"}
 
 
 def _item(alias: str = "Writer test") -> dict:
@@ -190,9 +191,57 @@ def test_validator_accepts_clean_choose_config() -> None:
         service_exists=_service_exists,
     )
     assert result.ok
-    assert result.config["mode"] == "single"  # defaulted
+    assert result.config["mode"] == "queued"  # multi-trigger: safe default
     assert result.adjusted is True  # mode was absent
     assert result.warnings == []
+
+
+def test_validator_upgrades_explicit_single_to_queued_for_multi_trigger() -> None:
+    """Live v0.15.2: the model still writes 'mode: single' with two triggers
+    despite the prompt rule; 'single' would silently drop a second firing
+    while an action runs (rapid pause/play leaves the light wrong)."""
+    result = validate_native_automation(
+        {
+            "triggers": [
+                {"trigger": "state", "entity_id": OFFICE, "to": "on"},
+                {"trigger": "state", "entity_id": OFFICE, "to": "off"},
+            ],
+            "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.kitchen"}}],
+            "mode": "single",
+        },
+        allowed_entities={OFFICE, "light.kitchen"},
+        service_exists=lambda d, s: (d, s) == ("light", "turn_on"),
+    )
+    assert result.ok
+    assert result.config["mode"] == "queued"
+    assert result.adjusted is True
+    assert any("queued" in w for w in result.warnings)
+
+
+def test_validator_keeps_explicit_restart_and_single_trigger_single() -> None:
+    """'restart'/'parallel' are deliberate; a lone trigger stays 'single'."""
+    restart = validate_native_automation(
+        {
+            "triggers": [
+                {"trigger": "state", "entity_id": OFFICE, "to": "on"},
+                {"trigger": "state", "entity_id": OFFICE, "to": "off"},
+            ],
+            "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.kitchen"}}],
+            "mode": "restart",
+        },
+        allowed_entities={OFFICE, "light.kitchen"},
+        service_exists=lambda d, s: (d, s) == ("light", "turn_on"),
+    )
+    assert restart.ok and restart.config["mode"] == "restart"
+    lone = validate_native_automation(
+        {
+            "triggers": [{"trigger": "state", "entity_id": OFFICE, "to": "on"}],
+            "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.kitchen"}}],
+        },
+        allowed_entities={OFFICE, "light.kitchen"},
+        service_exists=lambda d, s: (d, s) == ("light", "turn_on"),
+    )
+    assert lone.ok and lone.config["mode"] == "single"
 
 
 def test_validator_refuses_hallucinated_entities() -> None:

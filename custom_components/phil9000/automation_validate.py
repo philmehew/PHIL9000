@@ -207,7 +207,22 @@ def validate_native_automation(
         )
         report.adjusted = True
     normalized = {k: v for k, v in config.items() if k not in ("id", "alias", "description")}
-    if config.get("mode") != "single" and "mode" not in normalized:
+    mode = config.get("mode")
+    if len(triggers) > 1 and mode in (None, "single"):
+        # Multi-trigger automations run queued: HA's 'single' default silently
+        # drops a second trigger that arrives while the first run is busy
+        # (rapid pause/play leaves the light in the wrong state). Small models
+        # keep writing 'mode: single' despite the prompt rule, so normalise
+        # both the missing and the explicit case; 'parallel'/'restart' stay
+        # as written.
+        normalized["mode"] = "queued"
+        if mode == "single":
+            report.warnings.append(
+                "mode 'single' was changed to 'queued' — with several triggers, a "
+                "second firing during a running action would otherwise be dropped"
+            )
+        report.adjusted = True
+    elif mode is None:
         normalized["mode"] = "single"
         report.adjusted = True
     for key in ("id", "alias", "description"):
