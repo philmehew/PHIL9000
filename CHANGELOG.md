@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.15.3 — 2026-11-29
+
+### AI settings hide when AI is off; multi-trigger automations run queued
+
+- **Settings form follows the AI switch.** The LLM agent picker, the
+  custom prompt and the nightly-analysis settings now live on their own
+  “AI settings” step that only appears while AI features are on. With
+  AI off, the first form is the whole story. Your saved LLM values are
+  kept untouched while AI is off and reappear when it is switched back
+  on.
+- **Two triggers now always run `queued`.** The prompt has asked for
+  this since v0.15.1, but models keep writing `mode: single` anyway —
+  and a `single` automation silently drops a second trigger that fires
+  while an action is still running (rapid pause/play leaves the light
+  wrong). The guardrail now upgrades it itself, with a note in the
+  Analysis log. Your parked Apple TV proposal lands `queued` on Create
+  without needing a re-propose. A deliberate `restart`/`parallel`, or a
+  genuinely single-trigger automation, is left as written.
+
 ## v0.15.2 — 2026-11-29
 
 ### Readable summaries for shorthand branch conditions
