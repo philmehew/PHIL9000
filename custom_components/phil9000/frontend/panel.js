@@ -83,9 +83,11 @@ const STYLE = `
     .meta { color: var(--secondary-text-color); font-size: 12px; margin: 0 0 16px; }
     .meta:empty { display: none; }
     .meta code { font-size: 11px; }
-    button { border: none; border-radius: 6px; padding: 6px 14px; cursor: pointer;
-             font-size: 13px; background: var(--primary-color); color: #fff; }
-    button.secondary { background: var(--secondary-background-color);
+    button, a.secondary { border: none; border-radius: 6px; padding: 6px 14px;
+             cursor: pointer; font-size: 13px; background: var(--primary-color);
+             color: #fff; text-decoration: none; display: inline-block;
+             text-align: center; }
+    button.secondary, a.secondary { background: var(--secondary-background-color);
              color: var(--primary-text-color); border: 1px solid var(--divider-color); }
     button.danger { background: #c0392b; }
     button:disabled { opacity: .5; cursor: default; }
@@ -237,7 +239,6 @@ const STYLE = `
     .yaml pre { margin: 6px 0 0; padding: 8px; overflow-x: auto; font-size: 12px;
       background: var(--code-background-color, var(--secondary-background-color));
       border-radius: 6px; }
-    a.ha-link { text-decoration: none; display: inline-block; text-align: center; }
     .refine-row input { flex: 1; padding: 6px 8px; border: 1px solid var(--divider-color);
                 border-radius: 6px; background: var(--card-background-color);
                 color: var(--primary-text-color); font-size: 12px; min-width: 0; }
@@ -389,6 +390,14 @@ class Phil9000Panel extends HTMLElement {
     // redundant.
     this.shadow.addEventListener("focusout", (ev) => {
       if (ev.target.id !== "rec-notes") return;
+      // Live bug: typing notes then clicking Propose did nothing the first
+      // time. focusout fires on the button's mousedown; the flush's server
+      // push rebuilt the card before mouseup, so no click event ever fired.
+      // Focus landing on any control means a click may be in flight — skip
+      // this flush. Controls that need the notes (Propose/Refine) flush them
+      // themselves before sending; the draft survives re-renders regardless.
+      if (ev.relatedTarget && ev.relatedTarget.closest && ev.relatedTarget.closest("button, a"))
+        return;
       if (ev.relatedTarget === null) this._flushNotes();
       else setTimeout(() => this._flushNotes(), 0);
     });
@@ -1039,7 +1048,7 @@ class Phil9000Panel extends HTMLElement {
     parts.push(`<div class="row">
       <button class="secondary" data-act="beh-refine" data-id="${esc(r.id)}" ${locked ? "disabled" : ""}
         title="Rewrite the automation with the model — Create applies it">Refine</button>
-      <a class="secondary ha-link" href="/config/automation/edit/${encodeURIComponent(r.id)}"
+      <a class="secondary" href="/config/automation/edit/${encodeURIComponent(r.id)}"
         target="_blank" rel="noopener" title="Open this automation in Home Assistant">Open</a>
       <button class="danger" data-act="native-delete" data-id="${esc(r.id)}" ${locked ? "disabled" : ""}
         title="Delete the automation in Home Assistant and forget it here">Delete</button>
