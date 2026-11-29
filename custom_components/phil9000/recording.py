@@ -468,7 +468,9 @@ remotes (event.*, input_button) fire whenever they fire: use `platform: state` w
 Only use an entity outside the whitelist when a note explicitly asks for one — it will \
 be refused otherwise.
 - A PAIRED demonstration — distinct triggers of the same entity, each with its own \
-action — is ONE automation with `choose`, branching on `trigger.to_state`. Example \
+action — is ONE automation with `choose`, branching on `trigger.to_state.state` (note \
+the `.state`: `trigger.to_state` on its own is an object and comparing it to a string \
+is ALWAYS false). Example \
 (pause the TV → light on, resume the TV → light off):
   triggers:
     - platform: state
@@ -479,12 +481,12 @@ action — is ONE automation with `choose`, branching on `trigger.to_state`. Exa
       to: playing
   actions:
     - choose:
-        - conditions: "{{ '{{' }} trigger.to_state == 'paused' {{ '}}' }}"
+        - conditions: "{{ '{{' }} trigger.to_state.state == 'paused' {{ '}}' }}"
           sequence:
             - action: light.turn_on
               target:
                 entity_id: light.big
-        - conditions: "{{ '{{' }} trigger.to_state == 'playing' {{ '}}' }}"
+        - conditions: "{{ '{{' }} trigger.to_state.state == 'playing' {{ '}}' }}"
           sequence:
             - action: light.turn_off
               target:

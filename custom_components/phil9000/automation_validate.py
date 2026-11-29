@@ -38,6 +38,12 @@ _WEEKDAY_STRINGS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _MAX_TRIGGERS = 50
 _MAX_ACTIONS = 100
 _STATE_IN_TEMPLATE_RE = re.compile(r"states?\(\s*'([a-z0-9_]+\.[a-z0-9_]+)'\s*\)")
+# `trigger.to_state == 'paused'` (without `.state`) compares a State object to
+# a string: HA's State has no string __eq__, so it is ALWAYS false and the
+# branch is silently dead. Models copy this from half-correct docs — refuse it
+# loudly so the repair retry fixes it. `trigger.to_state.state ==` is safe:
+# the regex requires the comparison immediately after `to_state`.
+_BARE_TO_STATE_RE = re.compile(r"trigger\.to_state\s*(?:==|!=)")
 
 
 @dataclass(slots=True)
@@ -276,6 +282,11 @@ def _check_node(
             report.errors.append(f"{path}: service {value} does not exist in Home Assistant")
         return
     if isinstance(value, str):
+        if _BARE_TO_STATE_RE.search(value):
+            report.errors.append(
+                f"{path}: trigger.to_state is an object — compare "
+                "trigger.to_state.state == '...' (a bare comparison is always false)"
+            )
         for entity in _STATE_IN_TEMPLATE_RE.findall(value):
             if entity not in allowed_entities:
                 report.errors.append(

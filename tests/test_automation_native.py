@@ -134,6 +134,54 @@ async def test_writer_rolls_back_when_the_entity_fails(live_automation_hass, mon
 # -- the pure whitelist validator ------------------------------------------------
 
 
+def test_validator_refuses_bare_to_state_comparison() -> None:
+    """Live 0.15.3 bug (prompt example's fault): `trigger.to_state == 'paused'`
+    compares a State OBJECT to a string — always false, both choose branches
+    dead, automation silently does nothing. Refuse it for the repair retry."""
+    bare = validate_native_automation(
+        {
+            "triggers": [{"trigger": "state", "entity_id": OFFICE, "to": "on"}],
+            "actions": [
+                {
+                    "choose": [
+                        {
+                            "conditions": "{{ trigger.to_state == 'on' }}",
+                            "sequence": [
+                                {"action": "light.turn_on", "target": {"entity_id": "light.k"}}
+                            ],
+                        }
+                    ]
+                }
+            ],
+        },
+        allowed_entities={OFFICE, "light.k"},
+        service_exists=lambda d, s: (d, s) == ("light", "turn_on"),
+    )
+    assert not bare.ok
+    assert any("trigger.to_state.state" in e for e in bare.errors)
+
+    proper = validate_native_automation(
+        {
+            "triggers": [{"trigger": "state", "entity_id": OFFICE, "to": "on"}],
+            "actions": [
+                {
+                    "choose": [
+                        {
+                            "conditions": "{{ trigger.to_state.state == 'on' }}",
+                            "sequence": [
+                                {"action": "light.turn_on", "target": {"entity_id": "light.k"}}
+                            ],
+                        }
+                    ]
+                }
+            ],
+        },
+        allowed_entities={OFFICE, "light.k"},
+        service_exists=lambda d, s: (d, s) == ("light", "turn_on"),
+    )
+    assert proper.ok
+
+
 def test_validator_accepts_clean_choose_config() -> None:
     """The toggle-pair as a native choose — entities all demonstrated."""
     result = validate_native_automation(
