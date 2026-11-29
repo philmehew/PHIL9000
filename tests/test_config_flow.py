@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 import voluptuous as vol
 from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
@@ -89,13 +91,16 @@ async def test_options_flow_updates_settings_only(
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "init"
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        {
-            OPTION_COOLDOWN_DEFAULT: 1800,
-            OPTION_ANALYSIS_ENABLED: True,
-            OPTION_ANALYSIS_DAYS: 14,
-        },
+        {OPTION_AI_ENABLED: True, OPTION_COOLDOWN_DEFAULT: 1800},
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "ai"  # AI on: the LLM settings follow
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {OPTION_ANALYSIS_ENABLED: True, OPTION_ANALYSIS_DAYS: 14},
     )
     await hass.async_block_till_done()
 
@@ -103,6 +108,38 @@ async def test_options_flow_updates_settings_only(
     assert entry.options[OPTION_ANALYSIS_ENABLED] is True
     assert entry.options[OPTION_ANALYSIS_DAYS] == 14
     assert entry.options[OPTION_COOLDOWN_DEFAULT] == 1800
+
+
+async def test_options_flow_hides_llm_fields_when_ai_off(
+    hass: HomeAssistant,
+) -> None:
+    """The master switch gates the whole LLM section of the form."""
+    seed_behaviours(hass, end_of_work_day())
+    entry = await setup_entry(
+        hass,
+        options={
+            OPTION_AGENT_ID: "ai_task.openai",
+            OPTION_CUSTOM_PROMPT: "Custom {summary}",
+            OPTION_ANALYSIS_ENABLED: True,
+            OPTION_ANALYSIS_DAYS: 21,
+        },
+    )
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {OPTION_AI_ENABLED: False, OPTION_COOLDOWN_DEFAULT: 3600},
+    )
+    await hass.async_block_till_done()
+
+    # No second step at all — the first Submit is the save.
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[OPTION_AI_ENABLED] is False
+    # The hidden settings keep their stored values for when AI comes back.
+    assert entry.options[OPTION_AGENT_ID] == "ai_task.openai"
+    assert entry.options[OPTION_CUSTOM_PROMPT] == "Custom {summary}"
+    assert entry.options[OPTION_ANALYSIS_ENABLED] is True
+    assert entry.options[OPTION_ANALYSIS_DAYS] == 21
 
 
 async def test_options_flow_never_touches_observations(
@@ -128,16 +165,14 @@ async def test_options_flow_never_touches_observations(
 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        {
-            OPTION_COOLDOWN_DEFAULT: 3600,
-            OPTION_ANALYSIS_ENABLED: False,
-            OPTION_ANALYSIS_DAYS: 7,
-        },
+        {OPTION_AI_ENABLED: False, OPTION_COOLDOWN_DEFAULT: 3600},
     )
     await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert dict(entry.data) == data_before
+    # Analysis options are not on this step: untouched.
+    assert entry.options.get(OPTION_ANALYSIS_DAYS, 7) == 7
 
 
 async def test_corrupt_behaviours_yaml_delays_setup(hass: HomeAssistant) -> None:
@@ -162,12 +197,15 @@ async def test_options_flow_saves_a_valid_custom_prompt(hass: HomeAssistant) -> 
     seed_behaviours(hass, end_of_work_day())
     entry = await setup_entry(hass)
 
-    # The form prefills with the built-in template, so a first save without
-    # touching the field stores exactly that (behaviour unchanged).
     result = await hass.config_entries.options.async_init(entry.entry_id)
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        {OPTION_CUSTOM_PROMPT: "Look at this: {summary} — say JSON."},
+        result["flow_id"], {OPTION_AI_ENABLED: True}
+    )
+    assert result["step_id"] == "ai"
+    # The prompt field prefills with the built-in template, so a save without
+    # touching it stores exactly that (behaviour unchanged).
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {OPTION_CUSTOM_PROMPT: "Look at this: {summary} — say JSON."}
     )
     await hass.async_block_till_done()
 
@@ -185,15 +223,22 @@ async def test_options_flow_rejects_bad_custom_prompts(hass: HomeAssistant) -> N
     ):
         result = await hass.config_entries.options.async_init(entry.entry_id)
         result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {OPTION_AI_ENABLED: True}
+        )
+        result = await hass.config_entries.options.async_configure(
             result["flow_id"], {OPTION_CUSTOM_PROMPT: bad}
         )
         assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "ai"
         assert result["errors"]
         assert result["errors"]["base"] in ("prompt_needs_summary", "prompt_invalid")
         assert not entry.options.get(OPTION_CUSTOM_PROMPT)
 
     # A blank prompt clears back to the built-in (None), not an error.
     result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {OPTION_AI_ENABLED: True}
+    )
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {OPTION_CUSTOM_PROMPT: ""}
     )
@@ -205,13 +250,36 @@ async def test_options_flow_rejects_bad_custom_prompts(hass: HomeAssistant) -> N
 # -- the analysis agent picker --------------------------------------------------
 
 
+async def _open_ai_step(hass: HomeAssistant, entry) -> Any:  # noqa: ANN001
+    """Drive the options flow to the AI step and return that form."""
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {OPTION_AI_ENABLED: True}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "ai"
+    return result
+
+
 def _agent_field(result):
     schema = result["data_schema"]
     for key, validator in schema.schema.items():
         name = key if isinstance(key, str) else key.schema
         if name == OPTION_AGENT_ID:
             return validator
-    raise AssertionError("no agent_id field on the options form")
+    raise AssertionError("no agent_id field on the AI form")
+
+
+async def test_llm_fields_absent_from_first_step(hass: HomeAssistant) -> None:
+    """The agent picker and prompt live on the AI step only."""
+    seed_behaviours(hass, end_of_work_day())
+    entry = await setup_entry(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    form_schema = result["data_schema"]
+    assert form_schema is not None
+    names = [getattr(k, "schema", k) for k in form_schema.schema]
+    assert OPTION_AGENT_ID not in names
+    assert OPTION_CUSTOM_PROMPT not in names
 
 
 async def test_agent_picker_prefers_task_agents(hass: HomeAssistant) -> None:
@@ -220,7 +288,7 @@ async def test_agent_picker_prefers_task_agents(hass: HomeAssistant) -> None:
     hass.states.async_set("conversation.default", "0", {})
     hass.states.async_set("ai_task.openai", "unknown", {})
 
-    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await _open_ai_step(hass, entry)
     config = _agent_field(result).config
     assert config["domain"] == ["ai_task"]  # conversation hidden while a task agent exists
 
@@ -230,7 +298,7 @@ async def test_agent_picker_falls_back_to_conversation(hass: HomeAssistant) -> N
     entry = await setup_entry(hass)
     hass.states.async_set("conversation.default", "0", {})
 
-    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await _open_ai_step(hass, entry)
     config = _agent_field(result).config
     assert config["domain"] == ["conversation"]
 
@@ -241,7 +309,7 @@ async def test_agent_picker_keeps_a_saved_conversation_agent(hass: HomeAssistant
     hass.states.async_set("conversation.default", "0", {})
     hass.states.async_set("ai_task.openai", "unknown", {})
 
-    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await _open_ai_step(hass, entry)
     config = _agent_field(result).config
     # The saved value stays selectable even though task agents now win.
     listed = sorted(
@@ -279,9 +347,13 @@ async def test_options_flow_ai_defaults_to_enabled(hass: HomeAssistant) -> None:
     seed_behaviours(hass, end_of_work_day())
     entry = await setup_entry(hass)
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    # A user saving the form without touching the switch keeps AI on.
-    await hass.config_entries.options.async_configure(
+    # A user saving the form without touching the switch keeps AI on — and
+    # lands on the AI step, which the switch revealed.
+    result = await hass.config_entries.options.async_configure(
         result["flow_id"], {OPTION_COOLDOWN_DEFAULT: 3600}
     )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "ai"
+    await hass.config_entries.options.async_configure(result["flow_id"], {})
     await hass.async_block_till_done()
     assert entry.options[OPTION_AI_ENABLED] is True
