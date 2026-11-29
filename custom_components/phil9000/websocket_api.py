@@ -165,6 +165,7 @@ def async_setup(hass: HomeAssistant) -> None:
                         "name": record.name,
                         "description": record.description,
                         "created_at": record.created_at,
+                        "hits": record.hits,
                         **automation_state(hass, record.id),
                     }
                     for record in runtime.native_automations
@@ -834,6 +835,7 @@ def async_setup(hass: HomeAssistant) -> None:
                 created_at=(
                     existing.created_at if existing is not None else datetime.now(UTC).isoformat()
                 ),
+                hits=existing.hits if existing is not None else 0,
             ),
         )
         runtime.recording.clear()

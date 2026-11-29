@@ -355,6 +355,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # the detection engine and the analysis digest.
     unsub_events = hass.bus.async_listen("event", _event_bus_handler(hass, entry, runtime))
     entry.async_on_unload(unsub_events)
+    # Hit counter: HA fires "automation_triggered" every time an automation
+    # runs (the entity's registry unique_id is our record id). PHIL9000 owns
+    # the count so the panel can show it even though HA exposes no counter.
+    unsub_hits = hass.bus.async_listen("automation_triggered", _hit_counter_handler(hass, runtime))
+    entry.async_on_unload(unsub_hits)
     # Legacy button devices (MQTT/Z2M remotes, older ZHA/deconz) deliver
     # presses through the device-trigger platform — no bus event, no state
     # change. Attach the way automations do so every button is visible with
@@ -721,6 +726,36 @@ def _event_bus_handler(
         _ingest_press(hass, entry, runtime, entity_id, event_name, event.time_fired)
 
     return handle_event
+
+
+def _hit_counter_handler(hass: HomeAssistant, runtime: Phil9000Runtime):  # noqa: ANN202
+    """Count Home Assistant runs of automations PHIL9000 created.
+
+    HA fires ``automation_triggered`` (data: name + entity_id) every time an
+    automation runs, but exposes no counter on it. The automation entity's
+    registry unique_id is the config item id — which for PHIL9000 automations
+    is exactly the registry row id — so the mapping back is direct. Counts
+    persist immediately (household automations fire at human frequency; a
+    write per hit is cheap) and survive refinements, which rebuild the row
+    carrying the counter over.
+    """
+    from homeassistant.helpers import entity_registry as er  # function-local: purity guard
+
+    async def handle_triggered(event: Event) -> None:
+        entity_id = (event.data or {}).get("entity_id")
+        if not isinstance(entity_id, str) or not entity_id.startswith("automation."):
+            return
+        registry_entry = er.async_get(hass).async_get(entity_id)
+        item_id = registry_entry.unique_id if registry_entry is not None else None
+        if not item_id:
+            return
+        record = next((r for r in runtime.native_automations if r.id == item_id), None)
+        if record is None:
+            return  # an HA automation PHIL9000 did not create
+        record.hits += 1
+        await runtime.async_upsert_native(hass, record)
+
+    return handle_triggered
 
 
 def _push_activity_row(runtime: Phil9000Runtime, row: dict) -> None:

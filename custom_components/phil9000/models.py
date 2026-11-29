@@ -211,6 +211,10 @@ class NativeAutomationRecord:
     config: dict[str, Any] = field(default_factory=dict)
     demo: dict[str, Any] = field(default_factory=dict)
     created_at: str | None = None
+    # Times Home Assistant has run the automation since PHIL9000 created it
+    # (counted from the automation_triggered bus events, so it only knows
+    # what happened while HA was watching).
+    hits: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -221,6 +225,7 @@ class NativeAutomationRecord:
             "config": self.config,
             "demo": self.demo,
             "created_at": self.created_at,
+            "hits": self.hits,
         }
 
     @classmethod
@@ -234,4 +239,5 @@ class NativeAutomationRecord:
             config=dict(data.get("config") or {}),
             demo=dict(data.get("demo") or {}),
             created_at=data.get("created_at"),
+            hits=int(data.get("hits") or 0),
         )

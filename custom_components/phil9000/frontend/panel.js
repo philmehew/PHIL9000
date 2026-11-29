@@ -1021,14 +1021,19 @@ class Phil9000Panel extends HTMLElement {
       : r.enabled
         ? `<span class="pill confirmed">on</span>`
         : `<span class="pill dismissed">off</span>`;
+    const hits = r.hits || 0;
+    const hitLine =
+      hits === 0
+        ? "has not fired yet"
+        : `${hits === 1 ? "fired once" : `fired ${hits} times`}${
+            r.last_fired ? ` · last fired ${esc(formatWhen(r.last_fired))}` : ""
+          }`;
     const parts = [
       `<div class="card">`,
       `<h3>${esc(r.name)}${badge}</h3>`,
       `<div class="id">${esc(r.id)} · runs in Home Assistant</div>`,
       r.description ? `<div class="lines">${esc(r.description)}</div>` : "",
-      r.last_fired
-        ? `<div class="lines">last fired ${esc(formatWhen(r.last_fired))}</div>`
-        : `<div class="lines">has not fired yet</div>`,
+      `<div class="lines">${hitLine}</div>`,
     ];
     if (r.missing)
       parts.push(

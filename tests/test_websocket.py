@@ -861,6 +861,17 @@ async def test_record_native_propose_and_create(
     await hass.async_block_till_done()
     assert len(calls) == 1
 
+    # The hit counter followed the live run (counted off automation_triggered
+    # events, persisted on the registry row).
+    out = await _send(client, 14, {"type": "phil9000/behaviours"})
+    row = next(r for r in out["result"]["native_automations"] if r["id"] == automation_id)
+    assert row["hits"] == 1
+    import yaml as yaml_mod
+
+    with open(hass.config.path("phil9000", "native_automations.yaml"), encoding="utf-8") as fh:
+        stored_rows = yaml_mod.safe_load(fh)["automations"]
+    assert next(r for r in stored_rows if r["id"] == automation_id)["hits"] == 1
+
 
 async def test_refine_behaviour_command(
     hass: HomeAssistant,
@@ -932,6 +943,7 @@ async def test_refine_behaviour_command(
     assert async_get_item(hass, automation_id) == baseline  # still untouched
 
     # Create applies the staged revision in place: same id, one registry row.
+    runtime.native_automations[0].hits = 2  # pretend it fired twice since Create
     out = await _send(client, 10, {"type": "phil9000/record_save"})
     assert out["success"] is True, out
     assert out["result"]["behaviour_id"] == automation_id
@@ -939,6 +951,7 @@ async def test_refine_behaviour_command(
     assert applied is not None and applied != baseline and applied["id"] == automation_id
     assert applied["conditions"][0]["for"] == {"minutes": 5}
     assert len(runtime.native_automations) == 1
+    assert runtime.native_automations[0].hits == 2  # refinements keep the counter
     assert runtime.recording.proposal is None and runtime.recording.proposal_id is None
 
     # Discarding a parked revision must NOT touch the live automation.
