@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.15.4 — 2026-11-29
+
+### Dead choose branches are now impossible
+
+- A proposal that branches on `trigger.to_state == 'paused'` (without
+  `.state`) is **refused**. HA's `trigger.to_state` is an object, so
+  comparing it to a string is always false: the automation would
+  create happily and never run a single action. The refusal message
+  tells the model the correct form and the repair retry fixes it on
+  the spot.
+- This bug came from PHIL9000's own prompt example — the paired
+  demonstration snippet taught the wrong shorthand. It now uses
+  `trigger.to_state.state ==` and says why.
+
+**Action needed:** any proposal parked from before this update should
+be discarded and re-proposed — the staged YAML may contain those dead
+branches (the Apple TV one does).
+
 ## v0.15.3 — 2026-11-29
 
 ### AI settings hide when AI is off; multi-trigger automations run queued
