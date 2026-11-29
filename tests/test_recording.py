@@ -94,6 +94,37 @@ def test_summary_renders_choose_branch_labels() -> None:
     assert "when a condition → light.turn_off light.den" in summary
 
 
+def test_summary_renders_string_shorthand_conditions() -> None:
+    """Live v0.15.1 bug: the model wrote `conditions: "{{ ... }}"` (a bare
+    string — valid HA) and the summary iterated its CHARACTERS, producing
+    forty “a condition” labels. One string is one condition."""
+    summary = summarise_automation(
+        {
+            "triggers": [{"platform": "state", "entity_id": "media_player.tv", "to": "paused"}],
+            "actions": [
+                {
+                    "choose": [
+                        {
+                            "conditions": "{{ trigger.to_state.state == 'paused' }}",
+                            "sequence": [
+                                {"action": "light.turn_on", "target": {"entity_id": "light.den"}}
+                            ],
+                        },
+                        {
+                            "conditions": "{{ some_unreadable_thing }}",
+                            "sequence": [
+                                {"action": "light.turn_off", "target": {"entity_id": "light.den"}}
+                            ],
+                        },
+                    ]
+                }
+            ],
+        }
+    )
+    assert "when paused → light.turn_on light.den" in summary
+    assert "when a condition → light.turn_off light.den" in summary
+
+
 def test_summary_resolves_direct_build_trigger_ids() -> None:
     summary = summarise_automation(
         {

@@ -639,11 +639,14 @@ def _branch_label(condition: Any, id_map: dict[str, str] | None) -> str:
     (the model's toggle idiom) and ``trigger.id == 'tN'`` (direct builds).
     Anything else stays honest as “a condition”.
     """
-    if not isinstance(condition, dict):
+    if isinstance(condition, str):
+        template = condition  # HA's shorthand: conditions: "{{ ... }}"
+    elif not isinstance(condition, dict):
         return "a condition"
-    if condition.get("condition") == "state":
+    elif condition.get("condition") == "state":
         return f"{condition.get('entity_id', 'condition')} is {condition.get('state', '?')}"
-    template = str(condition.get("value_template", ""))
+    else:
+        template = str(condition.get("value_template", ""))
     match = _BRANCH_LITERAL.search(template)
     if match:
         value = match.group(1)
@@ -673,7 +676,12 @@ def _summarise_script_action(
     if "choose" in action:
         lines: list[str] = []
         for branch in action.get("choose") or []:
-            when = "; ".join(_branch_label(c, id_map) for c in branch.get("conditions", []) or [])
+            branch_conds = branch.get("conditions")
+            if isinstance(branch_conds, str):
+                branch_conds = [branch_conds]  # ONE shorthand condition, not chars
+            when = "; ".join(
+                _branch_label(c, id_map) for c in branch_conds or [] if isinstance(c, dict | str)
+            )
             when = when or "always"
             for sub in branch.get("sequence", []) or []:
                 lines.extend(
