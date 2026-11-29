@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.15.1 — 2026-11-29
+
+### The first live proposal now gets through Create
+
+- **Duplicate trigger keys are fixed on the way in.** The first live
+  proposal (an Apple TV light toggle) carried both `trigger:` and
+  `platform:` on every trigger — Home Assistant refuses that combination.
+  The guardrail did its job (nothing was written, the refusal showed
+  verbatim), but PHIL9000 now normalises the duplicate itself, with a note
+  in the Analysis log. A proposal you have already parked needs no
+  re-propose: Create re-checks and cleans it.
+- **Branches are named in the summary.** Two-way automations read as
+  “when paused → light.turn_on …” instead of “when a condition → …”;
+  only genuinely opaque conditions stay unnamed.
+- **Multi-trigger automations ask for `mode: queued`**, so a second trigger
+  arriving while the first run is still busy is no longer silently dropped.
+
 ## v0.15.0 — 2026-11-28
 
 ### Created automations are real Home Assistant automations now
