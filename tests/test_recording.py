@@ -26,6 +26,7 @@ from custom_components.phil9000.recording import (
     proposal_to_behaviour,
     refine_session_from_behaviour,
     state_to_action,
+    suggest_native_name,
     summarise_automation,
 )
 
@@ -924,3 +925,88 @@ def test_session_persists_the_pending_candidate_id() -> None:
 
     session.clear()
     assert session.proposal_id is None  # discard forgets the candidate too
+
+
+# -- meaningful names derived from the automation --------------------------------
+
+
+def test_suggest_native_name_reads_like_the_routine() -> None:
+    name = suggest_native_name(
+        {
+            "triggers": [
+                {
+                    "platform": "state",
+                    "entity_id": "media_player.front_room_appletv",
+                    "to": "paused",
+                },
+                {
+                    "platform": "state",
+                    "entity_id": "media_player.front_room_appletv",
+                    "to": "playing",
+                },
+            ],
+            "actions": [
+                {
+                    "choose": [
+                        {
+                            "conditions": "{{ trigger.to_state.state == 'paused' }}",
+                            "sequence": [
+                                {
+                                    "action": "light.turn_on",
+                                    "target": {"entity_id": "light.front_room_big_light"},
+                                }
+                            ],
+                        },
+                        {
+                            "conditions": "{{ trigger.to_state.state == 'playing' }}",
+                            "sequence": [
+                                {
+                                    "action": "light.turn_off",
+                                    "target": {"entity_id": "light.front_room_big_light"},
+                                }
+                            ],
+                        },
+                    ]
+                }
+            ],
+            "mode": "queued",
+        }
+    )
+    assert name == "Front room appletv paused → turn on front room big light"
+
+
+def test_suggest_native_name_variants() -> None:
+    # First action found inside a choose branch; entity list targets work.
+    assert (
+        suggest_native_name(
+            {
+                "triggers": [{"trigger": "state", "entity_id": "binary_sensor.office_presence"}],
+                "actions": [
+                    {
+                        "choose": [
+                            {
+                                "sequence": [
+                                    {
+                                        "action": "switch.turn_off",
+                                        "target": {"entity_id": ["light.desk_lamp"]},
+                                    },
+                                ]
+                            }
+                        ]
+                    }
+                ],
+            }
+        )
+        == "Office presence → turn off desk lamp"
+    )
+    # Trigger with no `to` and an action without a target: still readable.
+    assert (
+        suggest_native_name(
+            {
+                "triggers": [{"trigger": "event", "domain": "button"}],
+                "actions": [{"action": "notify.mobile", "data": {"message": "hi"}}],
+            }
+        )
+        == ""
+    )  # no trigger entity at all → caller keeps its fallback
+    assert suggest_native_name({"actions": [{"action": "light.turn_on"}]}) == ""

@@ -27,7 +27,7 @@ from .const import (
     domain_label_parts,
 )
 from .models import BehaviourAction, BehaviourStatus
-from .recording import direct_native_automation, summarise_automation
+from .recording import direct_native_automation, suggest_native_name, summarise_automation
 from .subscriptions import is_valid_entity_id
 
 if TYPE_CHECKING:
@@ -692,7 +692,13 @@ def async_setup(hass: HomeAssistant) -> None:
         await _async_proposal(hass, connection, msg, message=msg["message"])
 
     @websocket_api.websocket_command(
-        {"type": "phil9000/record_save", vol.Optional("direct", default=False): bool}
+        {
+            "type": "phil9000/record_save",
+            vol.Optional("direct", default=False): bool,
+            # A name typed by the user on the card beats the model's alias
+            # and the derived suggestion in every path.
+            vol.Optional("name"): vol.All(str, vol.Length(min=1, max=120)),
+        }
     )
     @websocket_api.async_response
     async def handle_record_save(
@@ -726,7 +732,7 @@ def async_setup(hass: HomeAssistant) -> None:
             except ValueError as err:
                 connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
                 return
-            name = "Recorded routine"
+            name = suggest_native_name(config) or "Recorded routine"
             description = (
                 "; ".join(summarise_automation(config))[:300]
                 or (f"Recorded: {session.notes.strip()}"[:300])
@@ -735,7 +741,14 @@ def async_setup(hass: HomeAssistant) -> None:
         elif session.proposal and session.proposal.get("native"):
             config = dict(session.proposal.get("config") or {})
             name = str(session.proposal.get("name") or "Recorded routine")[:120]
-            description = str(session.proposal.get("description") or "")[:500]
+            if name == "Recorded routine":
+                # Rows staged before meaningful naming existed (or a model
+                # that omitted the alias): derive it from the automation.
+                name = suggest_native_name(config) or name
+            description = (
+                str(session.proposal.get("description") or "").strip()
+                or "; ".join(summarise_automation(config))[:300]
+            )[:500]
             automation_id = str(session.proposal.get("automation_id") or "")
             if not automation_id:
                 connection.send_error(
@@ -749,6 +762,9 @@ def async_setup(hass: HomeAssistant) -> None:
                 "no proposal to create — press Propose automation first",
             )
             return
+        user_name = str(msg.get("name") or "").strip()[:120]
+        if user_name:
+            name = user_name
 
         allowed = set(_observed_entities(hass))
         for capture in session.triggers:
@@ -780,7 +796,11 @@ def async_setup(hass: HomeAssistant) -> None:
                 "the staged automation was refused: " + "; ".join(report.errors[:3]),
             )
             return
-        item: dict[str, Any] = {"id": automation_id, "alias": name, **report.config}
+        # The HA alias carries a visible PHIL9000 prefix so these automations
+        # are recognisable in HA's own lists; the registry row keeps the bare
+        # name (re-saving always rebuilds the alias, never double-prefixes).
+        alias = name if name.startswith("P9000 - ") else f"P9000 - {name}"
+        item: dict[str, Any] = {"id": automation_id, "alias": alias, **report.config}
         if description:
             item["description"] = description
         try:

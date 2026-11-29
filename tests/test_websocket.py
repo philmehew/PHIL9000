@@ -814,7 +814,8 @@ async def test_record_native_propose_and_create(
     assert out["success"] is True, out
     proposal = out["result"]["proposal"]
     assert proposal["native"] is True
-    assert proposal["name"] == "Recorded routine"
+    # meaningful name derived from the demonstration (no LLM involved)
+    assert proposal["name"] == "Office presence on → turn on desk"
     assert any(OFFICE in line for line in proposal["summary"])  # the demo trigger
 
     # In-card refine: the user narrows the routine; the reply is YAML again.
@@ -845,7 +846,7 @@ async def test_record_native_propose_and_create(
     # A real native automation landed: file, entity, registry.
     with open(hass.config.path("automations.yaml"), encoding="utf-8") as fh:
         stored = fh.read()
-    assert "alias: Recorded routine" in stored
+    assert "alias: P9000 - Office presence on → turn on desk" in stored
     assert engine_behaviours() == {}  # nothing engine-side; HA runs it
     assert runtime.recording.proposal is None  # session cleared
 
@@ -913,7 +914,7 @@ async def test_refine_behaviour_command(
     assert async_get_item(hass, automation_id) == baseline  # untouched
     assert runtime.recording.proposal_id == automation_id
     out = await _send(client, 8, {"type": "phil9000/record_status"})
-    assert out["result"]["proposal_revises"] == "Recorded routine"
+    assert out["result"]["proposal_revises"] == "Office presence on → turn on desk"
 
     # A further refine works straight from the card: it edits the staged
     # revision, still without touching the automation.
@@ -1021,6 +1022,8 @@ async def test_record_save_direct_builds_a_native_automation(
     automation_id = out["result"]["behaviour_id"]
     assert automation_id.startswith("rec-")
 
+    # The derived (not placeholder) name, prefixed, is what HA gets.
+
     # The native item reproduces the demonstration: both triggers, one action.
     with open(hass.config.path("automations.yaml"), encoding="utf-8") as fh:
         stored = fh.read()
@@ -1028,6 +1031,7 @@ async def test_record_save_direct_builds_a_native_automation(
 
     items = yaml_mod.safe_load(stored)
     ours = next(i for i in items if i["id"] == automation_id)
+    assert ours["alias"] == "P9000 - Office presence on → turn on desk"  # derived + prefixed
     assert [t["entity_id"] for t in ours["triggers"]] == [OFFICE, KITCHEN]
     assert [a.get("action") for a in ours["actions"]] == ["switch.turn_on"]
 
@@ -1038,6 +1042,70 @@ async def test_record_save_direct_builds_a_native_automation(
     # Queued (the multi-trigger normalisation): each firing runs the action —
     # turn_on twice is harmless, whereas 'single' could silently drop one.
     assert len(calls) == 2
+
+
+# -- the user-typed name wins over derived/model names --------------------------
+
+
+async def test_record_save_user_name_wins(
+    hass: HomeAssistant, hass_ws_client, tmp_path, monkeypatch
+) -> None:
+    """The name field on the card (typed or direct) beats the suggestion;
+    the HA alias is prefixed exactly once."""
+    from homeassistant.setup import async_setup_component
+
+    seed_behaviours(hass)
+    _native_env(hass, tmp_path)
+    assert await async_setup_component(hass, "automation", {"automation": []})
+    await hass.async_block_till_done()
+    await setup_entry(hass, data={CONF_ENTITIES: [OFFICE, "switch.desk"]})
+    capture_calls(hass, "switch", "turn_on")
+    client = await hass_ws_client(hass)
+    assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True
+
+    # Direct (no-AI) path with a typed name.
+    await _send(client, 2, {"type": "phil9000/record_mode", "mode": "trigger"})
+    _fire_state_changed(hass, OFFICE, "off", "on", datetime(2026, 11, 25, 18, 0, tzinfo=UTC))
+    await hass.async_block_till_done()
+    await _send(client, 3, {"type": "phil9000/record_mode", "mode": "action"})
+    _fire_state_changed(hass, "switch.desk", "off", "on", datetime(2026, 11, 25, 18, 2, tzinfo=UTC))
+    await hass.async_block_till_done()
+    out = await _send(
+        client,
+        4,
+        {"type": "phil9000/record_save", "direct": True, "name": "Morning desk"},
+    )
+    assert out["success"] is True, out
+    direct_id = out["result"]["behaviour_id"]
+    import yaml as yaml_mod
+
+    with open(hass.config.path("automations.yaml"), encoding="utf-8") as fh:
+        ours = next(i for i in yaml_mod.safe_load(fh) if i["id"] == direct_id)
+    assert ours["alias"] == "P9000 - Morning desk"
+
+    # Proposal path: the typed name beats both the model alias and the derive.
+    agent = _FakeRecordAgent(
+        "alias: Model name\n"
+        f"triggers:\n  - platform: state\n    entity_id: {OFFICE}\n"
+        '    to: "on"\n'
+        "actions:\n  - action: switch.turn_on\n    target:\n      entity_id: switch.desk\n"
+    )
+    monkeypatch.setattr(analysis, "async_call_agent", agent)
+    assert (await _send(client, 10, {"type": "phil9000/record_clear"}))["success"] is True
+    await _send(client, 11, {"type": "phil9000/record_mode", "mode": "trigger"})
+    _fire_state_changed(hass, OFFICE, "off", "on", datetime(2026, 11, 25, 18, 0, tzinfo=UTC))
+    await hass.async_block_till_done()
+    await _send(client, 12, {"type": "phil9000/record_mode", "mode": "action"})
+    _fire_state_changed(hass, "switch.desk", "off", "on", datetime(2026, 11, 25, 18, 2, tzinfo=UTC))
+    await hass.async_block_till_done()
+    out = await _send(client, 13, {"type": "phil9000/record_propose"})
+    assert out["success"] is True, out
+    assert out["result"]["proposal"]["name"] == "Model name"  # the model's alias still shows
+    out = await _send(client, 14, {"type": "phil9000/record_save", "name": "My routine"})
+    assert out["success"] is True, out
+    with open(hass.config.path("automations.yaml"), encoding="utf-8") as fh:
+        ours = next(i for i in yaml_mod.safe_load(fh) if i["id"] == out["result"]["behaviour_id"])
+    assert ours["alias"] == "P9000 - My routine"
 
 
 # -- the event ring in the activity feed ---------------------------------------

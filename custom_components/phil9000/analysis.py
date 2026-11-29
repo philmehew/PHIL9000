@@ -46,6 +46,7 @@ from .recording import (
     extract_automation_yaml,
     parse_automation_reply,
     refine_session_from_behaviour,
+    suggest_native_name,
     summarise_automation,
 )
 from .subscriptions import Subscriptions, registry_is_noise
@@ -723,7 +724,9 @@ async def async_run_recording_pass(
                     "PHIL9000 cannot vouch for"
                 )
 
-        name = str(config.pop("alias", "")).strip() or (name or "Recorded routine")
+        name = str(config.pop("alias", "")).strip() or (
+            name or suggest_native_name(report.config) or "Recorded routine"
+        )
         description = str(config.pop("description", "")).strip() or description
         proposal_id = (
             automation_id

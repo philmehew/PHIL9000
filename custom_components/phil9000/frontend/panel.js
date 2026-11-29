@@ -214,6 +214,10 @@ const STYLE = `
                  border-radius: 8px; background: var(--card-background-color);
                  color: var(--primary-text-color); font-size: 13px; margin: 4px 0;
                  font-family: inherit; }
+    .automation-name { width: 100%; box-sizing: border-box; padding: 7px 10px;
+                 border: 1px solid var(--divider-color); border-radius: 8px;
+                 background: var(--card-background-color);
+                 color: var(--primary-text-color); font-size: 13px; margin: 4px 0; }
     .proposal { border: 1px dashed var(--divider-color); border-radius: 8px;
                 padding: 10px 12px; margin: 10px 0; font-size: 13px; }
     .refine-row { display: flex; gap: 8px; margin-top: 8px; }
@@ -268,6 +272,9 @@ class Phil9000Panel extends HTMLElement {
     this._recording = null;
     this._proposing = false;
     this._notesDraft = null;
+    // The Create-automation name the user typed (proposal or direct card);
+    // kept out of the DOM so live pushes don't wipe it mid-edit.
+    this._nameDraft = null;
     this._refineDraft = "";
     // The refine box is revealed by pressing Refine — for the pending
     // proposal in the recording card and for already-created recorded
@@ -345,6 +352,7 @@ class Phil9000Panel extends HTMLElement {
         this._renderActivity();
       }
       if (ev.target.id === "rec-notes") this._notesDraft = ev.target.value;
+      if (ev.target.classList.contains("automation-name")) this._nameDraft = ev.target.value;
       if (ev.target.classList.contains("refine-input")) this._refineDraft = ev.target.value;
       if (ev.target.classList.contains("beh-refine-input") && this._refiningId)
         this._behRefineDrafts[this._refiningId] = ev.target.value;
@@ -685,6 +693,7 @@ class Phil9000Panel extends HTMLElement {
           : { type: "phil9000/record_propose" },
       );
       if (message) this._refineDraft = "";
+      else this._nameDraft = null; // a fresh proposal brings its own name
       // The box served its turn: a fresh proposal or an applied refinement
       // both collapse it (on failure it stays open for rewording).
       this._refineOpen = false;
@@ -708,14 +717,16 @@ class Phil9000Panel extends HTMLElement {
     this._renderBanner();
     this._renderRecording();
     try {
-      const res = await this._hass.connection.sendMessagePromise({
-        type: "phil9000/record_save",
-        direct,
-      });
+      const nameEl = this.shadow.querySelector(".automation-name");
+      const typed = nameEl ? nameEl.value.trim() : "";
+      const message = { type: "phil9000/record_save", direct };
+      if (typed) message.name = typed;
+      const res = await this._hass.connection.sendMessagePromise(message);
       this._recording = await this._hass.connection.sendMessagePromise({
         type: "phil9000/record_status",
       });
       this._notesDraft = null;
+      this._nameDraft = null;
       this._refineDraft = "";
       this._noteKind = "note";
       // Create is done: the behaviour is CONFIRMED — no further confirm; the
@@ -723,7 +734,7 @@ class Phil9000Panel extends HTMLElement {
       // automations immediately (there is no live behaviours subscription,
       // so re-rendering alone would keep showing the stale list and the new
       // automation seemed lost).
-      this._analysisNote = `Automation created in Home Assistant (${res.behaviour_id}) — it appears in Recorded automations below; “Open in HA” edits it there.`;
+      this._analysisNote = `Automation created in Home Assistant (${res.behaviour_id}) — it appears in Recorded automations below; “Open” edits it there.`;
       await this._refresh();
       // The decision UI is spent: proposal box and card boxes reset.
       this._refineOpen = false;
@@ -775,6 +786,7 @@ class Phil9000Panel extends HTMLElement {
 
   _recordClear() {
     this._notesDraft = null;
+    this._nameDraft = null;
     this._refineDraft = "";
     this._refineOpen = false;
     this._refinedNote = null;
@@ -874,6 +886,9 @@ class Phil9000Panel extends HTMLElement {
         <button class="danger" data-act="rec-clear" ${busy ? "disabled" : ""}>Discard</button>
       </div>`;
     } else if (simple) {
+      html += `<div class="rec-heading">Name (optional)</div>
+        <input class="automation-name" value="${esc(this._nameDraft ?? "")}" ${busy ? "disabled" : ""}
+          maxlength="120" placeholder="e.g. TV paused → big light on — blank names it from what you recorded" />`;
       html += `<div class="row">
         <button data-act="rec-save-direct" ${busy ? "disabled" : ""}
           title="Create the behaviour exactly as demonstrated (no LLM configured)">✔ Create automation</button>
@@ -913,7 +928,9 @@ class Phil9000Panel extends HTMLElement {
             : ""
         }
         <div class="rec-heading">Proposed automation</div>
-        <h4>${esc(p.name)}</h4>
+        <input class="automation-name" value="${esc(this._nameDraft ?? p.name ?? "")}"
+          ${busy ? "disabled" : ""} maxlength="120" placeholder="Name for this automation"
+          title="Rename it here — Create applies this name in Home Assistant" />
         ${p.description ? `<div class="lines">${esc(p.description)}</div>` : ""}
         <ul class="actions-list">${(p.summary || []).map((line) => `<li>${esc(line)}</li>`).join("")}</ul>
         <details class="yaml">
@@ -987,7 +1004,7 @@ class Phil9000Panel extends HTMLElement {
       <button class="secondary" data-act="beh-refine" data-id="${esc(r.id)}" ${locked ? "disabled" : ""}
         title="Rewrite the automation with the model — Create applies it">Refine</button>
       <a class="secondary ha-link" href="/config/automation/edit/${encodeURIComponent(r.id)}"
-        target="_blank" rel="noopener">Open in HA</a>
+        target="_blank" rel="noopener" title="Open this automation in Home Assistant">Open</a>
       <button class="danger" data-act="native-delete" data-id="${esc(r.id)}" ${locked ? "disabled" : ""}
         title="Delete the automation in Home Assistant and forget it here">Delete</button>
     </div></div>`);

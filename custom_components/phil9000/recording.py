@@ -706,6 +706,68 @@ def _summarise_script_action(
     return [text if len(text) < 80 else f"{text[:77]}…"]
 
 
+def _prettify_entity(entity_id: str) -> str:
+    obj = entity_id.split(".", 1)[1] if "." in entity_id else entity_id
+    return obj.replace("_", " ").strip() or entity_id
+
+
+def _first_action_phrase(actions: Any, depth: int = 0) -> str:  # noqa: ANN401
+    """'turn on front room big light' from the first real service call."""
+    if depth > 4 or not isinstance(actions, list):
+        return ""
+    for act in actions:
+        if not isinstance(act, dict):
+            continue
+        verb = act.get("action") or act.get("service")
+        if isinstance(verb, str) and "." in verb:
+            phrase = verb.split(".", 1)[1].replace("_", " ")
+            entity: Any = None
+            target = act.get("target")
+            if isinstance(target, dict):
+                entity = target.get("entity_id")
+            if not entity and isinstance(act.get("data"), dict):
+                entity = act["data"].get("entity_id")
+            if isinstance(entity, list) and entity:
+                entity = entity[0]
+            if isinstance(entity, str) and entity:
+                phrase = f"{phrase} {_prettify_entity(entity)}"
+            return phrase
+        if isinstance(act.get("choose"), list):
+            for branch in act["choose"]:
+                if isinstance(branch, dict):
+                    phrase = _first_action_phrase(branch.get("sequence") or [], depth + 1)
+                    if phrase:
+                        return phrase
+            continue
+        for key in ("sequence", "then", "default"):
+            phrase = _first_action_phrase(act.get(key), depth + 1)
+            if phrase:
+                return phrase
+    return ""
+
+
+def suggest_native_name(config: dict[str, Any]) -> str:
+    """A meaningful short name derived from the automation itself (no LLM):
+    'front room appletv paused → turn on front room big light'.
+
+    Every recorded automation used to be named 'Recorded routine', so two of
+    them were indistinguishable in Home Assistant. The caller falls back to
+    that literal when nothing here matches.
+    """
+    triggers = config.get("triggers") or config.get("trigger") or []
+    for trig in triggers if isinstance(triggers, list) else []:
+        if not isinstance(trig, dict) or not isinstance(trig.get("entity_id"), str):
+            continue
+        subject = _prettify_entity(trig["entity_id"])
+        to_state = trig.get("to")
+        if isinstance(to_state, str) and to_state.strip():
+            subject = f"{subject} {to_state.strip()}"
+        verb = _first_action_phrase(config.get("actions") or config.get("action") or [])
+        name = f"{subject} → {verb}" if verb else subject
+        return name[:1].upper() + name[1:]
+    return ""
+
+
 def summarise_automation(config: dict[str, Any]) -> list[str]:
     """Human summary lines of a native automation config — the truth of it.
 
