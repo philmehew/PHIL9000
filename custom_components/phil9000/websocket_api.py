@@ -171,7 +171,6 @@ def async_setup(hass: HomeAssistant) -> None:
                 "behaviours": [
                     {
                         **behaviour.to_dict(),
-                        "last_detection": runtime.last_detections.get(behaviour.id),
                         **_preview(behaviour),
                     }
                     for behaviour in runtime.engine.behaviours.values()

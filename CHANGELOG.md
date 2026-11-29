@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.17.0 — 2026-11-29
+
+### The detection engine retires — Home Assistant runs everything now
+
+- **Old confirmed behaviours convert themselves.** On startup, any behaviour
+  that PHIL9000's own engine used to run becomes a real Home Assistant
+  automation — the same kind the Create button builds, tagged as converted.
+  `behaviours.yaml` is copied aside first
+  (`behaviours.yaml.pre-conversion.bak`), and anything that can't convert
+  (its entity is gone, its shape isn't expressible) stays put with the
+  reason in the Analysis log — its card offers a retry once you've fixed it.
+- **Nothing detects in the background any more.** The engine's live matching,
+  action execution, “noticed a pattern” nudges and its `occurrences` tallying
+  are gone: every PHIL9000 automation is a Home Assistant automation, with
+  HA's traces as the evidence and the panel's hit counter up to date.
+- **Confirm means one thing now**: create the automation. Confirming a
+  dismissed pattern is refused with an explanation (reopen it instead), and
+  the `phil9000.confirm_behaviour` service doubles as the retry for a row
+  conversion couldn't take.
+- The activity feed, press history and nightly analysis are untouched —
+  they were always the learning side, and they're what teaching depends on.
+
 ## v0.16.0 — 2026-11-29
 
 ### Learned patterns become real Home Assistant automations

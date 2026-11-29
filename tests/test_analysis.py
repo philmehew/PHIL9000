@@ -405,7 +405,10 @@ async def test_analysis_log_records_failures_as_errors(hass: HomeAssistant) -> N
 
 
 async def test_analysis_log_survives_restart(hass: HomeAssistant) -> None:
-    seed_behaviours(hass, end_of_work_day())
+    # A candidate (not confirmed): a confirmed row would trigger the Phase 4
+    # conversion pass on every setup, and its log lines are tested in
+    # tests/test_conversion.py.
+    seed_behaviours(hass, end_of_work_day(status=BehaviourStatus.CANDIDATE))
     entry = await setup_entry(hass)
     runtime = hass.data[DOMAIN][entry.entry_id]
     runtime.analysis_log.clear()  # known starting state (the store persists by design)
@@ -436,11 +439,11 @@ async def test_analysis_log_buffer_is_capped(hass: HomeAssistant) -> None:
     runtime = hass.data[DOMAIN][entry.entry_id]
     runtime.analysis_log_store = None  # memory only: this tests the ring buffer
 
-    from custom_components.phil9000.analysis import _log_run
+    from custom_components.phil9000.analysis import log_run
     from custom_components.phil9000.const import ANALYSIS_LOG_LIMIT
 
     for i in range(ANALYSIS_LOG_LIMIT + 10):
-        _log_run(runtime, "info", f"line {i}")
+        log_run(runtime, "info", f"line {i}")
 
     assert len(runtime.analysis_log) == ANALYSIS_LOG_LIMIT
     assert runtime.analysis_log[0]["message"] == "line 10"  # oldest dropped first

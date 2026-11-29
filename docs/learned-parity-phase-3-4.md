@@ -147,6 +147,32 @@ prompt in a follow-up issue.)
 
 ## Phase 4 — conversion + engine retirement (v0.17.0)
 
+> **Status: implemented 2026-11-29 (unreleased).** All gates green: ruff, mypy,
+> 318 tests. Deviations from the map below, each deliberate:
+>
+> - **No native-store marker.** Converted rows leave the engine, so an empty
+>   scan is the idempotency guard; leftovers re-warn on every startup, which
+>   beats a one-shot marker hiding a row nobody runs. The one-time backup
+>   (`behaviours.yaml.pre-conversion.bak`) is still written once.
+> - **Scheduled at Home Assistant start** (or immediately on entry reload):
+>   the create gate's whitelist expands against the live state machine, which
+>   is still empty mid-startup.
+> - **"Setup builds the engine empty"** was implemented as *nothing is fed to
+>   it*: `DetectionEngine` remains as the row container for candidates and
+>   dismissed memory (Phase 5 replaces it). No `on_detect`, no `observe()`
+>   call anywhere outside the pure tests.
+> - **The confirm service doubles as the conversion retry** for leftover
+>   confirmed rows (panel: "Retry conversion"); confirming a dismissed
+>   pattern is refused with a reason.
+> - The candidate nudge and `last_detections` retired with the live tally —
+>   occurrence counts come from the nightly's history digest; HA traces
+>   replace the engine's evidence.
+>
+> Step 0 audit (2026-11-29, test box): the live `behaviours.yaml` held only
+> two `llm-` candidates — no `rec-` rows, confirmed rows or dismissed
+> memory. The fixtures in `tests/test_conversion.py` cover the shapes that
+> audit found plus the ones an older install could have.
+>
 > The migration doc parked Phase 4 at v0.16; recommend one release later so
 > the conversion can soak while the engine is still available as fallback.
 

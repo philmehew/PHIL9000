@@ -16,8 +16,6 @@ DOMAIN = "phil9000"
 # previous release after an update.
 VERSION = json.loads((Path(__file__).parent / "manifest.json").read_text())["version"]
 
-EVENT_BEHAVIOUR_DETECTED = f"{DOMAIN}_behaviour_detected"
-
 # Services
 SERVICE_CONFIRM_BEHAVIOUR = "confirm_behaviour"
 SERVICE_DISMISS_BEHAVIOUR = "dismiss_behaviour"
@@ -147,11 +145,5 @@ STATIC_URL_PATH = f"/{DOMAIN}_static"
 PANEL_URL_PATH = DOMAIN
 PANEL_WEBCOMPONENT = "phil9000-panel"
 
-# phil9000_behaviour_detected event payload keys
+# Service and websocket payload keys
 ATTR_BEHAVIOUR_ID = "behaviour_id"
-ATTR_BEHAVIOUR_NAME = "name"
-ATTR_STATUS = "status"
-ATTR_CONFIDENCE = "confidence"
-ATTR_OCCURRENCES = "occurrences"
-ATTR_MATCHED = "matched"
-ATTR_ACTIONS = "actions"

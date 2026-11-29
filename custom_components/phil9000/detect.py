@@ -1,5 +1,12 @@
 """Detection engine: pure-Python matching of live events against behaviours.
 
+**LEGACY (Phase 4 retired it, Phase 5 deletes it).** Nothing feeds this
+engine any more: PHIL9000's automations run in Home Assistant, and the
+class survives only as the in-memory container for the rows still stored in
+``behaviours.yaml`` (candidates, dismissed memory, conversion leftovers).
+The matching API below is unused by the integration and kept for the
+conversion soak period.
+
 No Home Assistant imports, fully deterministic, unit-testable with synthetic
 event streams. Only CONFIRMED behaviours fire detections; candidates merely
 accumulate occurrences (confidence grows, never auto-promotes).

@@ -1,4 +1,8 @@
-"""Integration tests for the HA adapter: events → engine → actions/services.
+"""Integration tests for the HA adapter: events → feed/ring/recording/services.
+
+Since Phase 4 nothing detects here: confirmed rows become native automations
+(see tests/test_conversion.py), and the adapter only feeds the activity feed,
+the event ring and the teaching session.
 
 These use pytest-homeassistant-custom-component (dev-only). The pure core
 tests elsewhere run without Home Assistant. Shared harness helpers live in
@@ -18,12 +22,10 @@ from homeassistant.setup import async_setup_component
 
 from custom_components.phil9000.automation_writer import automation_state
 from custom_components.phil9000.const import (
-    ATTR_ACTIONS,
     ATTR_BEHAVIOUR_ID,
     CONF_ENTITIES,
     CONF_EXCLUDE_ENTITIES,
     DOMAIN,
-    EVENT_BEHAVIOUR_DETECTED,
     OPTION_NOTIFY_ENTITY,
     SERVICE_CONFIRM_BEHAVIOUR,
     SERVICE_DISMISS_BEHAVIOUR,
@@ -45,7 +47,6 @@ from tests.helpers import (
     OFFICE,
     _fire_state_changed,
     capture_calls,
-    capture_events,
     fire_evening,
     flush_saves,
     native_env,
@@ -65,46 +66,23 @@ def auto_enable_custom(enable_custom_integrations):  # noqa: ANN001, ARG001
 # -- confirmed behaviours: event + action execution -------------------------
 
 
-async def test_confirmed_behaviour_fires_event_and_runs_actions(
-    hass: HomeAssistant,
-) -> None:
-    actions = capture_calls(hass, ACTION_DOMAIN, ACTION_SERVICE)
-    behaviour = end_of_work_day()  # seeded as CONFIRMED
-    behaviour.actions = [
-        BehaviourAction(ACTION_DOMAIN, ACTION_SERVICE, ACTION_TARGET, {"note": "welcome home"})
-    ]
-    seed_behaviours(hass, behaviour)
-    detections = capture_events(hass, EVENT_BEHAVIOUR_DETECTED)
-
-    await setup_entry(hass)
-    await fire_evening(hass, day=25)  # Wednesday
-
-    assert len(detections) == 1
-    event = detections[0]
-    assert event[ATTR_BEHAVIOUR_ID] == "end_of_work_day"
-    assert len(event[ATTR_ACTIONS]) == 1
-
-    assert len(actions) == 1
-    assert actions[0].data["note"] == "welcome home"
-    assert actions[0].data["entity_id"] == ACTION_TARGET  # target merged in
-
-    await flush_saves(hass)  # occurrence bumps persist on a debounce
-    assert reload_behaviours(hass)[0].occurrences == 1
+# -- observation: subscriptions decide what reaches the live feed ------------
+# Phase 4 retired the detector: the feed is the observable proof of what
+# the subscription model covers (the analysis digest and teaching share
+# that model). Execution lives in Home Assistant, see tests/test_conversion.py.
 
 
 async def test_events_for_unobserved_entities_ignored(hass: HomeAssistant) -> None:
-    behaviour = end_of_work_day()
-    seed_behaviours(hass, behaviour)
-    detections = capture_events(hass, EVENT_BEHAVIOUR_DETECTED)
-
-    await setup_entry(hass)
+    entry = await setup_entry(hass)
+    feed: list[dict] = []
+    hass.data[DOMAIN][entry.entry_id].activity_subscribers.append(feed.append)
 
     evening = datetime(2026, 11, 25, 17, 30, tzinfo=UTC)
     _fire_state_changed(hass, "binary_sensor.garage_presence", "on", "off", evening)
     _fire_state_changed(hass, KITCHEN, "off", "on", evening.replace(minute=32))
     await hass.async_block_till_done()
 
-    assert detections == []
+    assert [r["entity_id"] for r in feed] == [KITCHEN]
 
 
 async def test_domain_subscription_observes_entities_not_listed(
@@ -112,35 +90,33 @@ async def test_domain_subscription_observes_entities_not_listed(
 ) -> None:
     # Subscribing to the binary_sensor domain must cover entities that were
     # never named in the config — including ones added after setup.
-    seed_behaviours(hass, end_of_work_day())
-    detections = capture_events(hass, EVENT_BEHAVIOUR_DETECTED)
+    entry = await setup_entry(hass, data={CONF_ENTITIES: ["binary_sensor"]})
+    feed: list[dict] = []
+    hass.data[DOMAIN][entry.entry_id].activity_subscribers.append(feed.append)
 
-    await setup_entry(hass, data={CONF_ENTITIES: ["binary_sensor"]})
     await fire_evening(hass, day=25)  # Wednesday
 
-    assert len(detections) == 1
+    assert [r["entity_id"] for r in feed] == [OFFICE, KITCHEN]
 
 
-async def test_excluded_entity_stops_the_sequence(
+async def test_excluded_entities_are_not_observed(
     hass: HomeAssistant,
 ) -> None:
-    seed_behaviours(hass, end_of_work_day())
-    detections = capture_events(hass, EVENT_BEHAVIOUR_DETECTED)
-
-    await setup_entry(
+    entry = await setup_entry(
         hass,
         data={CONF_ENTITIES: ["binary_sensor"], CONF_EXCLUDE_ENTITIES: [KITCHEN]},
     )
+    feed: list[dict] = []
+    hass.data[DOMAIN][entry.entry_id].activity_subscribers.append(feed.append)
+
     await fire_evening(hass, day=25)
 
-    assert detections == []
+    assert [r["entity_id"] for r in feed] == [OFFICE]
 
 
 async def test_hidden_entities_not_observed_via_domain(
     hass: HomeAssistant, entity_registry: er.EntityRegistry
 ) -> None:
-    seed_behaviours(hass, end_of_work_day())
-    detections = capture_events(hass, EVENT_BEHAVIOUR_DETECTED)
     entity_registry.async_get_or_create(
         "binary_sensor",
         "test",
@@ -149,38 +125,40 @@ async def test_hidden_entities_not_observed_via_domain(
         hidden_by=er.RegistryEntryHider.INTEGRATION,
     )
 
-    await setup_entry(hass, data={CONF_ENTITIES: ["binary_sensor"]})
+    entry = await setup_entry(hass, data={CONF_ENTITIES: ["binary_sensor"]})
+    feed: list[dict] = []
+    hass.data[DOMAIN][entry.entry_id].activity_subscribers.append(feed.append)
+
     await fire_evening(hass, day=25)
 
-    assert detections == []  # the hidden office sensor breaks the sequence
+    assert [r["entity_id"] for r in feed] == [KITCHEN]  # the hidden sensor is silent
 
 
-# -- candidate behaviours: nudges, never actions -----------------------------
+# -- the engine is retired: live events drive nothing --------------------------
 
 
-async def test_candidate_nudges_once_and_never_fires(hass: HomeAssistant) -> None:
+async def test_live_events_never_detect_tally_or_nudge(hass: HomeAssistant) -> None:
+    """Phase 4: not CONFIRMED, not candidates — events move no behaviour.
+
+    No detections, no action runs, no nudges and no occurrence tallying:
+    the nightly's history digest is the occurrence source, and confirmed
+    rows run natively in Home Assistant once converted.
+    """
     actions = capture_calls(hass, ACTION_DOMAIN, ACTION_SERVICE)
     notifies = capture_calls(hass, "notify", "send_message")
-    behaviour = end_of_work_day(status=BehaviourStatus.CANDIDATE)
-    behaviour.actions = [BehaviourAction(ACTION_DOMAIN, ACTION_SERVICE, ACTION_TARGET, {})]
+    behaviour = end_of_work_day()  # CONFIRMED: the engine used to execute this
+    behaviour.actions = [
+        BehaviourAction(ACTION_DOMAIN, ACTION_SERVICE, ACTION_TARGET, {"note": "welcome home"})
+    ]
     seed_behaviours(hass, behaviour)
-    detections = capture_events(hass, EVENT_BEHAVIOUR_DETECTED)
 
     await setup_entry(hass, options={OPTION_NOTIFY_ENTITY: "notify.mobile_phone"})
+    await fire_evening(hass, day=25)
+    await fire_evening(hass, day=26)
 
-    await fire_evening(hass, day=23)  # Monday: first sighting
-    assert detections == []
     assert actions == []
-    assert len(notifies) == 1
-    assert "end_of_work_day" in notifies[0].data["message"]
-    assert notifies[0].data["entity_id"] == "notify.mobile_phone"
-
-    await fire_evening(hass, day=24)  # Tuesday: second sighting, no repeat nudge
-    assert detections == []
-    assert actions == []
-    assert len(notifies) == 1
-    await flush_saves(hass)  # occurrence bumps persist on a debounce
-    assert reload_behaviours(hass)[0].occurrences == 2
+    assert notifies == []
+    assert reload_behaviours(hass)[0].occurrences == 0
 
 
 # -- confirm / dismiss services ----------------------------------------------
@@ -212,7 +190,6 @@ async def test_confirm_service_creates_native_automation(hass: HomeAssistant, tm
     assert await async_setup_component(hass, "automation", {"automation": []})
     await hass.async_block_till_done()
     seed_behaviours(hass, behaviour)
-    detections = capture_events(hass, EVENT_BEHAVIOUR_DETECTED)
 
     await setup_entry(hass, options={OPTION_NOTIFY_ENTITY: "notify.mobile_phone"})
     # The pattern's entities exist so the exact-id subscription expands to
@@ -223,15 +200,6 @@ async def test_confirm_service_creates_native_automation(hass: HomeAssistant, tm
     set_state(hass, KITCHEN, "off")
     set_state(hass, ACTION_TARGET, "off")
     await hass.async_block_till_done()
-
-    # A sighting before confirming: the engine still tallies candidates.
-    set_state(hass, OFFICE, "off")
-    await hass.async_block_till_done()
-    set_state(hass, KITCHEN, "on")
-    await hass.async_block_till_done()
-    assert detections == []
-    await flush_saves(hass)
-    assert reload_behaviours(hass)[0].occurrences == 1
 
     await hass.services.async_call(
         DOMAIN,
@@ -245,7 +213,7 @@ async def test_confirm_service_creates_native_automation(hass: HomeAssistant, tm
     assert rows[0].id == "end_of_work_day"
     assert rows[0].source == "learned"
     assert rows[0].demo["kind"] == "pattern"
-    assert rows[0].demo["occurrences_at_creation"] == 1
+    assert rows[0].demo["occurrences_at_creation"] == 0  # nothing tallies live any more
     ha_state = automation_state(hass, "end_of_work_day")
     assert ha_state["missing"] is False
     assert ha_state["enabled"] is True
@@ -261,15 +229,13 @@ async def test_confirm_service_creates_native_automation(hass: HomeAssistant, tm
     await hass.async_block_till_done()
 
     assert len(actions) == 1  # HA ran the compiled automation
-    assert detections == []  # the engine no longer participates
     assert native_rows(hass)[0].hits == 1
 
 
-async def test_dismiss_service_stops_events_and_nudges(hass: HomeAssistant) -> None:
+async def test_dismiss_service_marks_row_and_stops_nothing_else(hass: HomeAssistant) -> None:
     notifies = capture_calls(hass, "notify", "send_message")
     behaviour = end_of_work_day(status=BehaviourStatus.CANDIDATE)
     seed_behaviours(hass, behaviour)
-    detections = capture_events(hass, EVENT_BEHAVIOUR_DETECTED)
 
     await setup_entry(hass, options={OPTION_NOTIFY_ENTITY: "notify.mobile_phone"})
 
@@ -282,11 +248,25 @@ async def test_dismiss_service_stops_events_and_nudges(hass: HomeAssistant) -> N
     assert reload_behaviours(hass)[0].status is BehaviourStatus.DISMISSED
 
     await fire_evening(hass, day=23)
-    assert detections == []
     assert notifies == []
-    # Occurrences keep tallying for the record, but nothing else happens.
-    await flush_saves(hass)  # occurrence bumps persist on a debounce
-    assert reload_behaviours(hass)[0].occurrences == 1
+    # Nothing is tallied live any more (Phase 4), dismissed or not.
+    assert reload_behaviours(hass)[0].occurrences == 0
+
+
+async def test_confirm_service_refuses_dismissed_pattern(hass: HomeAssistant) -> None:
+    """Dismissed is the nightly's memory: confirming it has no meaning."""
+    behaviour = end_of_work_day(status=BehaviourStatus.DISMISSED)
+    seed_behaviours(hass, behaviour)
+    await setup_entry(hass)
+
+    with pytest.raises(ServiceValidationError, match="dismissed"):
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_CONFIRM_BEHAVIOUR,
+            {ATTR_BEHAVIOUR_ID: "end_of_work_day"},
+            blocking=True,
+        )
+    assert reload_behaviours(hass)[0].status is BehaviourStatus.DISMISSED
 
 
 async def test_status_services_reject_unknown_behaviour_id(
@@ -327,19 +307,18 @@ def test_services_yaml_matches_registered_services() -> None:
 
 
 async def test_attribute_only_changes_are_not_observed(hass: HomeAssistant) -> None:
-    seed_behaviours(hass, end_of_work_day())  # CONFIRMED
-    detections = capture_events(hass, EVENT_BEHAVIOUR_DETECTED)
-    await setup_entry(hass)
+    entry = await setup_entry(hass)
+    feed: list[dict] = []
+    hass.data[DOMAIN][entry.entry_id].activity_subscribers.append(feed.append)
 
     evening = datetime(2026, 11, 25, 17, 30, tzinfo=UTC)
     # Attribute-only office event (state stays "off"), then the kitchen step:
-    # no observation, so the sequence must not match.
+    # attribute churn never reaches the feed.
     _fire_state_changed(hass, OFFICE, "off", "off", evening)
     _fire_state_changed(hass, KITCHEN, "off", "on", evening + timedelta(minutes=2))
     await hass.async_block_till_done()
 
-    assert detections == []
-    assert reload_behaviours(hass)[0].occurrences == 0
+    assert [r["entity_id"] for r in feed] == [KITCHEN]
 
 
 async def test_activity_subscribers_receive_live_rows(hass: HomeAssistant) -> None:
@@ -359,11 +338,11 @@ async def test_activity_subscribers_receive_live_rows(hass: HomeAssistant) -> No
 
 
 async def test_subscription_changes_apply_in_place_without_reload(hass: HomeAssistant) -> None:
-    seed_behaviours(hass, end_of_work_day())  # CONFIRMED
-    detections = capture_events(hass, EVENT_BEHAVIOUR_DETECTED)
     entry = await setup_entry(hass)
     runtime = hass.data[DOMAIN][entry.entry_id]
     subs_before = runtime.subscriptions
+    feed: list[dict] = []
+    runtime.activity_subscribers.append(feed.append)
 
     # A data-only change (what the panel's mute button does): the listener
     # swaps Subscriptions on the live runtime instead of reloading the entry.
@@ -379,7 +358,7 @@ async def test_subscription_changes_apply_in_place_without_reload(hass: HomeAssi
 
     # The swap is effective immediately: the muted entity stops being observed.
     await fire_evening(hass, day=25)
-    assert detections == []
+    assert [r["entity_id"] for r in feed] == [KITCHEN]
 
 
 async def test_services_reject_non_admin_users(hass: HomeAssistant, hass_read_only_user) -> None:
@@ -407,36 +386,6 @@ async def test_services_reject_non_admin_users(hass: HomeAssistant, hass_read_on
 
     runtime = hass.data[DOMAIN][entry.entry_id]
     assert runtime.engine.behaviours["end_of_work_day"].status is BehaviourStatus.CONFIRMED
-
-
-async def test_occurrence_saves_are_debounced_and_deduplicate(hass: HomeAssistant) -> None:
-    seed_behaviours(hass, end_of_work_day())
-    await setup_entry(hass)
-
-    await fire_evening(hass, day=23)
-    await fire_evening(hass, day=24)
-    await hass.async_block_till_done()
-
-    # Counters moved in memory but the file write is deferred (and collapses
-    # the two bumps into one save, not one per match).
-    assert reload_behaviours(hass)[0].occurrences == 0
-
-    await flush_saves(hass)
-    assert reload_behaviours(hass)[0].occurrences == 2
-
-
-async def test_detection_payload_has_no_attribute_bloat(hass: HomeAssistant) -> None:
-    seed_behaviours(hass, end_of_work_day())
-    await setup_entry(hass)
-    events = capture_events(hass, EVENT_BEHAVIOUR_DETECTED)
-
-    await fire_evening(hass, day=23)
-    await hass.async_block_till_done()
-
-    assert events, "expected a detection event"
-    matched = events[0]["matched"]
-    assert matched and "attributes" not in matched[0]  # dropped as dead weight
-    assert "entity_id" in matched[0] and "new_state" in matched[0]
 
 
 # -- recording capture rules ---------------------------------------------------
@@ -478,28 +427,6 @@ async def test_recording_captures_observed_triggers_and_any_actions(
     assert len(runtime.recording.triggers) == 1
 
 
-async def test_action_capture_never_leaks_into_detection(hass: HomeAssistant) -> None:
-    """Capturing an excluded entity must not hand it to the engine."""
-    seed_behaviours(hass, end_of_work_day())  # CONFIRMED office→off ⇒ kitchen→on
-    await setup_entry(hass, data={CONF_ENTITIES: [OFFICE], CONF_EXCLUDE_ENTITIES: [KITCHEN]})
-    detections = capture_events(hass, EVENT_BEHAVIOUR_DETECTED)
-    entry = hass.config_entries.async_entries(DOMAIN)[0]
-    runtime = hass.data[DOMAIN][entry.entry_id]
-
-    runtime.recording.clear()  # shared phpc config dir: known starting state
-    runtime.recording.set_mode("action")
-    await fire_evening(hass, day=25)  # office observed, kitchen excluded
-    _fire_state_changed(
-        hass, "switch.desk", "off", "on", datetime(2026, 11, 25, 18, 30, tzinfo=UTC)
-    )  # a capturable unobserved target: still must not reach the engine
-    await hass.async_block_till_done()
-
-    assert detections == []  # the excluded step never reached the engine
-    # Sensing domains (office, kitchen) are no longer captured as actions at
-    # all; the capturable one proves capture still happens without detection.
-    assert [i.entity_id for i in runtime.recording.actions] == ["switch.desk"]
-
-
 async def test_recording_survives_entry_reload(hass: HomeAssistant) -> None:
     entry = await setup_entry(hass)
     runtime = hass.data[DOMAIN][entry.entry_id]
@@ -539,17 +466,16 @@ def _press_behaviour() -> Behaviour:
             BehaviourStep(BUTTON, "toggle"),
             BehaviourStep(DESK, "on", max_gap_seconds=120),
         ],
-        status=BehaviourStatus.CONFIRMED,
+        status=BehaviourStatus.CANDIDATE,
     )
 
 
-async def test_event_firing_detects_and_records_history(hass: HomeAssistant) -> None:
+async def test_event_firing_records_history(hass: HomeAssistant) -> None:
     seed_behaviours(hass, _press_behaviour())
     await setup_entry(hass, data={CONF_ENTITIES: [BUTTON, DESK]})
     entry = hass.config_entries.async_entries(DOMAIN)[0]
     runtime = hass.data[DOMAIN][entry.entry_id]
     runtime.event_rows.clear()  # the phpc config dir is shared between tests
-    detections = capture_events(hass, EVENT_BEHAVIOUR_DETECTED)
     feed: list[dict] = []
     runtime.activity_subscribers.append(feed.append)
 
@@ -557,7 +483,6 @@ async def test_event_firing_detects_and_records_history(hass: HomeAssistant) -> 
     _fire_state_changed(hass, DESK, "off", "on", datetime.now(UTC))
     await hass.async_block_till_done()
 
-    assert len(detections) == 1
     assert [r["new_state"] for r in feed] == ["toggle", "on"]
     assert feed[0]["event"] is True and feed[0]["old_state"] is None
     # The ring holds the press for the feed's history and the analysis digest.

@@ -1,12 +1,15 @@
 """PHIL9000 — learns household behaviour from Home Assistant sensor data.
 
-The pure domain logic (models, detection engine, YAML store) lives in this
+The pure domain logic (models, YAML store, pattern compiler) lives in this
 package with **no Home Assistant imports**: every ``homeassistant.*`` import
 here is function-local so the core modules stay importable and testable
 without Home Assistant installed. ``tests/test_purity.py`` guards this
-boundary. This module is the thin adapter over the event bus, services,
-and storage: detection and action selection are decided by the pure
-engine; the adapter only executes them against Home Assistant.
+boundary. This module is the thin adapter over the event bus, services and
+storage. Since Phase 4 it does *no* behaviour detection or execution: live
+events only feed the activity feed, the event ring and the teaching
+session. Automations PHIL9000 created run in Home Assistant itself; the
+engine object survives only as the container for candidate and dismissed
+rows (deleted in Phase 5, see docs/native-automations-migration.md).
 """
 
 from __future__ import annotations
@@ -17,23 +20,16 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from . import analysis, learned, notifier, websocket_api
+from . import analysis, conversion, learned, websocket_api
 from .activity import is_feed_noise
 from .const import (
     ANALYSIS_LOG_FILE,
-    ATTR_ACTIONS,
     ATTR_BEHAVIOUR_ID,
-    ATTR_BEHAVIOUR_NAME,
-    ATTR_CONFIDENCE,
-    ATTR_MATCHED,
-    ATTR_OCCURRENCES,
-    ATTR_STATUS,
     BEHAVIOURS_FILE,
     CONF_ENTITIES,
     CONF_EXCLUDE_ENTITIES,
     CONFIG_DIR,
     DOMAIN,
-    EVENT_BEHAVIOUR_DETECTED,
     EVENT_RING_FILE,
     EVENT_RING_LIMIT,
     NATIVE_AUTOMATIONS_FILE,
@@ -49,7 +45,7 @@ from .const import (
     UI_REGISTERED_FLAG,
     VERSION,
 )
-from .detect import Detection, DetectionEngine
+from .detect import DetectionEngine
 from .models import (
     Behaviour,
     BehaviourAction,
@@ -73,7 +69,6 @@ __all__ = [
     "BehaviourAction",
     "BehaviourStatus",
     "BehaviourStep",
-    "Detection",
     "DetectionEngine",
     "Observation",
     "BehaviourStore",
@@ -92,6 +87,9 @@ _LOGGER = logging.getLogger(__name__)
 class Phil9000Runtime:
     """Per-config-entry runtime state, stored in hass.data[DOMAIN]."""
 
+    # The loaded rows (candidates + dismissed memory + any legacy row awaiting
+    # conversion). Phase 4 retired the detector: nothing is ever fed to this
+    # engine — it is a row container only, replaced wholesale in Phase 5.
     engine: DetectionEngine
     store: BehaviourStore
     subscriptions: Subscriptions
@@ -99,19 +97,11 @@ class Phil9000Runtime:
     # Snapshot of entry.options at setup/reload; the update listener only
     # reloads when options actually change (entity selection swaps in place).
     options_snapshot: dict = field(default_factory=dict)
-    # Candidate ids already nudged to the user this session (one nudge per
-    # candidate per run; a fresh HA start allows a fresh nudge).
-    suggested: set[str] = field(default_factory=set)
-    # behaviour_id -> payload of the most recent detection (in-memory
-    # evidence shown in the UI; the observation history itself is HA's).
-    last_detections: dict[str, dict] = field(default_factory=dict)
     # Panel subscribers for the live activity feed: callbacks taking one
     # feed row (see activity.py) and never raising.
     activity_subscribers: list[Callable[[dict], None]] = field(default_factory=list)
     # True while an LLM analysis pass is running (one run at a time).
     analysis_running: bool = False
-    # Whether a debounced occurrence-save is already scheduled.
-    _save_pending: bool = False
     # Ring buffer of recent analysis runs (oldest first), entries
     # {"at": iso-utc, "level": "info"|"error", "message": str}: what the
     # analyser did and what came back, shown in the panel's Analysis log.
@@ -177,31 +167,25 @@ class Phil9000Runtime:
     ) -> Behaviour:
         """Set a behaviour's status (idempotent) and persist immediately.
 
-        Confirming a CANDIDATE no longer flips a flag: learned parity makes
-        confirmation mean "create the Home Assistant automation" (Phase 3
-        of the native migration), so it routes to ``async_confirm_to_native``
-        and the engine row goes away. Legacy rows already CONFIRMED keep
-        their plain status handling until Phase 4 converts them.
+        Since Phase 4 confirmation always means "create the Home Assistant
+        automation" (the engine runs nothing): a CANDIDATE goes through the
+        create gate, and a legacy CONFIRMED row — one the startup conversion
+        could not take — retries through the same gate. A dismissed pattern
+        refuses confirmation: the nightly no longer learns it. Dismiss stays
+        available for any row.
         """
         behaviour = self.require_behaviour(behaviour_id)
-        if status is BehaviourStatus.CONFIRMED and behaviour.status is BehaviourStatus.CANDIDATE:
+        if status is BehaviourStatus.CONFIRMED:
+            if behaviour.status is BehaviourStatus.DISMISSED:
+                raise learned.LearnedCreateError(
+                    f"{behaviour.name!r} was dismissed — the nightly no longer "
+                    "learns it, and there is nothing to create"
+                )
             await self.async_confirm_to_native(hass, behaviour_id)
             return behaviour
         if behaviour.status is not status:
             behaviour.status = status
             await _async_save(hass, self)
-        if (
-            status is BehaviourStatus.CONFIRMED
-            and behaviour.id == self.recording.proposal_id
-            and self.recording.mode is not None
-        ):
-            # Confirming a recorded proposal where it surfaced (the behaviour
-            # list) completes the demonstration: disarm the session so the
-            # Record card empties, however it was confirmed (panel or the
-            # phil9000.confirm service).
-            self.recording.clear()
-            await self.async_persist_recording(hass)
-            self.push_recording()
         return behaviour
 
     async def async_set_actions(
@@ -273,25 +257,6 @@ class Phil9000Runtime:
             except Exception:  # noqa: BLE001 — a stale connection must not break capture
                 _LOGGER.debug("PHIL9000 recording subscriber failed", exc_info=True)
 
-    def schedule_save(self, hass: HomeAssistant) -> None:
-        """Persist soon, collapsing bursts of occurrence-counter bumps.
-
-        Only the debounce path uses this: explicit user actions (confirm,
-        rename, edit actions) still save immediately.
-        """
-        if self._save_pending:
-            return
-        self._save_pending = True
-        from homeassistant.helpers.event import (  # function-local: purity guard
-            async_call_later,
-        )
-
-        async def _flush(now: datetime) -> None:  # noqa: ARG001
-            self._save_pending = False
-            await _async_save(hass, self)
-
-        async_call_later(hass, SAVE_DEBOUNCE_SECONDS, _flush)
-
     def schedule_event_save(self, hass: HomeAssistant) -> None:
         """Persist the event ring soon, collapsed: button runs arrive in bursts."""
         if self._event_save_pending:
@@ -320,7 +285,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:  # noqa: ARG00
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Load behaviours from YAML, start the engine, watch the event bus."""
+    """Load rows from YAML, run the Phase 4 conversion, watch the event bus."""
     import voluptuous as vol  # function-local: purity guard
     from homeassistant.config_entries import (  # function-local: purity guard
         ConfigEntryNotReady,
@@ -340,7 +305,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         raise ConfigEntryNotReady(f"{store.path} is invalid: {type(err).__name__}: {err}") from err
 
-    engine = DetectionEngine(behaviours, on_detect=_detection_callback(hass))
+    engine = DetectionEngine(behaviours)  # row container only: nothing feeds it
 
     # Whole-domain subscriptions need every state change, so we listen to all
     # entities and filter through the subscription model (cheap dict/set
@@ -377,12 +342,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     hass.data[DOMAIN][entry.entry_id] = runtime
 
-    unsub = hass.bus.async_listen(EVENT_STATE_CHANGED, _event_handler(hass, entry, runtime))
+    unsub = hass.bus.async_listen(EVENT_STATE_CHANGED, _event_handler(hass, runtime))
     entry.async_on_unload(unsub)
     # Event entities (buttons, remotes) fire "event"-type bus messages instead
-    # of state changes — listen for them so presses reach the feed, Record,
-    # the detection engine and the analysis digest.
-    unsub_events = hass.bus.async_listen("event", _event_bus_handler(hass, entry, runtime))
+    # of state changes — listen for them so presses reach the feed, Record
+    # and the analysis digest.
+    unsub_events = hass.bus.async_listen("event", _event_bus_handler(hass, runtime))
     entry.async_on_unload(unsub_events)
     # Hit counter: HA fires "automation_triggered" every time an automation
     # runs (the entity's registry unique_id is our record id). PHIL9000 owns
@@ -400,10 +365,42 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def _handle_trigger_press(entity_id: str, event_name: str) -> None:
         if not runtime.subscriptions.matches(entity_id, runtime.is_noise):
             return
-        _ingest_press(hass, entry, runtime, entity_id, event_name, dt_util.utcnow())
+        _ingest_press(hass, runtime, entity_id, event_name, dt_util.utcnow())
 
     stop_press_watch = await async_start_press_watch(hass, _handle_trigger_press)
     entry.async_on_unload(stop_press_watch)
+
+    # Phase 4: hand legacy engine-run rows over to Home Assistant. The create
+    # gate's whitelist expands against the live state machine, so a fresh
+    # boot must wait for startup to finish; an entry reload runs with the
+    # whole household already present and converts immediately.
+    async def _convert_legacy_rows() -> None:
+        try:
+            report = await conversion.async_run_conversion(hass, runtime)
+        except Exception:  # noqa: BLE001 — a broken conversion must not sink setup
+            _LOGGER.exception("PHIL9000 could not finish the legacy conversion")
+        else:
+            if report.converted:
+                _LOGGER.info(
+                    "PHIL9000 converted %d legacy behaviour(s) to Home Assistant automations",
+                    len(report.converted),
+                )
+
+    if hass.is_running:
+        hass.async_create_task(_convert_legacy_rows())
+    else:
+        from homeassistant.const import (  # function-local: purity guard
+            EVENT_HOMEASSISTANT_START,
+        )
+        from homeassistant.core import callback  # function-local: purity guard
+
+        @callback
+        def _kick_conversion(_event: Event) -> None:
+            hass.async_create_task(_convert_legacy_rows())
+
+        entry.async_on_unload(
+            hass.bus.async_listen_once(EVENT_HOMEASSISTANT_START, _kick_conversion)
+        )
     # No LLM route configured (and none installed)? The panel switches to a
     # simplified record flow: no notes, no Propose — Create automation
     # builds exactly what was demonstrated, mechanically. Recomputed on
@@ -538,70 +535,14 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
     hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
 
 
-# -- detection → events & actions ---------------------------------------
-
-
-def _detection_callback(hass: HomeAssistant):  # noqa: ANN202
-    """Engine hook: fire the domain event, then run the behaviour's actions."""
-
-    def on_detect(behaviour: Behaviour, matched: list[Observation]) -> None:
-        hass.bus.async_fire(
-            EVENT_BEHAVIOUR_DETECTED,
-            {
-                ATTR_BEHAVIOUR_ID: behaviour.id,
-                ATTR_BEHAVIOUR_NAME: behaviour.name,
-                ATTR_STATUS: behaviour.status.value,
-                ATTR_CONFIDENCE: round(behaviour.confidence, 3),
-                ATTR_OCCURRENCES: behaviour.occurrences,
-                ATTR_MATCHED: [obs.to_dict() for obs in matched],
-                ATTR_ACTIONS: [action.to_dict() for action in behaviour.actions],
-            },
-        )
-        if behaviour.actions:
-            hass.async_create_task(_execute_actions(hass, behaviour))
-
-    return on_detect
-
-
-async def _execute_actions(hass: HomeAssistant, behaviour: Behaviour) -> None:
-    """Run a confirmed behaviour's actions as HA service calls, in order.
-
-    Each action is isolated: one failing service call is logged and does not
-    prevent the remaining actions from running.
-    """
-    for action in behaviour.actions:
-        try:
-            await hass.services.async_call(
-                action.domain,
-                action.service,
-                dict(action.data),
-                target={"entity_id": action.entity_id} if action.entity_id else None,
-                blocking=True,
-            )
-            _LOGGER.info(
-                "Executed %s.%s for behaviour %r",
-                action.domain,
-                action.service,
-                behaviour.name,
-            )
-        except Exception:  # noqa: BLE001 — keep the other actions going
-            _LOGGER.exception(
-                "Action %s.%s for behaviour %r failed",
-                action.domain,
-                action.service,
-                behaviour.name,
-            )
-
-
-# -- observation → engine → suggestions ----------------------------------
+# -- observation → feed, ring and recording ----------------------------------
 
 
 def _event_handler(
     hass: HomeAssistant,
-    entry: ConfigEntry,
     runtime: Phil9000Runtime,
 ):  # noqa: ANN202
-    """Translate state_changed events into Observations for the engine."""
+    """Translate state_changed events into the feed and the recording session."""
     from homeassistant.core import callback  # function-local: purity guard
 
     @callback
@@ -619,8 +560,8 @@ def _event_handler(
             return
         old_state = event.data.get("old_state")
         if old_state is not None and old_state.state == new_state.state:
-            # Attribute-only change: never matches a step, and it would flood
-            # the activity feed (chatty sensors update attributes constantly).
+            # Attribute-only change: it would flood the activity feed
+            # (chatty sensors update attributes constantly).
             return
         observation = Observation(
             entity_id=entity_id,
@@ -631,69 +572,21 @@ def _event_handler(
         observed = runtime.subscriptions.matches(entity_id, runtime.is_noise)
         mode = runtime.recording.mode
         if not observed and mode != "action":
-            return  # unobserved: not in the feed, not for the engine either
+            return  # unobserved: not in the feed, nothing to capture
         if observed:
             _publish_activity(runtime, observation)
             if mode is not None:
                 _capture_recording(hass, runtime, mode, observation)
         else:
             # Action capture on an unobserved entity: a deliberate change to a
-            # device the user chose to replay later. Capture only — mutes and
-            # unobserved entities must never reach the detection engine.
+            # device the user chose to replay later. Capture only.
             _capture_recording(hass, runtime, "action", observation)
-            return
-        _advance_engine(hass, entry, runtime, observation)
 
     return handle_event
 
 
-def _advance_engine(
-    hass: HomeAssistant, entry: ConfigEntry, runtime: Phil9000Runtime, observation: Observation
-) -> None:
-    """Feed one observation to the engine; persist and notify on new matches.
-
-    Shared by state changes and event-entity firings (buttons, remotes): the
-    detection side does not care whether the input was a state transition or
-    a press.
-    """
-    engine = runtime.engine
-    if not engine.involves(observation.entity_id):
-        return  # no sequence involves this entity: nothing can change
-    before = {bid: b.occurrences for bid, b in engine.behaviours.items()}
-    for detection in engine.observe(observation):
-        trail = " → ".join(f"{o.entity_id}={o.new_state}" for o in detection.matched)
-        _LOGGER.info(
-            "Detected %s (confidence %.0f%%): %s",
-            detection.behaviour.name,
-            detection.behaviour.confidence * 100,
-            trail,
-        )
-        runtime.last_detections[detection.behaviour.id] = {
-            "at": detection.matched[-1].timestamp.isoformat(),
-            "observations": [obs.to_dict() for obs in detection.matched],
-        }
-
-    newly_matched = [
-        engine.behaviours[bid]
-        for bid, count in before.items()
-        if engine.behaviours[bid].occurrences > count
-    ]
-    if newly_matched:
-        # The engine tallies occurrences for every status (including
-        # matches suppressed by cooldown); persist whenever counters moved.
-        runtime.schedule_save(hass)
-        for behaviour in newly_matched:
-            if (
-                behaviour.status is BehaviourStatus.CANDIDATE
-                and behaviour.id not in runtime.suggested
-            ):
-                runtime.suggested.add(behaviour.id)
-                hass.async_create_task(_notify_suggestion(hass, entry, behaviour))
-
-
 def _ingest_press(
     hass: HomeAssistant,
-    entry: ConfigEntry,
     runtime: Phil9000Runtime,
     entity_id: str,
     event_name: str,
@@ -701,8 +594,8 @@ def _ingest_press(
 ) -> None:
     """Feed one press (event entity or legacy device trigger) into everything.
 
-    Ring buffer (history), live feed, recording capture and the detection
-    engine, with ``new_state = event type`` (single/double/toggle/…).
+    Ring buffer (history), live feed and recording capture, with
+    ``new_state = event type`` (single/double/toggle/…).
     """
     observation = Observation(
         entity_id=entity_id,
@@ -725,15 +618,13 @@ def _ingest_press(
         # Presses are always real activity: skip the state-transition
         # noise rules (there is no previous state to compare against).
         _capture_recording(hass, runtime, runtime.recording.mode, observation, skip_noise=True)
-    _advance_engine(hass, entry, runtime, observation)
 
 
 def _event_bus_handler(
     hass: HomeAssistant,
-    entry: ConfigEntry,
     runtime: Phil9000Runtime,
 ):  # noqa: ANN202
-    """Translate event-entity firings (buttons, remotes) into Observations.
+    """Translate event-entity firings (buttons, remotes) into feed rows.
 
     HA's event-entity contract fires a bus event of type "event" carrying
     ``{entity_id, event_type}`` — the press never touches the state machine,
@@ -752,7 +643,7 @@ def _event_bus_handler(
             return
         if not runtime.subscriptions.matches(entity_id, runtime.is_noise):
             return
-        _ingest_press(hass, entry, runtime, entity_id, event_name, event.time_fired)
+        _ingest_press(hass, runtime, entity_id, event_name, event.time_fired)
 
     return handle_event
 
@@ -853,20 +744,6 @@ def _capture_recording(
     hass.async_create_task(runtime.async_persist_recording(hass))
 
 
-async def _notify_suggestion(hass: HomeAssistant, entry: ConfigEntry, behaviour: Behaviour) -> None:
-    """Nudge the user about a candidate pattern (secondary channel to UI)."""
-    title = "PHIL9000 noticed a pattern"
-    steps = " → ".join(f"{s.entity_id} = {s.to_state}" for s in behaviour.steps)
-    message = (
-        f"“{behaviour.name}” ({steps}). Seen {behaviour.occurrences} time"
-        f"{'s' if behaviour.occurrences != 1 else ''}, confidence "
-        f"{behaviour.confidence:.0%}. Confirm it with the "
-        f"{DOMAIN}.{SERVICE_CONFIRM_BEHAVIOUR} service, or dismiss it with "
-        f"{DOMAIN}.{SERVICE_DISMISS_BEHAVIOUR} (behaviour_id: {behaviour.id})."
-    )
-    await notifier.async_notify(hass, entry, title, message)
-
-
 # -- confirm / dismiss services -------------------------------------------
 
 
@@ -896,20 +773,17 @@ def _status_service_handler(hass: HomeAssistant, entry: ConfigEntry, status: Beh
         try:
             behaviour = await runtime.async_set_status(hass, behaviour_id, status)
         except learned.LearnedCreateError as err:
-            # Confirming a candidate that cannot become an automation: the
-            # reason is the message (compile refusal / validation drop).
+            # Confirming a row that cannot become an automation (rejected,
+            # or a compile/validation refusal): the reason is the message.
             raise ServiceValidationError(str(err)) from err
         except ValueError as err:
             raise ServiceValidationError(
                 f"Unknown behaviour id {behaviour_id!r}. Behaviour ids are listed "
                 f"in {hass.config.path(CONFIG_DIR, BEHAVIOURS_FILE)}."
             ) from err
-        if (
-            status is BehaviourStatus.CONFIRMED
-            and behaviour.status is not BehaviourStatus.CONFIRMED
-        ):
-            # The candidate became a native automation (Phase 3): its row is
-            # gone from the engine — worth saying so in the log.
+        if status is BehaviourStatus.CONFIRMED:
+            # Confirmation creates (or retries creating) the automation and
+            # the engine row goes away: Home Assistant runs it from now on.
             _LOGGER.info(
                 "Behaviour %r confirmed: created its Home Assistant automation", behaviour.name
             )

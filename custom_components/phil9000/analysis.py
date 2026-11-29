@@ -93,7 +93,7 @@ async def _call_agent_with_json_repair(
     reply = await call(hass, agent_id, prompt)
     if extract_reply_json(reply) is not None:
         return reply
-    _log_run(runtime, "info", "The reply was not JSON — asking the agent to reformat (one retry)")
+    log_run(runtime, "info", "The reply was not JSON — asking the agent to reformat (one retry)")
     repair = (
         f"{prompt}\n\n"
         "IMPORTANT: your previous reply (shown below) was not valid JSON. Reply with "
@@ -102,7 +102,7 @@ async def _call_agent_with_json_repair(
         f"Previous reply:\n{reply.strip()[:800]}"
     )
     second = await call(hass, agent_id, repair)
-    _log_run(
+    log_run(
         runtime,
         "info",
         "The reformat retry "
@@ -355,7 +355,7 @@ def _expand_specs(hass: HomeAssistant, specs: list[str], exclude: list[str]) -> 
     return Subscriptions(specs, exclude).expand(hass.states.async_entity_ids(), is_noise)
 
 
-def _log_run(runtime: Phil9000Runtime, level: str, message: str) -> None:
+def log_run(runtime: Phil9000Runtime, level: str, message: str) -> None:
     """Record one analysis-log line: system log, panel ring buffer, live push.
 
     Entries newest-last, capped at ANALYSIS_LOG_LIMIT. The file write happens
@@ -380,7 +380,7 @@ def _log_run(runtime: Phil9000Runtime, level: str, message: str) -> None:
         subscriber(dict(entry))
 
 
-async def _async_persist_log(hass: HomeAssistant, runtime: Phil9000Runtime) -> None:
+async def async_persist_log(hass: HomeAssistant, runtime: Phil9000Runtime) -> None:
     """Write the analysis log file; a log write must never sink a run."""
     if runtime.analysis_log_store is None:
         return
@@ -417,12 +417,12 @@ async def async_run_analysis(
             "AI is disabled in PHIL9000's settings — enable it to run analysis"
         )
     if runtime.analysis_running:
-        _log_run(runtime, "error", "Skipped: another analysis run is already in progress")
-        await _async_persist_log(hass, runtime)  # the run path never saves for us
+        log_run(runtime, "error", "Skipped: another analysis run is already in progress")
+        await async_persist_log(hass, runtime)  # the run path never saves for us
         raise AnalysisUnavailableError("a PHIL9000 analysis run is already in progress")
     runtime.analysis_running = True
     started = time.monotonic()
-    _log_run(runtime, "info", f"Run started ({trigger})")
+    log_run(runtime, "info", f"Run started ({trigger})")
     try:
         try:
             summary = await _async_analysis_pass(
@@ -433,11 +433,11 @@ async def async_run_analysis(
             # failed" entries carry running=False (the finally below re-clears
             # idempotently).
             runtime.analysis_running = False
-            _log_run(runtime, "error", f"Run failed: {err}")
+            log_run(runtime, "error", f"Run failed: {err}")
             raise
         except Exception as err:  # noqa: BLE001 — log, then let HA surface it
             runtime.analysis_running = False
-            _log_run(runtime, "error", f"Run failed: {type(err).__name__}: {err}")
+            log_run(runtime, "error", f"Run failed: {type(err).__name__}: {err}")
             raise
         details: list[str] = []
         if summary["refined"]:
@@ -446,11 +446,11 @@ async def async_run_analysis(
             details.append(f"proposed {', '.join(summary['new'])}")
         outcome = "; ".join(details) if details else "no new convincing patterns"
         runtime.analysis_running = False
-        _log_run(runtime, "info", f"Finished in {time.monotonic() - started:.0f}s — {outcome}")
+        log_run(runtime, "info", f"Finished in {time.monotonic() - started:.0f}s — {outcome}")
         return summary
     finally:
         runtime.analysis_running = False
-        await _async_persist_log(hass, runtime)
+        await async_persist_log(hass, runtime)
 
 
 def _analysis_whitelist(
@@ -534,7 +534,7 @@ async def _async_analysis_pass(
     total_events = sum(len(rows) for rows in events_by_entity.values())
     live_entities = sum(1 for rows in events_by_entity.values() if rows)
     known = "behaviour" if len(existing) == 1 else "behaviours"
-    _log_run(
+    log_run(
         runtime,
         "info",
         f"Collected {total_events} state changes from {live_entities} entities"
@@ -551,7 +551,7 @@ async def _async_analysis_pass(
         (entry.options.get(OPTION_CUSTOM_PROMPT) or "").strip() or None,
     )
     agent_id = entry.options.get(OPTION_AGENT_ID)
-    _log_run(
+    log_run(
         runtime,
         "info",
         f"Sending the summary ({len(prompt) // 1000}k chars) to "
@@ -588,10 +588,10 @@ async def _async_analysis_pass(
     # Guardrail drops are visible: a run that silently eats everything the
     # model proposed is indistinguishable from a model that proposed nothing.
     for name, reason in result.dropped:
-        _log_run(runtime, "info", f"Dropped candidate '{name}': {reason}")
+        log_run(runtime, "info", f"Dropped candidate '{name}': {reason}")
     if not result.refined and not result.new:
         head = " ".join(reply.split())[:150]
-        _log_run(runtime, "info", f"Empty result — reply head: “{head}”")
+        log_run(runtime, "info", f"Empty result — reply head: “{head}”")
     if result.refined or result.new:
         for behaviour in result.new:
             runtime.engine.add_behaviour(behaviour)
@@ -700,9 +700,9 @@ async def async_run_recording_pass(
     runtime.analysis_running = True
     started = time.monotonic()
     kind = "refine" if message is not None else "proposal"
-    _log_run(runtime, "info", f"Recording {kind} started (native)")
+    log_run(runtime, "info", f"Recording {kind} started (native)")
     try:
-        _log_run(
+        log_run(
             runtime,
             "info",
             f"Sending the demonstration ({len(prompt)} chars) to "
@@ -719,9 +719,7 @@ async def async_run_recording_pass(
 
         config = extract_automation_yaml(reply)
         if config is None:
-            _log_run(
-                runtime, "info", "The reply was not automation YAML — asking again (one retry)"
-            )
+            log_run(runtime, "info", "The reply was not automation YAML — asking again (one retry)")
             repair = (
                 f"{prompt}\n\n"
                 "IMPORTANT: your previous reply was not valid automation YAML. Reply with "
@@ -744,10 +742,10 @@ async def async_run_recording_pass(
             service_exists=lambda domain, service: hass.services.has_service(domain, service),
         )
         for warning in report.warnings:
-            _log_run(runtime, "info", f"Recording proposal: {warning}")
+            log_run(runtime, "info", f"Recording proposal: {warning}")
         if not report.ok:
             detail = "; ".join(report.errors[:3])
-            _log_run(runtime, "info", f"Recording proposal refused: {detail} — asking again")
+            log_run(runtime, "info", f"Recording proposal refused: {detail} — asking again")
             repair = (
                 f"{prompt}\n\n"
                 "IMPORTANT: your previous automation was refused: "
@@ -798,8 +796,8 @@ async def async_run_recording_pass(
         session.proposal_id = proposal_id
         runtime.analysis_running = False
         for line in summary[:6]:
-            _log_run(runtime, "info", f"Staged: {line}")
-        _log_run(
+            log_run(runtime, "info", f"Staged: {line}")
+        log_run(
             runtime,
             "info",
             f"Recording {kind} finished in {time.monotonic() - started:.0f}s — staged "
@@ -808,15 +806,15 @@ async def async_run_recording_pass(
         return staged
     except AnalysisUnavailableError as err:
         runtime.analysis_running = False
-        _log_run(runtime, "error", f"Recording proposal failed: {err}")
+        log_run(runtime, "error", f"Recording proposal failed: {err}")
         raise
     except Exception as err:  # noqa: BLE001 — log, then let the caller surface it
         runtime.analysis_running = False
-        _log_run(runtime, "error", f"Recording proposal failed: {type(err).__name__}: {err}")
+        log_run(runtime, "error", f"Recording proposal failed: {type(err).__name__}: {err}")
         raise
     finally:
         runtime.analysis_running = False
-        await _async_persist_log(hass, runtime)
+        await async_persist_log(hass, runtime)
         await runtime.async_persist_recording(hass)
 
 
@@ -899,9 +897,9 @@ async def async_run_native_refine(
     agent_id = entry.options.get(OPTION_AGENT_ID)
     runtime.analysis_running = True
     started = time.monotonic()
-    _log_run(runtime, "info", f"Refining native automation “{record.name}” ({automation_id})")
+    log_run(runtime, "info", f"Refining native automation “{record.name}” ({automation_id})")
     try:
-        _log_run(
+        log_run(
             runtime,
             "info",
             f"Sending the change request ({len(prompt)} chars) to "
@@ -918,7 +916,7 @@ async def async_run_native_refine(
 
         config = extract_automation_yaml(reply)
         if config is None:
-            _log_run(runtime, "info", "The reply was not automation YAML — asking again")
+            log_run(runtime, "info", "The reply was not automation YAML — asking again")
             repair = (
                 f"{prompt}\n\n"
                 "IMPORTANT: your previous reply was not valid automation YAML. Reply with "
@@ -939,7 +937,7 @@ async def async_run_native_refine(
             service_exists=lambda domain, service: hass.services.has_service(domain, service),
         )
         for warning in report.warnings:
-            _log_run(runtime, "info", f"Refine: {warning}")
+            log_run(runtime, "info", f"Refine: {warning}")
         if not report.ok:
             raise AnalysisUnavailableError(
                 "the revised automation was refused: " + "; ".join(report.errors[:3])
@@ -960,7 +958,7 @@ async def async_run_native_refine(
         session.proposal_id = automation_id
         await runtime.async_persist_recording(hass)
         runtime.analysis_running = False
-        _log_run(
+        log_run(
             runtime,
             "info",
             f"Refine staged for Create in {time.monotonic() - started:.0f}s "
@@ -969,15 +967,15 @@ async def async_run_native_refine(
         return staged
     except AnalysisUnavailableError as err:
         runtime.analysis_running = False
-        _log_run(runtime, "error", f"Refine failed: {err}")
+        log_run(runtime, "error", f"Refine failed: {err}")
         raise
     except Exception as err:  # noqa: BLE001 — log, then let the caller surface it
         runtime.analysis_running = False
-        _log_run(runtime, "error", f"Refine failed: {type(err).__name__}: {err}")
+        log_run(runtime, "error", f"Refine failed: {type(err).__name__}: {err}")
         raise
     finally:
         runtime.analysis_running = False
-        await _async_persist_log(hass, runtime)
+        await async_persist_log(hass, runtime)
 
 
 async def async_run_behaviour_refine(
@@ -1032,11 +1030,11 @@ async def async_run_behaviour_refine(
         )
     runtime.analysis_running = True
     started = time.monotonic()
-    _log_run(runtime, "info", f"Refining recorded automation “{behaviour.name}” ({behaviour_id})")
+    log_run(runtime, "info", f"Refining recorded automation “{behaviour.name}” ({behaviour_id})")
     try:
         prompt = build_behaviour_refine_prompt(behaviour, message)
         agent_id = entry.options.get(OPTION_AGENT_ID)
-        _log_run(
+        log_run(
             runtime,
             "info",
             f"Sending the change request ({len(prompt)} chars) to "
@@ -1058,9 +1056,9 @@ async def async_run_behaviour_refine(
                 "model and max-tokens settings"
             )
         for what, why in result.dropped:
-            _log_run(runtime, "info", f"Refine: dropped {what}: {why}")
+            log_run(runtime, "info", f"Refine: dropped {what}: {why}")
         for warning in result.warnings:
-            _log_run(runtime, "info", f"Refine: {warning}")
+            log_run(runtime, "info", f"Refine: {warning}")
         if result.proposal is None:
             raise AnalysisUnavailableError(
                 "the refined automation kept none of the existing steps — try rewording the request"
@@ -1075,7 +1073,7 @@ async def async_run_behaviour_refine(
         # this final entry, or the panel's live status (the banner) sticks
         # after a staged refine.
         runtime.analysis_running = False
-        _log_run(
+        log_run(
             runtime,
             "info",
             f"Refine staged for Create in {time.monotonic() - started:.0f}s "
@@ -1084,11 +1082,11 @@ async def async_run_behaviour_refine(
         )
         return reply_line
     except AnalysisUnavailableError as err:
-        _log_run(runtime, "error", f"Refine failed: {err}")
+        log_run(runtime, "error", f"Refine failed: {err}")
         raise
     except Exception as err:  # noqa: BLE001 — log, then let the caller surface it
-        _log_run(runtime, "error", f"Refine failed: {type(err).__name__}: {err}")
+        log_run(runtime, "error", f"Refine failed: {type(err).__name__}: {err}")
         raise
     finally:
         runtime.analysis_running = False
-        await _async_persist_log(hass, runtime)
+        await async_persist_log(hass, runtime)

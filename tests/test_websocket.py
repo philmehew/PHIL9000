@@ -13,7 +13,6 @@ from custom_components.phil9000.const import (
     CONF_ENTITIES,
     CONF_EXCLUDE_ENTITIES,
     DOMAIN,
-    EVENT_BEHAVIOUR_DETECTED,
     OPTION_AGENT_ID,
     OPTION_AI_ENABLED,
 )
@@ -24,9 +23,7 @@ from tests.helpers import (
     OFFICE,
     _fire_state_changed,
     capture_calls,
-    capture_events,
     fire_evening,
-    flush_saves,
     native_env,
     reload_behaviours,
     seed_behaviours,
@@ -86,7 +83,7 @@ async def test_behaviours_list_preview_and_learned_create(
     assert listed["id"] == "end_of_work_day"
     assert listed["status"] == "candidate"
     assert len(listed["steps"]) == 2
-    assert listed["last_detection"] is None
+    assert "last_detection" not in listed  # the engine's evidence is gone (Phase 4)
     assert listed["preview"] and "preview_error" not in listed
     assert any("kitchen_presence" in line for line in listed["preview"])
     assert any("announces" in line for line in listed["preview_notes"])
@@ -161,9 +158,7 @@ async def test_learned_create_refuses_uncompilable_pattern(
     assert out["result"]["native_automations"] == []
 
 
-async def test_set_actions_persists_and_next_detection_uses_them(
-    hass: HomeAssistant, hass_ws_client
-) -> None:
+async def test_set_actions_persists(hass: HomeAssistant, hass_ws_client) -> None:
     seed_behaviours(hass, end_of_work_day())
     await setup_entry(hass)
 
@@ -192,11 +187,6 @@ async def test_set_actions_persists_and_next_detection_uses_them(
     assert reloaded.actions[0].data == {"message": "welcome home"}
     # entity_id defaulted in the schema
     assert reloaded.actions[1].entity_id == "switch.desk"
-
-    detections = capture_events(hass, EVENT_BEHAVIOUR_DETECTED)
-    await fire_evening(hass, day=25)
-    assert len(detections) == 1
-    assert len(detections[0]["actions"]) == 2
 
 
 async def test_websocket_error_paths(hass: HomeAssistant, hass_ws_client) -> None:
@@ -279,7 +269,7 @@ async def test_activity_returns_feed_rows(hass: HomeAssistant, hass_ws_client, m
 
 
 async def test_subscribe_activity_pushes_live_rows(hass: HomeAssistant, hass_ws_client) -> None:
-    behaviour = end_of_work_day()  # CONFIRMED, so we also see the detection path
+    behaviour = end_of_work_day()  # a CONFIRMED row is just data now (Phase 4)
     seed_behaviours(hass, behaviour)
     await setup_entry(hass)
     client = await hass_ws_client(hass)
@@ -362,7 +352,7 @@ async def test_run_analysis_ws_error_and_result(
 
 
 async def test_analysis_log_ws_fetch_and_live_push(hass: HomeAssistant, hass_ws_client) -> None:
-    from custom_components.phil9000.analysis import _log_run
+    from custom_components.phil9000.analysis import log_run
 
     seed_behaviours(hass, end_of_work_day())
     entry = await setup_entry(hass)
@@ -377,13 +367,13 @@ async def test_analysis_log_ws_fetch_and_live_push(hass: HomeAssistant, hass_ws_
     await client.send_json({"id": 2, "type": "phil9000/subscribe_analysis_log"})
     assert (await client.receive_json())["success"] is True
 
-    _log_run(runtime, "info", "Run started (manual)")
+    log_run(runtime, "info", "Run started (manual)")
     push = await client.receive_json()
     assert push["id"] == 2 and push["type"] == "event"
     assert push["event"]["message"] == "Run started (manual)"
     assert push["event"]["level"] == "info"
 
-    _log_run(runtime, "error", "Run failed: boom")
+    log_run(runtime, "error", "Run failed: boom")
     push = await client.receive_json()
     assert push["event"]["level"] == "error"
 
@@ -464,7 +454,7 @@ async def test_mute_entity_persists_and_stops_live_rows(
     push = await client.receive_json()
     assert push["id"] == 7 and push["type"] == "event"
     assert push["event"]["entity_id"] == KITCHEN
-    assert reload_behaviours(hass)[0].occurrences == 0  # half a sequence: no match
+    assert reload_behaviours(hass)[0].occurrences == 0  # nothing tallies live any more
 
     # Muting twice is a no-op with the same answer.
     out = await _send(client, 9, {"type": "phil9000/mute_entity", "entity_id": OFFICE})
@@ -494,8 +484,9 @@ async def test_unmute_entity_restores_live_rows(hass: HomeAssistant, hass_ws_cli
     await fire_evening(hass, day=26)  # both steps now observed: both rows
     assert (await client.receive_json())["event"]["entity_id"] == OFFICE
     assert (await client.receive_json())["event"]["entity_id"] == KITCHEN
-    await flush_saves(hass)  # occurrence bumps persist on a debounce
-    assert reload_behaviours(hass)[0].occurrences == 1
+    # The engine retired in Phase 4: the feed proves observation, and no
+    # occurrence counter moves any more.
+    assert reload_behaviours(hass)[0].occurrences == 0
 
 
 async def test_mute_rejects_invalid_entity_id(hass: HomeAssistant, hass_ws_client) -> None:

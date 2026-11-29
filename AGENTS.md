@@ -58,8 +58,10 @@ desk is powered down.
 
 ## Naming conventions
 
-Integration domain `phil9000`, events `phil9000_behaviour_detected`,
-services `phil9000.*` (e.g. `phil9000.confirm_pattern`).
+Integration domain `phil9000`, services `phil9000.*`
+(e.g. `phil9000.confirm_behaviour`). The old `phil9000_behaviour_detected`
+event retired with the detection engine in v0.17.0 — Home Assistant's own
+automation traces are the evidence now.
 
 ## Release process
 

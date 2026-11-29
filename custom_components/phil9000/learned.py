@@ -50,15 +50,19 @@ async def async_create_from_behaviour(
     behaviour: Behaviour,
     *,
     name: str | None = None,
+    source: str | None = None,
+    created_at: str | None = None,
 ) -> NativeAutomationRecord:
     """Create the native automation for one engine behaviour.
 
     Raises ``LearnedCreateError`` with a user-presentable reason when the
     pattern cannot be compiled or the compiled automation fails validation —
     no HA write has happened at that point, and the behaviour stays
-    untouched. ``name`` (typed by the user) beats the stored name; legacy
-    recorded rows (``rec-`` ids) keep provenance ``recorded``, nightly
-    candidates become ``learned``.
+    untouched. ``name`` (typed by the user) beats the stored name. Origin:
+    ``source``/``created_at`` are explicit for the Phase 4 conversion pass
+    (``converted``, row created when the behaviour was); the user-facing
+    paths derive it — legacy recorded rows (``rec-`` ids) keep provenance
+    ``recorded``, nightly candidates become ``learned``.
     """
     try:
         compiled = compile_behaviour(behaviour)
@@ -104,9 +108,10 @@ async def async_create_from_behaviour(
         description=description,
         config=item,
         demo=demo,
-        created_at=datetime.now(UTC).isoformat(),
+        created_at=created_at or datetime.now(UTC).isoformat(),
         hits=0,
-        source="recorded" if behaviour.id.startswith(BEHAVIOUR_ID_PREFIX) else "learned",
+        source=source
+        or ("recorded" if behaviour.id.startswith(BEHAVIOUR_ID_PREFIX) else "learned"),
     )
     await runtime.async_upsert_native(hass, record)
     # The engine stops watching what Home Assistant now runs.

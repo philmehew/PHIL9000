@@ -3,13 +3,12 @@
 A Home Assistant integration that learns a household's behaviour by deriving patterns from
 sensor data — observe first, ask questions, and (once you confirm) act with pure Python.
 
-Status: **v0.1.0 (MVP) released** — all five functional milestones are done: observed
-events feed the pure detection engine, confirmed behaviours fire
-`phil9000_behaviour_detected` **and execute their service-call actions**, candidates nudge
-you, a sidebar panel handles review and action editing, and an optional Assist-backed
-analyser proposes new candidates from recorder history (schema-validated, inert until
-confirmed). See `~/.opencode/plan/phil9000-mvp.md` (approved plan); `PLAN.md` is the
-earlier draft.
+Status: **learned patterns are native automations** — the nightly analysis proposes
+candidate patterns, and confirming one (or teaching one by demonstration) compiles
+or writes a real Home Assistant automation: Home Assistant runs it, with traces, an
+enable switch and a hit counter in PHIL9000's panel. Detection by the bundled engine
+retired in v0.17.0 — see `docs/native-automations-migration.md` for the architecture
+and `docs/learned-parity-phase-3-4.md` for how learned patterns reached parity.
 
 ## Layout
 
@@ -100,15 +99,17 @@ user-editable and versionable. Observation data itself stays in HA's recorder.
 - You can also confirm or dismiss from *Developer Tools → Actions* (or a script):
   `phil9000.confirm_behaviour` / `phil9000.dismiss_behaviour` with `behaviour_id`.
 
-- **Admin-only changes.** Confirmed behaviours execute service calls, so anything that
-  amends PHIL9000 — confirm/dismiss/rename, editing actions, subscriptions and mutes,
+- **Admin-only changes.** PHIL9000 automations run with the integration's
+  authority, so anything that amends PHIL9000 — confirm/dismiss/rename,
+  editing actions, subscriptions and mutes,
   running the LLM analysis — requires an **admin** user. Everyone else gets a read-only
   panel (feeds, behaviours and monitoring stay visible; the change controls are
   disabled) and an `unauthorized` error if they try from a script. Automations calling
   the services internally (no user) are unaffected.
 
-- Confirmed behaviours fire the `phil9000_behaviour_detected` event and execute their
-  actions (HA service calls defined in the YAML) — deterministic Python, no LLM.
+- Confirmed patterns **become real Home Assistant automations** (the same kind teaching
+  by demonstration gives you): deterministic compiled Python, no LLM in the running
+  automation. HA owns execution — traces, enable/disable, editing in HA's UI.
 
 - **Optional pattern discovery**: enable *nightly pattern analysis* in the integration
   options (off by default), press **Analyse now**, or call `phil9000.run_analysis`.
@@ -203,9 +204,10 @@ To verify the integration is actually getting inputs:
    Attribute-only changes are ignored — they can never match a behaviour step and
    would flood the feed. Removing an entity is ignored.
 
-4. Complete a candidate's step sequence and `occurrences` increments; a confirmed
-   behaviour fires `phil9000_behaviour_detected` (watch it under *Developer Tools →
-   Events → Listen*) and runs its actions.
+4. Live events no longer run anything directly (the detection engine retired in
+   v0.17.0). Once you create an automation from a pattern, Home Assistant fires it —
+   watch the run under the automation's *Traces*, and its hit counter on the
+   PHIL9000 panel card.
 
 If the feed stays empty: the panel shows a hint. Common causes are the recorder being
 unavailable, its retention purged (default ~10 days), or a `recorder: exclude:` filter
