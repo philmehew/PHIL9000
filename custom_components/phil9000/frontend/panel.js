@@ -208,6 +208,17 @@ const STYLE = `
     .rec-list li { display: flex; gap: 6px; padding: 3px 0;
                    align-items: baseline; border-bottom: 1px solid var(--divider-color); }
     .rec-list li:last-child { border-bottom: none; }
+    /* Overflow affordance: a fade plus "more" while rows hide below the
+       fold (native scrollbars stay hidden until hover, so they cannot be
+       the signal). Hidden once the list is scrolled to its end. */
+    .rec-list-wrap { position: relative; }
+    .rec-more { position: absolute; left: 0; right: 0; bottom: 0;
+                display: flex; justify-content: center; padding: 16px 0 3px;
+                font-size: 11px; color: var(--secondary-text-color);
+                pointer-events: none;
+                background: linear-gradient(to bottom, transparent,
+                  var(--card-background-color) 65%); }
+    .rec-list-wrap.at-end .rec-more { display: none; }
     .rec-hint { font-size: 12px; color: var(--secondary-text-color); }
     .rec-notes { width: 100%; box-sizing: border-box; min-height: 54px;
                  padding: 7px 10px; border: 1px solid var(--divider-color);
@@ -342,6 +353,16 @@ class Phil9000Panel extends HTMLElement {
         </div>
       </div>`;
     this.shadow.addEventListener("click", (ev) => this._onClick(ev));
+    // scroll does not bubble; capture it so the recording lists can toggle
+    // their "more below" hint as the user reaches the end.
+    this.shadow.addEventListener(
+      "scroll",
+      (ev) => {
+        if (ev.target && ev.target.classList && ev.target.classList.contains("rec-list"))
+          this._markMore(ev.target);
+      },
+      true,
+    );
     this.shadow.addEventListener("input", (ev) => {
       if (ev.target.classList.contains("entity-search")) {
         this._entityFilter = ev.target.value.trim().toLowerCase();
@@ -837,16 +858,20 @@ class Phil9000Panel extends HTMLElement {
     </li>`;
     const list = (items, kind) =>
       (items || []).length
-        ? `<ul class="rec-list">${items.map((i) => itemRow(i, kind)).join("")}</ul>`
+        ? `<div class="rec-list-wrap"><ul class="rec-list">${items
+            .map((i) => itemRow(i, kind))
+            .join("")}</ul><div class="rec-more">⌄ more</div></div>`
         : `<div class="rec-hint">nothing captured yet</div>`;
-    const heading = (label, items, kind) =>
-      `<div class="rec-heading">${label}${
+    const heading = (label, items, kind) => {
+      const n = (items || []).length;
+      return `<div class="rec-heading">${label}${n ? ` · ${n}` : ""}${
         (items || []).length && !this._readOnly
           ? `<button class="clear-all" data-act="rec-clear-kind" data-kind="${kind}"
                ${this._busy ? "disabled" : ""}
                title="Remove every recorded ${kind}">clear all</button>`
           : ""
       }</div>`;
+    };
     const simple = !(s && s.llm_available);
     // A parked revision edits a LIVE automation: there is no teaching going
     // on, so no capture lists and no notes box — only the proposal and its
@@ -905,6 +930,17 @@ class Phil9000Panel extends HTMLElement {
       html += `<div class="running">Asking the model — this can take a minute; progress appears in the Analysis log.</div>`;
     html += `</div>`;
     el.innerHTML = html;
+    // Overflow hints once the DOM exists (sync, before paint).
+    el.querySelectorAll(".rec-list").forEach((ul) => this._markMore(ul));
+  }
+
+  _markMore(ul) {
+    // Hide the fade/"more" hint when the list is not scrolled away from its
+    // end (a list that fits is "at end" too, so the hint stays hidden).
+    const wrap = ul.parentElement;
+    if (!wrap || !wrap.classList.contains("rec-list-wrap")) return;
+    const atEnd = ul.scrollHeight - ul.scrollTop - ul.clientHeight < 6;
+    wrap.classList.toggle("at-end", atEnd);
   }
 
 
