@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.15.6 — 2026-11-29
+
+### Panel papercuts: overflow hints, buttons, and the click that never landed
+
+- **Long capture lists announce themselves**: the heading shows the
+  count (“Recorded triggers · 9”) and a fade with a “⌄ more” hint sits
+  over hidden rows — it vanishes once you scroll to the end.
+- **“Open” is now a real button**, the same style as Refine and
+  Delete.
+- **Typing notes no longer eats your next click.** Clicking Propose
+  after typing blurred the notes box, whose autosave rebuilt the card
+  mid-click, so the first click vanished. The autosave now waits for
+  the click; Propose and Refine still save notes themselves before
+  sending, and tabbing out or leaving the panel still autosaves.
+
+Panel-only: update, then just refresh the browser — no HA restart.
+
 ## v0.15.5 — 2026-11-29
 
 ### Named automations, and the card keeps its story
