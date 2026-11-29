@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.16.0 — 2026-11-29
+
+### Learned patterns become real Home Assistant automations
+
+- **Confirm is now “Create automation”.** Accepting a learned pattern builds
+  a real Home Assistant automation — the same kind teaching by demonstration
+  gives you. Home Assistant runs it from then on: traces, an enable switch,
+  an editable config in HA’s own UI, and a hit counter back here. The
+  `phil9000.confirm_behaviour` service does the same thing.
+- **See it before you create it.** Candidate cards show what the automation
+  would build, compiled from the pattern as the nightly last refined it.
+  A pattern Home Assistant cannot express (one entity expected in two
+  different states) says why and offers no button rather than something
+  quietly wrong.
+- **Learned automations live in the Learn tab**, tagged with their
+  provenance — “from a learned pattern · seen 12 times before creating”.
+  The Record tab keeps the ones you taught by demonstration.
+- **The nightly respects what you’ve created**: a pattern that became an
+  automation is never proposed again, and proposals mentioning entities the
+  household never observed are dropped — with the reason in the analysis
+  log.
+- A pattern with no actions yet announces the detection when it fires;
+  press Refine afterwards to give it real actions.
+
 ## v0.15.8 — 2026-11-29
 
 ### Settings behave as labelled, and automations can be paused

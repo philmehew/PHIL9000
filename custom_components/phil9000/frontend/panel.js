@@ -1029,10 +1029,16 @@ class Phil9000Panel extends HTMLElement {
         : `${hits === 1 ? "fired once" : `fired ${hits} times`}${
             r.last_fired ? ` · last fired ${esc(formatWhen(r.last_fired))}` : ""
           }`;
+    const origin =
+      r.source === "learned"
+        ? ` · from a learned pattern${r.origin ? ` · seen ${r.origin} times before creating` : ""}`
+        : r.source === "converted"
+          ? " · converted from a PHIL9000 behaviour"
+          : "";
     const parts = [
       `<div class="card">`,
       `<h3>${esc(r.name)}${badge}</h3>`,
-      `<div class="id">${esc(r.id)} · runs in Home Assistant</div>`,
+      `<div class="id">${esc(r.id)} · runs in Home Assistant${origin}</div>`,
       r.description ? `<div class="lines">${esc(r.description)}</div>` : "",
       `<div class="lines">${hitLine}</div>`,
     ];
@@ -1357,6 +1363,17 @@ class Phil9000Panel extends HTMLElement {
       return this._send({ type: "phil9000/set_name", behaviour_id: id, name });
     }
     if (act === "confirm") return this._send({ type: "phil9000/set_status", behaviour_id: id, status: "confirmed" });
+    if (act === "learned-create") {
+      const behaviour = this._behaviours.find((b) => b.id === id);
+      if (
+        !window.confirm(
+          `Create “${behaviour?.name || id}” as a Home Assistant automation? ` +
+            "Home Assistant runs it from now on — Refine it afterwards to change the actions.",
+        )
+      )
+        return undefined;
+      return this._send({ type: "phil9000/learned_create", behaviour_id: id });
+    }
     if (act === "dismiss") return this._send({ type: "phil9000/set_status", behaviour_id: id, status: "dismissed" });
     if (act === "reopen") return this._send({ type: "phil9000/set_status", behaviour_id: id, status: "candidate" });
     if (act === "delete-behaviour") {
@@ -1491,16 +1508,21 @@ class Phil9000Panel extends HTMLElement {
     // panel only shortcuts in. Legacy rec- engine rows (pre-migration
     // leftovers) list below until they are deleted.
     const native = this._nativeAutomations || [];
+    const nativeRecorded = native.filter((r) => (r.source || "recorded") === "recorded");
+    const nativeLearned = native.filter(
+      (r) => r.source === "learned" || r.source === "converted",
+    );
     const legacyRec = sorted.filter((b) => b.id.startsWith("rec-"));
     bodyRecord.innerHTML =
-      native.length || legacyRec.length
-        ? native.map((r) => this._nativeCard(r)).join("") +
+      nativeRecorded.length || legacyRec.length
+        ? nativeRecorded.map((r) => this._nativeCard(r)).join("") +
           legacyRec.map((b) => this._card(b)).join("")
         : `<p class="empty">No recorded automations yet — press ● Record trigger to teach one.</p>`;
     this._renderBehaviourList(
       bodyLearn,
       sorted.filter((b) => !b.id.startsWith("rec-")),
       "No behaviours learned yet. PHIL9000 is observing your entities and will suggest patterns as it learns — run the analysis here to propose some. You can also add candidate behaviours directly to the YAML file.",
+      nativeLearned.map((r) => this._nativeCard(r)).join(""),
     );
     if (this._renaming) {
       const input =
@@ -1513,12 +1535,12 @@ class Phil9000Panel extends HTMLElement {
     }
   }
 
-  _renderBehaviourList(body, items, emptyHtml) {
+  _renderBehaviourList(body, items, emptyHtml, prependHtml = "") {
     // Automations are managed here in every status (candidate, confirmed,
     // dismissed) — confirming does not move them into HA's automation
     // system; this list is their permanent home.
-    body.innerHTML = items.length
-      ? items.map((b) => this._card(b)).join("")
+    body.innerHTML = items.length || prependHtml
+      ? prependHtml + items.map((b) => this._card(b)).join("")
       : `<p class="empty">${emptyHtml}</p>`;
   }
 
@@ -1542,6 +1564,23 @@ class Phil9000Panel extends HTMLElement {
       parts.push(
         `<div class="lines">last fired ${esc(formatWhen(b.last_detection.at))}</div>`,
       );
+    }
+
+    // Phase 3 preview: what Create automation would build, compiled and
+    // summarised server-side from the current pattern (always current after
+    // a nightly refinement). A pattern that cannot be expressed natively
+    // says why instead of offering the button.
+    if (b.status === "candidate") {
+      if (b.preview_error) {
+        parts.push(`<div class="warn lines">${esc(b.preview_error)}</div>`);
+      } else if (b.preview && b.preview.length) {
+        parts.push(
+          `<div class="lines">Create automation would build:</div>
+           <div class="steps">${b.preview.map((l) => `<div>${esc(l)}</div>`).join("")}</div>`,
+        );
+        for (const note of b.preview_notes || [])
+          parts.push(`<div class="lines">${esc(note)}</div>`);
+      }
     }
 
     if (this._editing === b.id) {
@@ -1580,8 +1619,12 @@ class Phil9000Panel extends HTMLElement {
     }
     if (b.id.startsWith("rec-"))
       buttons.push(`<button class="secondary" data-act="beh-refine" data-id="${esc(b.id)}" ${editing ? "disabled" : ""}>Refine</button>`);
-    if (b.status !== "confirmed")
-      buttons.push(`<button data-act="confirm" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}>Confirm</button>`);
+    if (b.status === "candidate" && !b.preview_error)
+      // Confirm means "make it real": the pattern compiles to a native
+      // Home Assistant automation (Phase 3 parity with Recorded) — hits,
+      // pause, Open and Refine come with it.
+      buttons.push(`<button data-act="learned-create" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}
+        title="Create a Home Assistant automation from this pattern — you can Refine it afterwards">Create automation</button>`);
     if (b.status !== "dismissed" && !b.id.startsWith("rec-"))
       // Reopen means "back to candidate so the nightly keeps refining it" —
       // meaningless for recorded automations (whose lifecycle is

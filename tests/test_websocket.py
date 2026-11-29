@@ -17,7 +17,7 @@ from custom_components.phil9000.const import (
     OPTION_AGENT_ID,
     OPTION_AI_ENABLED,
 )
-from custom_components.phil9000.models import BehaviourStatus
+from custom_components.phil9000.models import Behaviour, BehaviourStatus, BehaviourStep
 from custom_components.phil9000.seed import end_of_work_day
 from tests.helpers import (
     KITCHEN,
@@ -27,6 +27,7 @@ from tests.helpers import (
     capture_events,
     fire_evening,
     flush_saves,
+    native_env,
     reload_behaviours,
     seed_behaviours,
     set_state,
@@ -46,18 +47,36 @@ async def _send(client, msg_id: int, payload: dict) -> dict:
     return await client.receive_json()
 
 
-async def test_behaviours_list_confirm_and_evidence(hass: HomeAssistant, hass_ws_client) -> None:
+async def test_behaviours_list_preview_and_learned_create(
+    hass: HomeAssistant, hass_ws_client, tmp_path
+) -> None:
+    """The Phase 3 card data: compile-on-read preview, then Create → native.
+
+    Confirming a candidate through the websocket no longer flips a status:
+    the compiled automation is created in Home Assistant, the engine row
+    disappears, and the native list gains a ``learned`` row with the
+    pattern's sighting count as provenance.
+    """
     behaviour = end_of_work_day(status=BehaviourStatus.CANDIDATE)
+    # Drop the schedule so the replay is clock-proof.
+    behaviour.weekdays = set()
+    behaviour.time_start = behaviour.time_end = None
+    from homeassistant.setup import async_setup_component
+
+    native_env(hass, tmp_path)
+    assert await async_setup_component(hass, "automation", {"automation": []})
+    await hass.async_block_till_done()
+    # The seed has no actions: Create falls back to announcing the detection.
+    capture_calls(hass, "persistent_notification", "create")
     seed_behaviours(hass, behaviour)
     # The sensor entities exist, so the (exact-id) subscription expands to them.
     hass.states.async_set(OFFICE, "on")
     hass.states.async_set(KITCHEN, "off")
-    detections = capture_events(hass, EVENT_BEHAVIOUR_DETECTED)
     await setup_entry(hass)
 
     client = await hass_ws_client(hass)
 
-    # List: the candidate is visible with its steps, not yet confirmed.
+    # List: the candidate is visible with its steps and a Create preview.
     out = await _send(client, 1, {"type": "phil9000/behaviours"})
     assert out["success"] is True
     assert out["result"]["observed_entities"] == sorted(
@@ -68,31 +87,78 @@ async def test_behaviours_list_confirm_and_evidence(hass: HomeAssistant, hass_ws
     assert listed["status"] == "candidate"
     assert len(listed["steps"]) == 2
     assert listed["last_detection"] is None
+    assert listed["preview"] and "preview_error" not in listed
+    assert any("kitchen_presence" in line for line in listed["preview"])
+    assert any("announces" in line for line in listed["preview_notes"])
 
-    # Confirm via websocket: persisted, and a later match fires with evidence.
+    # Create automation: HA builds it, the engine row is gone.
     out = await _send(
-        client,
-        2,
-        {
-            "type": "phil9000/set_status",
-            "behaviour_id": "end_of_work_day",
-            "status": "confirmed",
-        },
+        client, 2, {"type": "phil9000/learned_create", "behaviour_id": "end_of_work_day"}
     )
-    assert out["success"] is True
-    assert reload_behaviours(hass)[0].status is BehaviourStatus.CONFIRMED
-
-    await fire_evening(hass, day=25)  # Wednesday
-    assert len(detections) == 1
+    assert out["success"] is True, out
+    assert out["result"]["automation_id"] == "end_of_work_day"
+    assert str(out["result"]["entity_id"]).startswith("automation.")
+    assert reload_behaviours(hass) == []
 
     out = await _send(client, 3, {"type": "phil9000/behaviours"})
+    assert out["result"]["behaviours"] == []
+    (row,) = out["result"]["native_automations"]
+    assert row["id"] == "end_of_work_day"
+    assert row["source"] == "learned"
+    assert row["missing"] is False
+    assert row["enabled"] is True
+    assert row["origin"] == 0  # no sightings at creation time
+
+    # Creating twice: the engine row is gone, so the retry is a clean error
+    # (no second automation, no crash).
+    out = await _send(
+        client, 4, {"type": "phil9000/learned_create", "behaviour_id": "end_of_work_day"}
+    )
+    assert out["success"] is False
+    assert "unknown behaviour" in out["error"]["message"]
+
+
+async def test_learned_create_refuses_uncompilable_pattern(
+    hass: HomeAssistant, hass_ws_client, tmp_path
+) -> None:
+    """A pattern native automations cannot express: preview says why, Create
+    refuses, and the old confirm command reports the same reason."""
+    from homeassistant.setup import async_setup_component
+
+    behaviour = Behaviour(
+        id="llm-toggle",
+        name="Toggle pair",
+        steps=[BehaviourStep(OFFICE, "on"), BehaviourStep(OFFICE, "off", max_gap_seconds=60)],
+    )
+    native_env(hass, tmp_path)
+    assert await async_setup_component(hass, "automation", {"automation": []})
+    await hass.async_block_till_done()
+    seed_behaviours(hass, behaviour)
+    hass.states.async_set(OFFICE, "on")
+    await setup_entry(hass)
+
+    client = await hass_ws_client(hass)
+    out = await _send(client, 1, {"type": "phil9000/behaviours"})
     listed = out["result"]["behaviours"][0]
-    assert listed["status"] == "confirmed"
-    assert listed["occurrences"] == 1
-    evidence = listed["last_detection"]
-    assert evidence is not None
-    assert len(evidence["observations"]) == 2
-    assert evidence["observations"][0]["entity_id"] == "binary_sensor.office_presence"
+    assert listed["preview"] is None
+    assert "two states" in listed["preview_error"]
+
+    out = await _send(client, 2, {"type": "phil9000/learned_create", "behaviour_id": "llm-toggle"})
+    assert out["success"] is False
+    assert "two states" in out["error"]["message"]
+
+    # The legacy confirm path routes into the same gate and reports the same
+    # reason; the candidate stays put, untouched.
+    out = await _send(
+        client,
+        3,
+        {"type": "phil9000/set_status", "behaviour_id": "llm-toggle", "status": "confirmed"},
+    )
+    assert out["success"] is False
+    assert "two states" in out["error"]["message"]
+    assert reload_behaviours(hass)[0].id == "llm-toggle"
+    out = await _send(client, 4, {"type": "phil9000/behaviours"})
+    assert out["result"]["native_automations"] == []
 
 
 async def test_set_actions_persists_and_next_detection_uses_them(

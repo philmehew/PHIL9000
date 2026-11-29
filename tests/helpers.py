@@ -36,6 +36,27 @@ def behaviours_path(hass: HomeAssistant) -> Path:
     return Path(hass.config.path("phil9000", "behaviours.yaml"))
 
 
+def native_env(hass: HomeAssistant, tmp_path) -> None:  # noqa: ANN001
+    """Point hass at a config dir with the standard automations.yaml include.
+
+    The native writer needs a real config dir; automation component tests
+    also set the component up ({``automation``: []}) right after this.
+    """
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / "configuration.yaml").write_text("automation: !include automations.yaml\n")
+    (config_dir / "automations.yaml").write_text("[]\n")
+    hass.config.config_dir = str(config_dir)
+
+
+def native_rows(hass: HomeAssistant) -> list:
+    from custom_components.phil9000.yaml_store import NativeAutomationStore
+
+    return NativeAutomationStore(
+        Path(hass.config.path("phil9000", "native_automations.yaml"))
+    ).load()
+
+
 def seed_behaviours(hass: HomeAssistant, *behaviours) -> None:
     BehaviourStore(behaviours_path(hass)).save(list(behaviours))
 

@@ -1,9 +1,12 @@
 confirm_behaviour:
   name: Confirm behaviour
   description: >-
-    Confirms a candidate behaviour. From then on, PHIL9000 fires
-    phil9000_behaviour_detected and runs the behaviour's actions whenever the
-    pattern is detected. Behaviour ids are listed in
+    Confirms a candidate behaviour by creating a native Home Assistant
+    automation for it: Home Assistant runs it from then on (visible in
+    Settings → Automations, with traces and a hit counter in PHIL9000's
+    panel). Refine the automation afterwards to shape its actions. Legacy
+    pre-migration behaviours keep the plain confirmed status until the
+    conversion pass. Behaviour ids are listed in
     <config>/phil9000/behaviours.yaml.
   fields:
     behaviour_id:

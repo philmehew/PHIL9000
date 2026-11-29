@@ -125,9 +125,37 @@ HA is *allowed and detected* — PHIL9000 is the origin, not a warden.
 |---|---|---|
 | 1 | v0.15.x | creation path: adapter + validator + prompt v2 + shortcut card; existing engine untouched |
 | 2 | v0.15.x | refine path: staged YAML revisions, same-id overwrite |
-| 3 | v0.15.x | nightly candidates as YAML proposals |
-| 4 | v0.16 | one-time conversion pass; engine retired |
-| 5 | v0.16+ | cleanup (detect.py removal), registry simplification |
+| 3 | v0.16.0 | learned patterns reach native parity via the Python compiler (see amendment below); nightly keeps JSON discovery |
+| 4 | v0.17.0 | one-time conversion pass; engine retired |
+| 5 | v0.17+ | cleanup (detect.py removal), registry simplification |
+
+## Amendment (Phase 3, as built): learned patterns compile deterministically
+
+The LLM does not write their YAML. The original plan had the nightly analysis
+switch to proposing native automation YAML directly, like the Recorded flow.
+As built, Phase 3 instead translates
+learned patterns with a deterministic Python compiler (`pattern_native.py`) and
+the nightly keeps proposing structured `Behaviour` JSON. Reasons:
+
+- The LLM already reasons well in the structured schema (steps, gaps, weekdays,
+  windows); YAML it writes cannot be diffed against occurrences the way JSON
+  refinements can, and a hallucinated entity is harder to catch in free YAML.
+- Patterns are conjunctions of state sequences — fully expressible in YAML by
+  template. Creativity belongs in *which* patterns to notice, not in YAML
+  syntax; execution stays "pure Python logic" in spirit (here: pure Python
+  translation, then HA-native execution, no LLM in the loop either way).
+- Guardrails stay sharp: created automations are still validated through
+  `automation_validate` against the observed-entity whitelist before HA sees
+  them, so the safety story of decision #1 is unchanged.
+
+Confirming a learned candidate ("Create automation", panel button or
+`phil9000.confirm_behaviour`) compiles the pattern, validates it, creates the
+native automation through the same writer the Recorded flow uses, and retires
+the engine row. The registry row gains a `source` field (`recorded` /
+`learned` / `converted`) so the panel files each automation under its origin,
+and stores the pattern plus its sighting count as evidence. Fidelity limits
+(cooldown as `mode: single`, sequence conditions evaluated at fire time) are
+documented in `pattern_native`'s module docstring.
 
 Test strategy: the adapter sits behind a seam (collection API mocked in
 tests), validators are pure functions, prompt/guardrail tests as today.

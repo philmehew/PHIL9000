@@ -29,6 +29,8 @@ PURE_MODULES = [
     "recording.py",
     "notifier.py",
     "subscriptions.py",
+    "pattern_native.py",
+    "learned.py",
     "websocket_api.py",
 ]
 

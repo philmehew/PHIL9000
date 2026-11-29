@@ -37,6 +37,7 @@ from .const import (
     OPTION_ANALYSIS_DAYS,
     OPTION_CUSTOM_PROMPT,
 )
+from .models import Behaviour, BehaviourStatus
 from .notifier import async_notify
 from .recording import (
     BEHAVIOUR_ID_PREFIX,
@@ -452,6 +453,52 @@ async def async_run_analysis(
         await _async_persist_log(hass, runtime)
 
 
+def _analysis_whitelist(
+    runtime: Phil9000Runtime,
+    hass: HomeAssistant,
+    events_by_entity: dict[str, list[Any]],
+    existing: list[Behaviour],
+) -> set[str]:
+    """Entities an analysis reply may reference: observed, in the history, or
+    already part of a known behaviour.
+
+    The Recorded proposal flow refuses entities nobody demonstrated; the
+    nightly equivalent is "not in what the model was actually shown". A
+    hallucinated ``light.hallway`` appears in neither the observed set nor
+    the history digest, so it drops — while patterns that legitimately keep
+    their entities (an entity muted after being learned, a candidate the
+    model restates faithfully) stay updatable.
+    """
+    allowed = set(_observed_entities(runtime, hass))
+    allowed |= set(events_by_entity)
+    for behaviour in existing:
+        allowed |= {step.entity_id for step in behaviour.steps}
+        allowed |= {action.entity_id for action in behaviour.actions if action.entity_id}
+    return allowed
+
+
+def _created_learned(runtime: Phil9000Runtime) -> list[Behaviour]:
+    """Pseudo-behaviours for learned automations that already exist in HA.
+
+    A created learned row left the engine for Home Assistant to run, but
+    the nightly must still know its pattern: rebuilt as CONFIRMED rows they
+    take part in the prompt's "known" list and every parser guardrail —
+    never updated, never re-proposed — exactly like engine-confirmed rows.
+    """
+    rows: list[Behaviour] = []
+    for record in runtime.native_automations:
+        demo = record.demo
+        if demo.get("kind") != "pattern" or not isinstance(demo.get("pattern"), dict):
+            continue
+        try:
+            behaviour = Behaviour.from_dict(demo["pattern"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        behaviour.status = BehaviourStatus.CONFIRMED
+        rows.append(behaviour)
+    return rows
+
+
 async def _async_analysis_pass(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -483,7 +530,7 @@ async def _async_analysis_pass(
     if not any(events_by_entity.values()):
         raise AnalysisUnavailableError("no recorded history for the observed entities yet")
 
-    existing = list(runtime.engine.behaviours.values())
+    existing = list(runtime.engine.behaviours.values()) + _created_learned(runtime)
     total_events = sum(len(rows) for rows in events_by_entity.values())
     live_entities = sum(1 for rows in events_by_entity.values() if rows)
     known = "behaviour" if len(existing) == 1 else "behaviours"
@@ -533,7 +580,11 @@ async def _async_analysis_pass(
             "check the agent's model and max-tokens settings"
         )
 
-    result = parse_analysis_reply(reply, existing)
+    result = parse_analysis_reply(
+        reply,
+        existing,
+        allowed_entities=_analysis_whitelist(runtime, hass, events_by_entity, existing),
+    )
     # Guardrail drops are visible: a run that silently eats everything the
     # model proposed is indistinguishable from a model that proposed nothing.
     for name, reason in result.dropped:

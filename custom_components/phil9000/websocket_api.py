@@ -26,7 +26,8 @@ from .const import (
     OBSERVABLE_DOMAINS,
     domain_label_parts,
 )
-from .models import BehaviourAction, BehaviourStatus
+from .models import Behaviour, BehaviourAction, BehaviourStatus
+from .pattern_native import compile_behaviour
 from .recording import direct_native_automation, suggest_native_name, summarise_automation
 from .subscriptions import is_valid_entity_id
 
@@ -103,6 +104,21 @@ def _event_feed(runtime: Phil9000Runtime) -> list[dict[str, Any]]:
     return rows
 
 
+def _preview(behaviour: Behaviour) -> dict[str, Any]:
+    """What Create automation would build — compiled and summarised on read.
+
+    Compilation is pure and cheap, so a nightly-refined candidate's preview
+    is always current; there is no stored draft to keep in sync. A pattern
+    that cannot be expressed natively reports the reason instead, and the
+    card shows it in place of the Create button.
+    """
+    try:
+        compiled = compile_behaviour(behaviour)
+    except ValueError as err:
+        return {"preview": None, "preview_error": str(err)}
+    return {"preview": summarise_automation(compiled.config)[:6], "preview_notes": compiled.notes}
+
+
 def _entry(hass: HomeAssistant):  # noqa: ANN202 — ConfigEntry (HA type, purity guard)
     """The (single) PHIL9000 config entry, or None."""
     entries = hass.config_entries.async_entries(DOMAIN)
@@ -156,6 +172,7 @@ def async_setup(hass: HomeAssistant) -> None:
                     {
                         **behaviour.to_dict(),
                         "last_detection": runtime.last_detections.get(behaviour.id),
+                        **_preview(behaviour),
                     }
                     for behaviour in runtime.engine.behaviours.values()
                 ],
@@ -166,6 +183,12 @@ def async_setup(hass: HomeAssistant) -> None:
                         "description": record.description,
                         "created_at": record.created_at,
                         "hits": record.hits,
+                        "source": record.source,
+                        "origin": (
+                            record.demo.get("occurrences_at_creation")
+                            if record.demo.get("kind") == "pattern"
+                            else None
+                        ),
                         **automation_state(hass, record.id),
                     }
                     for record in runtime.native_automations
@@ -921,6 +944,48 @@ def async_setup(hass: HomeAssistant) -> None:
 
     @websocket_api.websocket_command(
         {
+            "type": "phil9000/learned_create",
+            vol.Required(ATTR_BEHAVIOUR_ID): str,
+            # A name typed by the user on the card beats the pattern's name.
+            vol.Optional("name"): vol.All(str, vol.Length(min=1, max=120)),
+        }
+    )
+    @websocket_api.async_response
+    async def handle_learned_create(
+        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+    ) -> None:
+        """The gate for a learned candidate: create its native automation (Phase 3).
+
+        Same chain as every other proposal — deterministic compile, the
+        household whitelist, HA's own validator, the writer — after which
+        Home Assistant runs it and the registry row (with the pattern kept
+        as evidence) replaces the engine row. Shared with the confirm
+        service through ``runtime.async_confirm_to_native``.
+        """
+        if (runtime := _require(hass, connection, msg, admin=True)) is None:
+            return
+        from custom_components.phil9000.automation_writer import async_lookup_entity_id
+
+        name = str(msg.get("name") or "").strip()[:120] or None
+        try:
+            record = await runtime.async_confirm_to_native(hass, msg[ATTR_BEHAVIOUR_ID], name=name)
+        except ValueError as err:
+            # LearnedCreateError (cannot compile / refused) and the
+            # unknown-id error both carry a presentable message.
+            connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
+            return
+        _LOGGER.info("Learned behaviour %r created natively", record.name)
+        connection.send_result(
+            msg["id"],
+            {
+                "behaviour_id": record.id,
+                "automation_id": record.id,
+                "entity_id": async_lookup_entity_id(hass, record.id),
+            },
+        )
+
+    @websocket_api.websocket_command(
+        {
             "type": "phil9000/refine_behaviour",
             vol.Required("behaviour_id"): str,
             vol.Required("message"): vol.All(str, vol.Length(min=1, max=500)),
@@ -1006,6 +1071,7 @@ def async_setup(hass: HomeAssistant) -> None:
         handle_record_save,
         handle_native_delete,
         handle_native_set_enabled,
+        handle_learned_create,
         handle_refine_behaviour,
         handle_subscribe_recording,
     ):

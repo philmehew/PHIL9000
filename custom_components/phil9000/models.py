@@ -215,6 +215,11 @@ class NativeAutomationRecord:
     # (counted from the automation_triggered bus events, so it only knows
     # what happened while HA was watching).
     hits: int = 0
+    # Where the automation came from: "recorded" (taught by demonstration),
+    # "learned" (a nightly candidate the user created) or "converted" (a
+    # pre-migration engine behaviour converted in Phase 4). The panel tabs
+    # split on it; rows written before the field exist read as recorded.
+    source: str = "recorded"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -226,6 +231,7 @@ class NativeAutomationRecord:
             "demo": self.demo,
             "created_at": self.created_at,
             "hits": self.hits,
+            "source": self.source,
         }
 
     @classmethod
@@ -240,4 +246,5 @@ class NativeAutomationRecord:
             demo=dict(data.get("demo") or {}),
             created_at=data.get("created_at"),
             hits=int(data.get("hits") or 0),
+            source=str(data.get("source") or "recorded"),
         )

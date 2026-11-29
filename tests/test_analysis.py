@@ -37,6 +37,7 @@ from tests.helpers import (
     KITCHEN,
     OFFICE,
     capture_calls,
+    native_env,
     reload_behaviours,
     seed_behaviours,
     setup_entry,
@@ -844,3 +845,74 @@ async def test_analysis_refuses_when_ai_is_disabled(hass: HomeAssistant) -> None
         )
     with pytest.raises(AnalysisUnavailableError, match="AI is disabled"):
         await async_run_recording_pass(hass, entry, runtime, agent_call=FakeAgent())
+
+
+async def test_nightly_respects_created_learned_rows_and_drops_hallucinations(
+    hass: HomeAssistant, tmp_path
+) -> None:
+    """Phase 3 nightly: created learned patterns are known, invented entities drop.
+
+    The reply restates a pattern that already became a native automation and
+    proposes one using an entity the household never observed. The parser
+    must drop both (analysis log shows why), and the created pattern must
+    appear in the prompt's "known" list so the model itself avoids it.
+    """
+    from pathlib import Path
+
+    from custom_components.phil9000.analyser import behaviour_signature
+    from custom_components.phil9000.models import Behaviour, BehaviourStep, NativeAutomationRecord
+    from custom_components.phil9000.yaml_store import NativeAutomationStore
+
+    # Own config dir: the default testing_config is shared across tests.
+    native_env(hass, tmp_path)
+
+    created = Behaviour(
+        id="llm-created1",
+        name="Evening handoff",
+        description="Office off then kitchen on in the evening.",
+        steps=[
+            BehaviourStep(OFFICE, "off"),
+            BehaviourStep(KITCHEN, "on", max_gap_seconds=240),
+        ],
+        status=BehaviourStatus.CONFIRMED,
+    )
+    NativeAutomationStore(Path(hass.config.path("phil9000", "native_automations.yaml"))).save(
+        [
+            NativeAutomationRecord(
+                id=created.id,
+                name=created.name,
+                demo={
+                    "kind": "pattern",
+                    "pattern": created.to_dict(),
+                    "signature": behaviour_signature(created),
+                },
+                source="learned",
+            )
+        ]
+    )
+
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    duplicate = dict(PROPOSAL)
+    hallucinated = {
+        "name": "Hallway ping",
+        "description": "Something with a lamp nobody observes.",
+        "steps": [
+            {"entity_id": OFFICE, "to_state": "off"},
+            {"entity_id": "light.hallway", "to_state": "on"},
+        ],
+    }
+    agent = FakeAgent(json.dumps({"updates": [], "new": [duplicate, hallucinated]}))
+
+    summary = await async_run_analysis(
+        hass, entry, runtime, history_provider=_fake_history, agent_call=agent
+    )
+    await hass.async_block_till_done()
+
+    assert summary == {"refined": [], "new": []}
+    assert "llm-created1" in agent.calls[0][1]  # the prompt knows it
+    log_text = " ".join(str(entry["message"]) for entry in runtime.analysis_log)
+    assert "duplicates" in log_text
+    assert "light.hallway" in log_text
+    # nothing new was ingested (legacy seed rows, if any, are not ours here)
+    assert [b.id for b in reload_behaviours(hass) if b.id.startswith("llm-")] == []

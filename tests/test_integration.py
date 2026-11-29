@@ -14,7 +14,9 @@ import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.setup import async_setup_component
 
+from custom_components.phil9000.automation_writer import automation_state
 from custom_components.phil9000.const import (
     ATTR_ACTIONS,
     ATTR_BEHAVIOUR_ID,
@@ -46,8 +48,11 @@ from tests.helpers import (
     capture_events,
     fire_evening,
     flush_saves,
+    native_env,
+    native_rows,
     reload_behaviours,
     seed_behaviours,
+    set_state,
     setup_entry,
 )
 
@@ -181,19 +186,52 @@ async def test_candidate_nudges_once_and_never_fires(hass: HomeAssistant) -> Non
 # -- confirm / dismiss services ----------------------------------------------
 
 
-async def test_confirm_service_promotes_candidate_and_later_detection_acts(
-    hass: HomeAssistant,
-) -> None:
+async def test_confirm_service_creates_native_automation(hass: HomeAssistant, tmp_path) -> None:
+    """Phase 3 parity: confirming a candidate creates a native automation.
+
+    The engine row is gone (behaviours.yaml empties), the registry gains a
+    ``learned`` row carrying the pattern as evidence, Home Assistant builds
+    the automation — and a real state-machine sequence runs it, bumping the
+    panel's hit counter. No ``phil9000_behaviour_detected`` event: HA traces
+    replace the engine's evidence.
+    """
     actions = capture_calls(hass, ACTION_DOMAIN, ACTION_SERVICE)
     capture_calls(hass, "notify", "send_message")
-    behaviour = end_of_work_day(status=BehaviourStatus.CANDIDATE)
+    behaviour = Behaviour(
+        id="end_of_work_day",
+        name="End of work day",
+        description="Office off, then kitchen on shortly after.",
+        steps=[
+            BehaviourStep(OFFICE, "off"),
+            BehaviourStep(KITCHEN, "on", max_gap_seconds=300),
+        ],
+        status=BehaviourStatus.CANDIDATE,
+    )
     behaviour.actions = [BehaviourAction(ACTION_DOMAIN, ACTION_SERVICE, ACTION_TARGET, {})]
+    native_env(hass, tmp_path)
+    assert await async_setup_component(hass, "automation", {"automation": []})
+    await hass.async_block_till_done()
     seed_behaviours(hass, behaviour)
     detections = capture_events(hass, EVENT_BEHAVIOUR_DETECTED)
 
     await setup_entry(hass, options={OPTION_NOTIFY_ENTITY: "notify.mobile_phone"})
-    await fire_evening(hass, day=23)  # Monday: candidate sighting, nothing fires
+    # The pattern's entities exist so the exact-id subscription expands to
+    # them (the whitelist the compiled automation is checked against). The
+    # action target must exist too: HA resolves automation targets through
+    # the state machine and skips calls to unknown entities.
+    set_state(hass, OFFICE, "on")
+    set_state(hass, KITCHEN, "off")
+    set_state(hass, ACTION_TARGET, "off")
+    await hass.async_block_till_done()
+
+    # A sighting before confirming: the engine still tallies candidates.
+    set_state(hass, OFFICE, "off")
+    await hass.async_block_till_done()
+    set_state(hass, KITCHEN, "on")
+    await hass.async_block_till_done()
     assert detections == []
+    await flush_saves(hass)
+    assert reload_behaviours(hass)[0].occurrences == 1
 
     await hass.services.async_call(
         DOMAIN,
@@ -201,13 +239,30 @@ async def test_confirm_service_promotes_candidate_and_later_detection_acts(
         {ATTR_BEHAVIOUR_ID: "end_of_work_day"},
         blocking=True,
     )
-    assert reload_behaviours(hass)[0].status is BehaviourStatus.CONFIRMED
+    assert reload_behaviours(hass) == []  # the engine row left for HA
+    rows = native_rows(hass)
+    assert len(rows) == 1
+    assert rows[0].id == "end_of_work_day"
+    assert rows[0].source == "learned"
+    assert rows[0].demo["kind"] == "pattern"
+    assert rows[0].demo["occurrences_at_creation"] == 1
+    ha_state = automation_state(hass, "end_of_work_day")
+    assert ha_state["missing"] is False
+    assert ha_state["enabled"] is True
 
-    await fire_evening(hass, day=24)  # Tuesday: now confirmed → event + action
-    assert len(detections) == 1
-    assert len(actions) == 1
-    await flush_saves(hass)  # occurrence bumps persist on a debounce
-    assert reload_behaviours(hass)[0].occurrences == 2
+    # Reset, then replay through the real state machine.
+    set_state(hass, KITCHEN, "off")
+    await hass.async_block_till_done()
+    set_state(hass, OFFICE, "on")
+    await hass.async_block_till_done()
+    set_state(hass, OFFICE, "off")
+    await hass.async_block_till_done()
+    set_state(hass, KITCHEN, "on")
+    await hass.async_block_till_done()
+
+    assert len(actions) == 1  # HA ran the compiled automation
+    assert detections == []  # the engine no longer participates
+    assert native_rows(hass)[0].hits == 1
 
 
 async def test_dismiss_service_stops_events_and_nudges(hass: HomeAssistant) -> None:

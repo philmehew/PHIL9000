@@ -346,14 +346,40 @@ def _apply_update(target: Behaviour, revised: Behaviour) -> None:
         target.description = revised.description
 
 
-def parse_analysis_reply(text: str, existing: list[Behaviour] | None = None) -> AnalysisResult:
+def _unobserved_entities(behaviour: Behaviour, allowed_entities: set[str] | None) -> list[str]:
+    """Step entities outside the household's observed set (hallucinations).
+
+    The Recorded whitelist (automation_validate) refused entities nobody
+    ever demonstrated; the nightly parser deserves the same guard — until
+    now its only entity check was shape, so a model inventing
+    ``light.hallway`` could mint a candidate for a device that does not
+    exist. ``None`` disables the check (legacy callers, tests).
+    """
+    if allowed_entities is None:
+        return []
+    return sorted(
+        {step.entity_id for step in behaviour.steps if step.entity_id not in allowed_entities}
+    )
+
+
+def parse_analysis_reply(
+    text: str,
+    existing: list[Behaviour] | None = None,
+    allowed_entities: set[str] | None = None,
+) -> AnalysisResult:
     """Turn an LLM reply into refined candidates and validated new ones.
 
     Guardrails: updates may only touch CANDIDATE behaviours (confirmed and
     dismissed are hard-fixed), refined definitions may not collide with any
-    other behaviour's signature, and new proposals are validated exactly like
-    before. A legacy plain-array reply is treated as new-only. Malformed
-    replies yield an empty result.
+    other behaviour's signature, every proposed step entity must be in
+    ``allowed_entities`` (the observed set — see _unobserved_entities), and
+    new proposals are validated exactly like before. A legacy plain-array
+    reply is treated as new-only. Malformed replies yield an empty result.
+
+    ``existing`` may include pseudo-behaviours rebuilt from created learned
+    automations (status CONFIRMED): the nightly then treats those patterns
+    as known — never updated, never re-proposed — even though they left
+    the engine for Home Assistant.
     """
     payload = extract_reply_json(text)
     if isinstance(payload, list):
@@ -368,6 +394,7 @@ def parse_analysis_reply(text: str, existing: list[Behaviour] | None = None) -> 
     existing = existing or []
     by_id = {b.id: b for b in existing}
     seen = {behaviour_signature(b) for b in existing}
+    dropped: list[tuple[str, str]] = []
 
     refined: list[Behaviour] = []
     for item in payload.get("updates") or []:
@@ -379,6 +406,15 @@ def parse_analysis_reply(text: str, existing: list[Behaviour] | None = None) -> 
         revised = _to_behaviour(item)
         if revised is None:
             continue
+        ghost = _unobserved_entities(revised, allowed_entities)
+        if ghost:
+            dropped.append(
+                (
+                    revised.name or target.name,
+                    f"update refused: {', '.join(ghost)} is not in the household data",
+                )
+            )
+            continue
         revised_sig = behaviour_signature(revised)
         if revised_sig != behaviour_signature(target) and revised_sig in seen:
             continue  # the refinement would collide with another behaviour
@@ -389,7 +425,6 @@ def parse_analysis_reply(text: str, existing: list[Behaviour] | None = None) -> 
             break
 
     proposals: list[Behaviour] = []
-    dropped: list[tuple[str, str]] = []
     dismissed_steps = {
         tuple((s.entity_id, s.to_state) for s in b.steps): b.name
         for b in existing
@@ -406,6 +441,12 @@ def parse_analysis_reply(text: str, existing: list[Behaviour] | None = None) -> 
         behaviour = _to_behaviour(item)
         if behaviour is None:
             dropped.append((name, "did not validate (bad entity ids, states or fields)"))
+            continue
+        ghost = _unobserved_entities(behaviour, allowed_entities)
+        if ghost:
+            dropped.append(
+                (name, f"uses {', '.join(ghost)}, which is not observed nor in the history")
+            )
             continue
         step_key = tuple((s.entity_id, s.to_state) for s in behaviour.steps)
         if step_key in dismissed_steps:

@@ -17,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from . import analysis, notifier, websocket_api
+from . import analysis, learned, notifier, websocket_api
 from .activity import is_feed_noise
 from .const import (
     ANALYSIS_LOG_FILE,
@@ -153,11 +153,40 @@ class Phil9000Runtime:
             raise ValueError(f"unknown behaviour id {behaviour_id!r}")
         return behaviour
 
+    async def async_confirm_to_native(
+        self, hass: HomeAssistant, behaviour_id: str, name: str | None = None
+    ) -> NativeAutomationRecord:
+        """Confirm a candidate by CREATING its native automation (Phase 3).
+
+        The single gate both the panel's Create button and the confirm
+        service go through: compile → validate → write in HA (learned.py).
+        The engine row is removed by the create path; a demonstration
+        session holding this proposal completes and clears, exactly as an
+        old-style confirmation used to.
+        """
+        behaviour = self.require_behaviour(behaviour_id)
+        record = await learned.async_create_from_behaviour(hass, self, behaviour, name=name)
+        if behaviour_id == self.recording.proposal_id and self.recording.mode is not None:
+            self.recording.clear()
+            await self.async_persist_recording(hass)
+            self.push_recording()
+        return record
+
     async def async_set_status(
         self, hass: HomeAssistant, behaviour_id: str, status: BehaviourStatus
     ) -> Behaviour:
-        """Set a behaviour's status (idempotent) and persist immediately."""
+        """Set a behaviour's status (idempotent) and persist immediately.
+
+        Confirming a CANDIDATE no longer flips a flag: learned parity makes
+        confirmation mean "create the Home Assistant automation" (Phase 3
+        of the native migration), so it routes to ``async_confirm_to_native``
+        and the engine row goes away. Legacy rows already CONFIRMED keep
+        their plain status handling until Phase 4 converts them.
+        """
         behaviour = self.require_behaviour(behaviour_id)
+        if status is BehaviourStatus.CONFIRMED and behaviour.status is BehaviourStatus.CANDIDATE:
+            await self.async_confirm_to_native(hass, behaviour_id)
+            return behaviour
         if behaviour.status is not status:
             behaviour.status = status
             await _async_save(hass, self)
@@ -866,12 +895,26 @@ def _status_service_handler(hass: HomeAssistant, entry: ConfigEntry, status: Beh
         behaviour_id = call.data[ATTR_BEHAVIOUR_ID]
         try:
             behaviour = await runtime.async_set_status(hass, behaviour_id, status)
+        except learned.LearnedCreateError as err:
+            # Confirming a candidate that cannot become an automation: the
+            # reason is the message (compile refusal / validation drop).
+            raise ServiceValidationError(str(err)) from err
         except ValueError as err:
             raise ServiceValidationError(
                 f"Unknown behaviour id {behaviour_id!r}. Behaviour ids are listed "
                 f"in {hass.config.path(CONFIG_DIR, BEHAVIOURS_FILE)}."
             ) from err
-        _LOGGER.info("Behaviour %r is now %s", behaviour.name, behaviour.status.value)
+        if (
+            status is BehaviourStatus.CONFIRMED
+            and behaviour.status is not BehaviourStatus.CONFIRMED
+        ):
+            # The candidate became a native automation (Phase 3): its row is
+            # gone from the engine — worth saying so in the log.
+            _LOGGER.info(
+                "Behaviour %r confirmed: created its Home Assistant automation", behaviour.name
+            )
+        else:
+            _LOGGER.info("Behaviour %r is now %s", behaviour.name, behaviour.status.value)
 
     return handle
 

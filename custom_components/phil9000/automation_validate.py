@@ -38,6 +38,13 @@ _WEEKDAY_STRINGS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _MAX_TRIGGERS = 50
 _MAX_ACTIONS = 100
 _STATE_IN_TEMPLATE_RE = re.compile(r"states?\(\s*'([a-z0-9_]+\.[a-z0-9_]+)'\s*\)")
+# ``states['sensor.x'].last_changed`` — the subscript form the pattern
+# compiler emits (and models write): the attribute access needs it, so the
+# whitelist scan must know the shape or a hallucinated entity would slip
+# through the template check.
+_STATE_SUBSCRIPT_RE = re.compile(r"states\[\s*'([a-z0-9_]+\.[a-z0-9_]+)'\s*\]")
+# ``state_attr('sensor.x', 'attr')``: one entity id, one attribute name.
+_STATE_ATTR_RE = re.compile(r"state_attr\(\s*'([a-z0-9_]+\.[a-z0-9_]+)'")
 # `trigger.to_state == 'paused'` (without `.state`) compares a State object to
 # a string: HA's State has no string __eq__, so it is ALWAYS false and the
 # branch is silently dead. Models copy this from half-correct docs — refuse it
@@ -145,6 +152,8 @@ def automation_entities(config: dict[str, Any]) -> set[str]:
                 visit(item)
         elif isinstance(node, str):
             found.update(_STATE_IN_TEMPLATE_RE.findall(node))
+            found.update(_STATE_SUBSCRIPT_RE.findall(node))
+            found.update(_STATE_ATTR_RE.findall(node))
         return
 
     visit(config)
@@ -287,7 +296,11 @@ def _check_node(
                 f"{path}: trigger.to_state is an object — compare "
                 "trigger.to_state.state == '...' (a bare comparison is always false)"
             )
-        for entity in _STATE_IN_TEMPLATE_RE.findall(value):
+        for entity in (
+            _STATE_IN_TEMPLATE_RE.findall(value)
+            + _STATE_SUBSCRIPT_RE.findall(value)
+            + _STATE_ATTR_RE.findall(value)
+        ):
             if entity not in allowed_entities:
                 report.errors.append(
                     f"{path}: template references {entity}, which was never "

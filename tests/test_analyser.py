@@ -557,3 +557,86 @@ def test_prompt_explains_event_entities():
 
     assert "event.*" in PROMPT_TEMPLATE
     assert "pressed" in PROMPT_TEMPLATE
+
+
+# -- observed-entity guardrail (Phase 3 parity with the Recorded whitelist) ----
+
+
+def _new_reply(steps: list[dict], name: str = "Evening handoff") -> str:
+    return json.dumps(
+        {
+            "updates": [],
+            "new": [{"name": name, "description": "handoff", "steps": steps}],
+        }
+    )
+
+
+_TWO_STEPS = [
+    {"entity_id": OFFICE, "to_state": "off"},
+    {"entity_id": KITCHEN, "to_state": "on", "max_gap_seconds": 120},
+]
+
+
+def test_unobserved_entity_drops_new_proposal():
+    reply = _new_reply(
+        [{"entity_id": OFFICE, "to_state": "off"}, {"entity_id": "light.hallway", "to_state": "on"}]
+    )
+    result = parse_analysis_reply(reply, [], allowed_entities={OFFICE, KITCHEN})
+
+    assert result.new == []
+    assert result.dropped == [
+        ("Evening handoff", "uses light.hallway, which is not observed nor in the history")
+    ]
+
+
+def test_observed_steps_pass_the_guardrail():
+    result = parse_analysis_reply(_new_reply(_TWO_STEPS), [], allowed_entities={OFFICE, KITCHEN})
+    assert len(result.new) == 1
+    assert result.new[0].steps[1].entity_id == KITCHEN
+
+
+def test_guardrail_disabled_without_an_allowed_set():
+    # Legacy callers (and unit-level parser tests) keep working unchanged.
+    result = parse_analysis_reply(_new_reply(_TWO_STEPS), [])
+    assert len(result.new) == 1
+
+
+def test_update_introducing_unobserved_entity_is_refused():
+    candidate = _candidate()
+    reply = _update_reply(candidate.id)
+    payload = json.loads(reply)
+    payload["updates"][0]["steps"][1]["entity_id"] = "light.hallway"
+    result = parse_analysis_reply(
+        json.dumps(payload), [candidate], allowed_entities={OFFICE, KITCHEN}
+    )
+
+    assert result.refined == []
+    assert candidate.steps[1].entity_id == KITCHEN  # left alone
+    assert result.dropped and "update refused" in result.dropped[0][1]
+
+
+def test_created_learned_pattern_is_not_reproposed():
+    # A row rebuilt from a created native automation (demo pattern, status
+    # CONFIRMED): the nightly must neither update it nor re-propose it.
+    created = end_of_work_day(status=BehaviourStatus.CONFIRMED)
+    created.id = "llm-abc12345"
+    reply = json.dumps(
+        {
+            "updates": [],
+            "new": [
+                {
+                    "name": "Evening handoff redux",
+                    "description": "same pattern, invented name",
+                    "steps": _TWO_STEPS[:1]
+                    + [{"entity_id": KITCHEN, "to_state": "on", "max_gap_seconds": 300}],
+                    "weekdays": [1, 2, 3, 4, 5],
+                    "time_start": "16:00",
+                    "time_end": "19:00",
+                }
+            ],
+        }
+    )
+    result = parse_analysis_reply(reply, [created])
+
+    assert result.new == []
+    assert result.dropped and "duplicates" in result.dropped[0][1]
