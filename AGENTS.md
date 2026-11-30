@@ -147,3 +147,14 @@ External reviews keep re-suggesting these consolidations. They are
   HA's handler idiom, one `if ... is None: return` per handler; collapsing
   it would hide the error response behind indirection for zero real
   duplication. (declined in reviews #2 and #5)
+
+Accepted residuals (known, deliberate — same no-re-flag rule):
+
+- **The stopped-runtime write-freeze covers PHIL9000's own stores only.**
+  `automation_writer.py` writes Home Assistant's `automations.yaml`
+  directly (shared file, HA's durability rules), so a legacy-conversion
+  task cancelled past its last await could in principle still land one
+  HA write after unload. The window is far narrower than the frozen
+  runtime stores (where all learned data lives), the conversion runs once
+  at startup, and the item write is atomic — accepted. (noted in the
+  post-#6 audit)
