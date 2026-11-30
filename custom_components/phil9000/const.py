@@ -180,7 +180,14 @@ DESCRIPTION_LIMIT = 500
 
 def truncate_name(text: str) -> str:
     """Strip and cap a display name. Use everywhere — the [:120] literal
-    must appear only here, so a future edit cannot drift it (review #7, rule 3)."""
+    must appear only here, so a future edit cannot drift it (review #7, rule 3).
+
+    Behaviour note (review #7 verification): some former call sites truncated
+    without stripping first (pattern_native title/message, analyser name);
+    consolidating through this helper added .strip() at those sites. Display
+    strings should never carry leading/trailing whitespace, so the change is
+    deliberate — flagged here per rule 5.
+    """
     return text.strip()[:NAME_LIMIT]
 
 
@@ -196,6 +203,11 @@ REPLY_HEAD_LIMIT = 160
 # The stand-in action a placeholder automation calls until the user refines
 # it into real ones; the validator tolerates the service not existing.
 PLACEHOLDER_SERVICE = "persistent_notification.create"
+
+# How much of a summarise_automation() join is kept as a fallback description
+# when the proposal carries none (the one truncation literal outside the
+# truncate_* helpers — named so it is never a naked number in review).
+SUMMARY_FALLBACK_LIMIT = 300
 
 # When the nightly analysis runs (household-local time).
 NIGHTLY_HOUR = 3

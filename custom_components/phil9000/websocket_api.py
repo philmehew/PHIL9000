@@ -31,6 +31,7 @@ from .const import (
     NOT_LOADED,
     OBSERVABLE_DOMAINS,
     OPTION_ANALYSIS_DAYS,
+    SUMMARY_FALLBACK_LIMIT,
     domain_label_parts,
     truncate_description,
     truncate_name,
@@ -135,8 +136,8 @@ def _send_native_gate_error(connection: ActiveConnection, msg_id: int, err: Exce
     Shared between set_status and learned_create so the two handlers
     cannot drift again.
     """
-    from homeassistant.components.websocket_api import (  # function-local: purity guard
-        ERR_NOT_FOUND,
+    from homeassistant.components.websocket_api import (  # module-level handlers
+        ERR_NOT_FOUND,  # can't see async_setup's local import
         ERR_NOT_SUPPORTED,
     )
 
@@ -828,7 +829,7 @@ def async_setup(hass: HomeAssistant) -> None:
                     name = suggest_native_name(config) or name
                 description = truncate_description(
                     str(session.proposal.get("description") or "").strip()
-                    or "; ".join(summarise_automation(config))[:300]
+                    or "; ".join(summarise_automation(config))[:SUMMARY_FALLBACK_LIMIT]
                 )
                 automation_id = str(session.proposal.get("automation_id") or "")
                 if not automation_id:
