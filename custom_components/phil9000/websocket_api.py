@@ -8,10 +8,11 @@ config-entry reloads are transparent to connected clients.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from . import analysis
-from .activity import DEFAULT_LIMIT, merge_event_history
+from .activity import DEFAULT_LIMIT, eligible_ring_rows, merge_event_history
 from .analyser import DEFAULT_LOOKBACK_DAYS
 from .authoring import AUTHORED_FALLBACK
 from .automation_validate import build_allowed_entities, ha_service_exists
@@ -38,7 +39,7 @@ from .const import (
     truncate_name,
 )
 from .learned import LearnedCreateError
-from .models import Behaviour, BehaviourStatus, ensure_utc
+from .models import Behaviour, BehaviourStatus
 from .recording import (
     BEHAVIOUR_ID_PREFIX,
     direct_native_automation,
@@ -68,28 +69,46 @@ def _event_feed(runtime: Phil9000Runtime) -> list[dict[str, Any]]:
 
     Filtered at read time, not write time, so muting a chatty event entity
     (a Frigate camera's motion events, say) also hides the history it left
-    behind, exactly like a muted state entity.
+    behind, exactly like a muted state entity. The filter itself is shared
+    with the analysis digest (activity.eligible_ring_rows) — two copies of
+    "eligible ring rows" had already drifted (review #8 F9).
     """
     from datetime import UTC, datetime, timedelta  # function-local: purity guard
 
     cutoff = datetime.now(UTC) - timedelta(hours=analysis.ACTIVITY_LOOKBACK_HOURS)
-    rows: list[dict[str, Any]] = []
-    for row in runtime.event_rows:
-        entity_id = row.get("entity_id")
-        if not isinstance(entity_id, str):
-            continue
-        if not runtime.subscriptions.matches(entity_id, runtime.is_noise):
-            continue
-        try:
-            # ensure_utc: a hand-edited events_ring.yaml may carry naive
-            # timestamps — treat them as UTC rather than let an aware-vs-naive
-            # comparison raise TypeError and kill the handler.
-            if ensure_utc(datetime.fromisoformat(str(row.get("at")))) < cutoff:
-                continue
-        except (ValueError, TypeError):
-            continue
-        rows.append(row)
-    return rows
+    return eligible_ring_rows(
+        runtime.event_rows,
+        since=cutoff,
+        matches=lambda entity_id: runtime.subscriptions.matches(entity_id, runtime.is_noise),
+    )
+
+
+def _subscribe_live(
+    subscribers: list[Callable[[dict], None]], connection: ActiveConnection, msg_id: int
+) -> None:
+    """Shared bookkeeping for the three live feeds (review #8 F8).
+
+    Answer the subscribe, append one push callback to the runtime's
+    subscriber list, and remove it when the connection closes. Distinct
+    from the declined _entry_or_error item (reviews #2/#5): the _require
+    guard STAYS inline in every handler — only the identical push/
+    unsubscribe tail lives here.
+    """
+    from homeassistant.components import (  # module-level handlers can't see
+        websocket_api,  # async_setup's local import (same reason as F7 helper)
+    )
+
+    connection.send_result(msg_id)
+
+    def push(payload: dict) -> None:
+        connection.send_message(websocket_api.event_message(msg_id, payload))
+
+    def unsubscribe() -> None:
+        if push in subscribers:
+            subscribers.remove(push)
+
+    subscribers.append(push)
+    connection.subscriptions[msg_id] = unsubscribe
 
 
 def _preview(behaviour: Behaviour) -> dict[str, Any]:
@@ -364,17 +383,7 @@ def async_setup(hass: HomeAssistant) -> None:
         """Live activity feed: one message per observed state change."""
         if (runtime := _require(hass, connection, msg)) is None:
             return
-        connection.send_result(msg["id"])
-
-        def push(row: dict[str, Any]) -> None:
-            connection.send_message(websocket_api.event_message(msg["id"], row))
-
-        def unsubscribe() -> None:
-            if push in runtime.activity_subscribers:
-                runtime.activity_subscribers.remove(push)
-
-        runtime.activity_subscribers.append(push)
-        connection.subscriptions[msg["id"]] = unsubscribe
+        _subscribe_live(runtime.activity_subscribers, connection, msg["id"])
 
     @websocket_api.websocket_command({"type": "phil9000/analysis_log"})
     @websocket_api.async_response
@@ -402,17 +411,7 @@ def async_setup(hass: HomeAssistant) -> None:
         """Live analysis log: one message per run event (start, progress, result)."""
         if (runtime := _require(hass, connection, msg)) is None:
             return
-        connection.send_result(msg["id"])
-
-        def push(entry: dict[str, Any]) -> None:
-            connection.send_message(websocket_api.event_message(msg["id"], entry))
-
-        def unsubscribe() -> None:
-            if push in runtime.analysis_log_subscribers:
-                runtime.analysis_log_subscribers.remove(push)
-
-        runtime.analysis_log_subscribers.append(push)
-        connection.subscriptions[msg["id"]] = unsubscribe
+        _subscribe_live(runtime.analysis_log_subscribers, connection, msg["id"])
 
     @websocket_api.websocket_command({"type": "phil9000/run_analysis"})
     @websocket_api.async_response
@@ -1161,17 +1160,7 @@ def async_setup(hass: HomeAssistant) -> None:
         """Live recording session: one full snapshot per change."""
         if (runtime := _require(hass, connection, msg)) is None:
             return
-        connection.send_result(msg["id"])
-
-        def push(session: dict[str, Any]) -> None:
-            connection.send_message(websocket_api.event_message(msg["id"], session))
-
-        def unsubscribe() -> None:
-            if push in runtime.recording_subscribers:
-                runtime.recording_subscribers.remove(push)
-
-        runtime.recording_subscribers.append(push)
-        connection.subscriptions[msg["id"]] = unsubscribe
+        _subscribe_live(runtime.recording_subscribers, connection, msg["id"])
 
     for handler in (
         handle_behaviours,

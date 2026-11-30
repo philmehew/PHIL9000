@@ -79,6 +79,45 @@ def merge_event_history(
     return dedupe_activity(merged, limit)
 
 
+def _ring_row_time(row: dict[str, Any]) -> datetime:
+    """Lenient ring timestamp: ensure_utc because a hand-edited
+    events_ring.yaml may carry naive timestamps — treat them as UTC
+    (models.ensure_utc) rather than let an aware-vs-naive comparison
+    raise TypeError. Raises ValueError/TypeError on unparseable rows;
+    callers filter via eligible_ring_rows, which absorbs them."""
+    return ensure_utc(datetime.fromisoformat(str(row.get("at"))))
+
+
+def eligible_ring_rows(
+    event_rows: list[dict[str, Any]],
+    since: datetime,
+    matches: Callable[[str], bool] = lambda entity_id: True,  # noqa: ARG005
+) -> list[dict[str, Any]]:
+    """Ring rows that are still observed and inside the window.
+
+    The ONE "eligible ring rows" filter, shared by the panel feed
+    (websocket_api._event_feed) and the analysis digest (ring_history) —
+    two implementations had already drifted (review #8 F9). Rows with a
+    missing/non-string entity, entities ``matches`` rejects (muted after
+    the fact), unparseable timestamps and rows before ``since`` are
+    skipped.
+    """
+    rows: list[dict[str, Any]] = []
+    for row in event_rows:
+        entity_id = row.get("entity_id")
+        if not isinstance(entity_id, str):
+            continue
+        if not matches(entity_id):
+            continue
+        try:
+            if _ring_row_time(row) < since:
+                continue
+        except (ValueError, TypeError):
+            continue
+        rows.append(row)
+    return rows
+
+
 def ring_history(
     event_rows: list[dict[str, Any]],
     since: datetime,
@@ -89,26 +128,16 @@ def ring_history(
     The same shape the recorder gives the analyser, so button and remote
     presses fold into the analysis digest exactly like state changes — the
     model gets to see "the user pressed the bedside button", which is the
-    loudest human signal a smart home produces. Rows before ``since`` or for
-    entities no longer observed (muted after the fact) are skipped.
+    loudest human signal a smart home produces. Eligibility is
+    eligible_ring_rows; this only reshapes the surviving rows.
     """
     history: dict[str, list[tuple[datetime, str]]] = {}
-    for row in event_rows:
-        entity_id = row.get("entity_id")
+    for row in eligible_ring_rows(event_rows, since, matches):
+        entity_id = str(row["entity_id"])  # eligible rows: entity is a str
         event_type = row.get("new_state")
-        if not isinstance(entity_id, str) or not isinstance(event_type, str):
+        if not isinstance(event_type, str):
             continue
-        if not matches(entity_id):
-            continue
-        try:
-            # ensure_utc: a hand-edited events_ring.yaml may carry naive
-            # timestamps — treat them as UTC (models.ensure_utc) rather than
-            # let an aware-vs-naive comparison raise TypeError.
-            at = ensure_utc(datetime.fromisoformat(str(row.get("at"))))
-        except (ValueError, TypeError):
-            continue
-        if at >= since:
-            history.setdefault(entity_id, []).append((at, event_type))
+        history.setdefault(entity_id, []).append((_ring_row_time(row), event_type))
     return history
 
 
