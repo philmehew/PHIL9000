@@ -184,7 +184,6 @@ async def async_commit_automation(
         id=automation_id,
         name=name,
         description=description,
-        config=item,
         demo=demo,
         created_at=created_at,
         hits=hits,

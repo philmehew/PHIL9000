@@ -656,14 +656,14 @@ def test_native_automation_store_roundtrip(tmp_path) -> None:  # noqa: ANN001
         id="rec-store01",
         name="Light sync",
         description="Light follows the TV",
-        config={"alias": "Light sync", "mode": "single"},
         demo={"triggers": [{"entity_id": "light.kitchen"}]},
         created_at="2026-11-29T10:00:00+00:00",
         hits=3,
     )
     store.save([record])
     loaded = store.load()
-    assert loaded[0].name == "Light sync" and loaded[0].config["alias"] == "Light sync"
+    assert loaded[0].name == "Light sync"
+    assert loaded[0].demo["triggers"][0]["entity_id"] == "light.kitchen"
     assert loaded[0].hits == 3
     loaded[0].description = "v2"
     assert store.load()[0].description == "Light follows the TV"  # detached copies

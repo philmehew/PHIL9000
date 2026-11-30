@@ -310,14 +310,15 @@ class NativeAutomationRecord:
     record is the panel's "description and shortcut" — demo evidence for
     future refines plus what the demonstration was.
 
-    The YAML dict is stored verbatim (the source of truth lives in HA's
-    automations.yaml); ``demo`` is the teaching evidence.
+    The YAML is deliberately NOT stored: the source of truth is HA's
+    automations.yaml, which refine reads live and the panel links to (rows
+    written before that rule still carry a ``config`` key — from_dict
+    ignores it). ``demo`` is the teaching evidence.
     """
 
     id: str
     name: str
     description: str = ""
-    config: dict[str, Any] = field(default_factory=dict)
     demo: dict[str, Any] = field(default_factory=dict)
     created_at: str | None = None
     # Times Home Assistant has run the automation since PHIL9000 created it
@@ -351,7 +352,6 @@ class NativeAutomationRecord:
             "id": self.id,
             "name": self.name,
             "description": self.description,
-            "config": self.config,
             "demo": self.demo,
             "created_at": self.created_at,
             "hits": self.hits,
@@ -367,11 +367,11 @@ class NativeAutomationRecord:
             id=data["id"],
             name=data["name"],
             description=data.get("description", ""),
-            # Deep copies, not shallow dict() ones: nested trigger/action dicts
+            # Deep copies, not shallow dict() ones: nested demo trigger dicts
             # must not alias the parsed YAML, or an in-place mutator (the
             # validator's normalisation, future fixes) would corrupt the
-            # stored record behind the loader's back.
-            config=copy.deepcopy(data.get("config") or {}),
+            # stored record behind the loader's back. The legacy ``config``
+            # key is simply ignored — HA's file is the truth now.
             demo=copy.deepcopy(data.get("demo") or {}),
             created_at=data.get("created_at"),
             hits=int(data.get("hits") or 0),

@@ -114,15 +114,15 @@ class TestModelRoundTrip:
             "type": "native",
             "id": "n1",
             "name": "n",
+            # Legacy config copy from before refactor 1.3: ignored on load.
             "config": {
                 "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.k"}}]
             },
             "demo": {"triggers": [{"entity_id": "binary_sensor.a"}]},
         }
         record = NativeAutomationRecord.from_dict(raw_row)
-        record.config["actions"][0]["target"]["entity_id"] = "light.mutated"
+        assert not hasattr(record, "config")
         record.demo["triggers"].append({"entity_id": "junk"})
-        assert raw_row["config"]["actions"][0]["target"]["entity_id"] == "light.k"
         assert len(raw_row["demo"]["triggers"]) == 1
 
 
