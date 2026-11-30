@@ -1231,6 +1231,44 @@ async def test_record_save_refuses_when_the_refined_row_is_gone(
     assert runtime.recording.proposal is not None
 
 
+async def test_record_save_refuses_after_the_demonstrated_trigger_is_cleared(
+    hass: HomeAssistant, hass_ws_client, tmp_path, monkeypatch
+) -> None:
+    """Review #8 F2 residual: clearing the trigger bucket AFTER staging
+    reaches the same empty-evidence guard — and the message must describe
+    that path too, not only the vanished-refinement-target one."""
+    from homeassistant.setup import async_setup_component
+
+    seed_behaviours(hass)
+    _native_env(hass, tmp_path)
+    assert await async_setup_component(hass, "automation", {"automation": []})
+    await hass.async_block_till_done()
+    await setup_entry(hass, data={CONF_ENTITIES: [OFFICE, "switch.desk"]})
+    capture_calls(hass, "switch", "turn_on")
+    agent = _FakeRecordAgent(NATIVE_REPLY)
+    monkeypatch.setattr(analysis, "async_call_agent", agent)
+    client = await hass_ws_client(hass)
+    assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True
+    await _recording_with_native_proposal(hass, client, 2, NATIVE_REPLY)
+    runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
+
+    (trigger,) = runtime.recording.triggers
+    out = await _send(
+        client,
+        10,
+        {"type": "phil9000/record_remove", "kind": "trigger", "item_id": trigger.item_id},
+    )
+    assert out["success"] is True, out
+
+    out = await _send(client, 11, {"type": "phil9000/record_save"})
+    assert out["success"] is False, out
+    message = out["error"]["message"]
+    assert "no demonstrated trigger" in message  # the cleared-bucket wording
+    assert "no longer exists" in message  # the vanished-row wording
+    # The proposal survives for an explicit discard either way.
+    assert runtime.recording.proposal is not None
+
+
 async def test_delete_behaviour_command(hass: HomeAssistant, hass_ws_client) -> None:
     """A real delete: engine + store, gone — no Dismiss/Reopen gymnastics."""
     seed_behaviours(hass, end_of_work_day())

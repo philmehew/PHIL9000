@@ -873,13 +873,17 @@ def async_setup(hass: HomeAssistant) -> None:
                 # silently strip the provenance and hide the automation from
                 # the nightly's reserved trigger keys (review #8 F2) — refuse
                 # instead. A fresh proposal always has its demonstrated
-                # triggers (the propose gate requires one), so this fires only
-                # when a revision's target is gone.
+                # triggers (the propose gate requires one), so this fires
+                # when a revision's target is gone OR when the user cleared
+                # the trigger bucket after staging (review #8 residual) —
+                # either way there is no evidence to create from, so one
+                # message states both facts and the same remedy.
                 connection.send_error(
                     msg["id"],
                     websocket_api.ERR_NOT_FOUND,
-                    "the automation this revision edits no longer exists — "
-                    "discard it and record a new demonstration",
+                    "the staged proposal has no demonstrated trigger and its "
+                    "automation no longer exists to revise — discard it and "
+                    "record a new demonstration",
                 )
                 return
             if existing is not None:
