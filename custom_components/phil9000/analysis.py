@@ -14,8 +14,6 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-import yaml
-
 from .agent import (
     _YAML_ONLY_RETRY,
     AgentCall,
@@ -38,6 +36,7 @@ from .history import ACTIVITY_LOOKBACK_HOURS, HistoryProvider, async_fetch_activ
 from .learned import allowed_entities_for as learned_allowed_entities_for
 from .models import Behaviour
 from .passes import async_run_analysis, async_run_native_refine, async_run_recording_pass
+from .yaml_store import dump_yaml_string
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -238,5 +237,5 @@ async def async_author_learned(
         "authored_by": authored_by,
         "config": config,
         "summary": summarise_automation(config),
-        "yaml": yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
+        "yaml": dump_yaml_string(config),
     }

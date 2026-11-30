@@ -23,6 +23,19 @@ _LOGGER = logging.getLogger(__name__)
 _SCHEMA_VERSION = 1
 
 
+# The one YAML shape for this integration's own dumps (refactor 3.5):
+# key order preserved, unicode literal. Both the string form (prompts and
+# panel previews) and the file form (every store) share it, so the two can
+# never disagree about what our YAML looks like.
+DUMP_OPTIONS: dict[str, Any] = {"sort_keys": False, "allow_unicode": True}
+
+
+def dump_yaml_string(obj: Any) -> str:
+    """Serialize to YAML text in the integration's shape (prompts, preview
+    cards) — the string sibling of :func:`atomic_yaml_dump` (3.5)."""
+    return yaml.safe_dump(obj, **DUMP_OPTIONS)
+
+
 def atomic_yaml_dump(path: Path, payload: Any) -> None:
     """Write ``payload`` as YAML without ever leaving a half-written file.
 
@@ -39,7 +52,7 @@ def atomic_yaml_dump(path: Path, payload: Any) -> None:
     fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            yaml.safe_dump(payload, fh, sort_keys=False, allow_unicode=True)
+            yaml.safe_dump(payload, fh, **DUMP_OPTIONS)
         os.replace(tmp, path)
     except BaseException:
         if os.path.exists(tmp):

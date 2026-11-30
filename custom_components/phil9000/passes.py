@@ -12,8 +12,6 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-import yaml
-
 from .activity import ring_history
 from .agent import (
     _YAML_ONLY_RETRY,
@@ -61,6 +59,7 @@ from .recording import RecordingSession, mint_id
 from .support import AGING_DISMISS_RUNS
 from .support import audit as run_support_audit
 from .support import created_feedback as run_created_feedback
+from .yaml_store import dump_yaml_string
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -125,7 +124,7 @@ def _staged_native_proposal(
         "description": truncate_description(description),
         "config": config,
         "summary": summarise_automation(config),
-        "yaml": yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
+        "yaml": dump_yaml_string(config),
     }
 
 

@@ -16,6 +16,7 @@ from typing import Any
 import yaml
 
 from .recording import RecordedItem, RecordingSession, state_to_action
+from .yaml_store import dump_yaml_string
 
 # -- prompt building ---------------------------------------------------------
 
@@ -155,7 +156,7 @@ def build_native_refine_prompt(
     for in-card refines, the current automations.yaml item for created ones.
     """
     return LLM_YAML_OUTPUT_RULE + RECORDED_REFINE_NATIVE.format(
-        current=yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
+        current=dump_yaml_string(config),
         message=message.strip(),
         allowed="\n".join(f"- {e}" for e in sorted(allowed_entities)) or "(none)",
     )

@@ -42,6 +42,7 @@ from .const import (
 from .learned import LearnedCreateError
 from .models import Behaviour, BehaviourStatus
 from .subscriptions import is_valid_entity_id
+from .yaml_store import dump_yaml_string
 
 if TYPE_CHECKING:
     from homeassistant.components.websocket_api import ActiveConnection
@@ -116,7 +117,6 @@ def _preview(behaviour: Behaviour) -> dict[str, Any]:
     run). A candidate with no draft yet — the normal pre-Propose state, or a
     hand-written row — says so in place of the Create button.
     """
-    import yaml  # function-local: purity guard
 
     if not behaviour.draft:
         return {
@@ -139,7 +139,7 @@ def _preview(behaviour: Behaviour) -> dict[str, Any]:
     return {
         "preview": summarise_automation(behaviour.draft)[:PREVIEW_LINES],
         "preview_notes": notes,
-        "preview_yaml": yaml.safe_dump(behaviour.draft, allow_unicode=True, sort_keys=False),
+        "preview_yaml": dump_yaml_string(behaviour.draft),
     }
 
 
