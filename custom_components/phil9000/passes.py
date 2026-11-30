@@ -1,9 +1,9 @@
-"""The LLM passes (split from analysis.py, refactor 2.1).
+"""The LLM passes (from analysis.py).
 
 The nightly analysis, the recording propose/refine pass and the native
 refine pass. Each: build the brief, negotiate with the agent, validate,
 stage under the recording command lock. The passes keep their differences
-explicit — shared helpers own only what is verbatim (Phase 3 consolidates).
+explicit — shared helpers own only what was verbatim.
 """
 
 from __future__ import annotations
@@ -74,8 +74,6 @@ async def async_notify(hass: HomeAssistant, entry: ConfigEntry, title: str, mess
     """Send via the configured notify entity, else a persistent notification.
 
     Never raises: notification failures must not hide detections or results.
-    (Moved from notifier.py — this pass is its only caller, folded in
-    refactor 1.7 at the Phase 2 split.)
     """
     notify_entity = entry.options.get(OPTION_NOTIFY_ENTITY)
     try:
@@ -114,7 +112,7 @@ def _staged_native_proposal(
     ``name_defaulted`` marks a name nobody chose (no model alias, nothing
     seeded from a prior stage). Create may derive a better name for those;
     an explicitly chosen name is never re-derived, even when it happens to
-    read like the placeholder (review #8 F5).
+    read like the placeholder.
     """
     return {
         "native": True,
@@ -136,13 +134,13 @@ async def _stage_under_command_lock(
     staged: dict[str, Any],
     proposal_id: str,
 ) -> None:
-    """Park one staged proposal on the recording session (refactor 3.1).
+    """Park one staged proposal on the recording session.
 
     One definition of the whole staging contract the proposal and refine
     passes share: under the recording command lock, re-check the
     structural baseline captured before the agent call (a capture while
     the model was thinking invalidates the stage), then set, touch and
-    persist. The persist runs INSIDE the lock (review #5 F2): the panel's
+    persist. The persist runs INSIDE the lock: the panel's
     own commands commit under the same lock, so nothing can mutate the
     session while this write serialises it.
     """
@@ -236,13 +234,13 @@ def _created_learned(runtime: Phil9000Runtime) -> list[Behaviour]:
     """
     rows: list[Behaviour] = []
     for record in runtime.native_automations:
-        demo = record.demo_dict  # the safe-read property (review #7, rule 2)
+        demo = record.demo_dict  # the safe-read property
         if demo.get("kind") != "pattern" or not isinstance(demo.get("pattern"), dict):
             continue
         try:
             behaviour = Behaviour.from_dict(demo["pattern"])
         except (KeyError, TypeError, ValueError):
-            # Review #4 (hm): a corrupt stored pattern must not count as
+            # A corrupt stored pattern must not count as
             # known — but say so, or the nightly silently forgets rows.
             _LOGGER.warning(
                 "PHIL9000 could not read the stored pattern for automation %r;"
@@ -582,7 +580,7 @@ async def async_run_recording_pass(
         # A model alias is a choice, even when it reads like the placeholder;
         # only a name nobody chose and nothing seeded leaves name_defaulted
         # set, and Create derives from that marker, not from the string
-        # (review #8 F5).
+        # .
         name_defaulted = not alias and not name
         name = alias or name or suggest_native_name(config) or RECORDED_ROUTINE_FALLBACK
         description = str(raw.get("description", "")).strip() or description
@@ -710,7 +708,7 @@ async def async_run_native_refine(
         # Park on the session — the live automation is never touched here:
         # only Create automation (record_save) applies the revision. The row
         # already carries its name; only one still wearing the placeholder
-        # may have a better one derived at Create (review #8 F5).
+        # may have a better one derived at Create.
         staged = _staged_native_proposal(
             automation_id=automation_id,
             name=record.name,

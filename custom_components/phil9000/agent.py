@@ -1,4 +1,4 @@
-"""The agent transport and capability layer (split from analysis.py, refactor 2.1).
+"""The agent transport and capability layer (from analysis.py).
 
 Conversation/ai_task dispatch, timeout, the YAML negotiation loop and the
 JSON-repair retry — everything that talks to the household LLM, plus the
@@ -309,7 +309,7 @@ DEFAULT_AGENT_LABEL = "the default conversation agent"
 def _pass_preamble(
     entry: ConfigEntry, *, use: str, agent_call: AgentCall | None = None
 ) -> tuple[str | None, AgentCall]:
-    """What every LLM pass needs before it can ask (refactor 3.2).
+    """What every LLM pass needs before it can ask.
 
     The AI master switch refused with the per-pass verb, the configured
     agent id (None means the default agent), and the injectable-call

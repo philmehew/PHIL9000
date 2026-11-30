@@ -2,6 +2,24 @@
 
 Pure Python — no Home Assistant imports. Everything is UI-agnostic data that
 can be serialised to/from YAML (see yaml_store.py).
+
+One term per concept, across code and prose:
+
+- **pattern** — the evidence shape (triggers, windows, dedup key);
+- **candidate** — a stored row awaiting review (``Behaviour`` whose status
+  is CANDIDATE);
+- **automation** — a created native row (``NativeAutomationRecord``) that
+  Home Assistant runs;
+- **proposal** — the draft parked on the recording session, waiting for
+  Create;
+- **origin** — recorded | learned | converted; persisted under the
+  ``source`` key (the key name is a stored-format fact, not vocabulary).
+
+Id shapes are likewise a persisted-format contract: a ``Behaviour`` id is a
+bare 12-char hex (minted in ``__post_init__``), while a demonstrated
+automation id is ``BEHAVIOUR_ID_PREFIX`` + 12-char hex — the "rec-" prefix
+doubles as legacy-origin detection on the panel. The two shapes stay
+distinct; never "unify" them.
 """
 
 from __future__ import annotations
@@ -30,9 +48,7 @@ def ensure_utc(value: datetime) -> datetime:
 def parse_weekdays(value: object) -> set[int]:
     """Dependable ISO weekday ids (Mon=1 … Sun=7) out of any loose list.
 
-    Review #5 F9: the 1<=day<=7 coercion was spelled four times (two store
-    loads, two LLM-reply parses) with three subtly different rules. This is
-    the one rule: ints pass (bools do not — True is secretly Monday and
+    One rule for the 1<=day<=7 coercion: ints pass (bools do not — True is secretly Monday and
     nobody means that), numeric strings pass (models quote "5"), floats and
     everything else are dropped. Out-of-range ids must be dropped, never
     clamped: a hand-edited 0 indexed "sun" off-by-one in the old compiler.
@@ -315,7 +331,7 @@ class NativeAutomationRecord:
     hits: int = 0
     # Where the automation came from: "recorded" (taught by demonstration),
     # "learned" (a nightly candidate the user created) or "converted" (a
-    # pre-migration engine behaviour converted in Phase 4). The panel tabs
+    # pre-migration engine behaviour converted at startup). The panel tabs
     # split on it; rows written before the field exist read as recorded.
     source: str = "recorded"
     # E6 created-row feedback: set by the nightly when a learned automation's
@@ -328,7 +344,7 @@ class NativeAutomationRecord:
     def demo_dict(self) -> dict[str, Any]:
         """The safe-read form of ``demo``: always a dict, never None.
 
-        The guard rule encoded in code (review #7, rule 2) — callers
+        The guard rule encoded in code — callers
         should use this instead of ``record.demo or {}`` so the
         empty-default invariant lives in exactly one place.
         """

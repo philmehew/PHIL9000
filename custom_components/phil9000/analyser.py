@@ -1,4 +1,4 @@
-"""LLM analyser helpers (Milestone 5 + refinement): summaries, prompts, parsing.
+"""LLM analyser helpers: summaries, prompts, parsing.
 
 Pure Python — no Home Assistant imports (guarded by tests/test_purity.py).
 The HA plumbing lives in the split modules: recorder reads in history.py,
@@ -262,7 +262,7 @@ def summarise_history(
             continue
         if constant:
             # Key by ISO date: "Fri" < "Mon" < "Sat" sorts the week
-            # alphabetically, not chronologically (review #5 F3). The "%a"
+            # alphabetically, not chronologically. The "%a"
             # label is display-only, attached when the day is rendered.
             latest_by_day: dict[str, tuple[datetime, str]] = {}
             for moment, state in all_events:
@@ -275,9 +275,8 @@ def summarise_history(
         for entity_id, all_events in prepared:
             events = all_events[-cap:]
             truncated = len(all_events) - len(events)
-            # ISO date keys so sorted() is chronological (review #5 F3: the
-            # old "Mon 2026-11-30" keys sorted Fri<Mon<Sat and scrambled the
-            # week the prompt promised was "in order"); the weekday name is
+            # ISO date keys so sorted() is chronological — non-ISO day keys
+            # sort alphabetically and scramble the week; the weekday name is
             # carried as a display label.
             by_day: dict[str, list[str]] = {}
             weekday: dict[str, str] = {}

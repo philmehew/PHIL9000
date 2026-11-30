@@ -229,9 +229,7 @@ def build_allowed_entities(
     edited or a live item being revised — an edit is legitimate precisely
     against what already exists).
 
-    Review #8 F6: this rule was hand-built at four sites (recording
-    propose, record_save, native refine, learned) and had already drifted
-    subtly between them. The gates differ only in WHICH taught sources they
+    The gates differ only in WHICH taught sources they
     pass, never in the rule. If a gate appears to need a different rule,
     add a parameter here — do not fork this function.
     """
@@ -244,7 +242,7 @@ def build_allowed_entities(
 
 
 def ha_service_exists(hass: Any) -> Any:  # Callable[[str, str], bool]
-    """The one adapter for the service-exists seam (review #8 F7).
+    """The one adapter for the service-exists seam.
 
     ``validate_native_automation`` takes the question "does HA offer this
     service" as a callable so tests run without a live HA; in production
@@ -394,11 +392,10 @@ def _check_node(
         and value.split(".", 1)[0] not in _NON_SERVICES
     ):
         if not is_valid_entity_id(value):
-            # Review #5 (hm): the old gate required the lowercase entity-id
-            # shape, so a hallucinated "Persistent_notification.Create" fell
-            # through with no check at all. Any domain.service-shaped value
-            # is judged here: HA's service names are lowercase, so a
-            # mixed-case spelling can never exist and is refused outright.
+            # Any domain.service-shaped value is judged here — a mixed-case
+            # hallucination like "Persistent_notification.Create" must not
+            # slip through: HA's service names are lowercase, so a mixed-case
+            # spelling can never exist and is refused outright.
             report.errors.append(f"{path}: service {value} is not a lower-case domain.service name")
             return
         domain, service = value.split(".", 1)

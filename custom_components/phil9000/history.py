@@ -1,4 +1,4 @@
-"""Recorder reads shared by the nightly pass and the activity feed (refactor 2.1).
+"""Recorder reads shared by the nightly pass and the activity feed.
 
 Significant-state fetches, entity spec expansion and the activity-page
 shape — the read side of history, with no LLM and no runtime state.

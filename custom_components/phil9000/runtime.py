@@ -1,4 +1,4 @@
-"""The per-config-entry runtime object (split from __init__.py, refactor 2.2).
+"""The per-config-entry runtime object (from __init__.py).
 
 Phil9000Runtime owns the loaded stores, the locks and the persistence
 methods. The lock-order invariant in the class docstring is load-bearing
@@ -47,9 +47,9 @@ class Phil9000Runtime:
     """Per-config-entry runtime state, stored in hass.data[DOMAIN]."""
 
     # The loaded rows (candidates + dismissed memory + any legacy row awaiting
-    # conversion), keyed by id. Phase 4 retired the detector; the live matcher
+    # conversion), keyed by id. The detector is retired; the live matcher
     # now lives in ``support`` as a history checker, so this is a plain row
-    # container (BehaviourRegistry was folded away in refactor 1.6).
+    # container.
     behaviours: dict[str, Behaviour]
     store: BehaviourStore
     subscriptions: Subscriptions
@@ -89,7 +89,7 @@ class Phil9000Runtime:
     event_rows: list[dict] = field(default_factory=list)
     event_store: EventRingStore | None = None
     # Background tasks this entry started (legacy conversion, nightly
-    # analysis). Review #5 F2: fire-and-forget tasks outlived the entry —
+    # analysis). Fire-and-forget tasks outlived the entry —
     # a nightly mid-run kept persisting against the popped runtime and
     # could land its write after the unload stop-flush, the data-loss
     # window. Tracked here so async_unload_entry cancels them FIRST.
@@ -104,7 +104,7 @@ class Phil9000Runtime:
     _save_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _native_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _recording_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
-    # The analysis log's own write lock (review #8 F4): a run's
+    # The analysis log's own write lock: a run's
     # finally-persist can otherwise interleave with the busy-skip persist
     # in async_run_analysis and land the older snapshot last — the exact
     # torn-snapshot bug the other store locks exist to stop.
@@ -151,7 +151,7 @@ class Phil9000Runtime:
         same files are rewritten by the next mutation. Callers hold their
         store's lock around this.
 
-        Review #6: task.cancel() cannot recall a coroutine that already
+        task.cancel() cannot recall a coroutine that already
         passed its last await, and executor jobs outlive the entry — so a
         save dispatched by a dying task could still land on top of what a
         reloaded entry writes. A stopped runtime is write-frozen; only the
@@ -191,7 +191,7 @@ class Phil9000Runtime:
         """Write the analysis log file under its own lock; a log write must
         never sink a run (shared guarded-save policy: _async_guarded_save).
         The lock is what keeps two overlapping persists (run finally +
-        busy-skip) from landing the older snapshot last (review #8 F4)."""
+        busy-skip) from landing the older snapshot last."""
         if self.analysis_log_store is None:
             return
         async with self._analysis_log_lock:
@@ -214,7 +214,7 @@ class Phil9000Runtime:
     async def async_confirm_to_native(
         self, hass: HomeAssistant, behaviour_id: str, name: str | None = None
     ) -> NativeAutomationRecord:
-        """Confirm a candidate by CREATING its native automation (Phase 3).
+        """Confirm a candidate by CREATING its native automation.
 
         The single gate both the panel's Create button and the confirm
         service go through: compile → validate → write in HA (learned.py).
@@ -235,7 +235,7 @@ class Phil9000Runtime:
     ) -> Behaviour:
         """Set a behaviour's status (idempotent) and persist immediately.
 
-        Since Phase 4 confirmation always means "create the Home Assistant
+        Confirmation always means "create the Home Assistant
         automation" (the engine runs nothing): a CANDIDATE goes through the
         create gate, and a legacy CONFIRMED row — one the startup conversion
         could not take — retries through the same gate. A dismissed pattern
@@ -375,7 +375,7 @@ class Phil9000Runtime:
         their whole read-modify-write tail, and by the LLM passes for
         STAGING ONLY — never across the model turn.
 
-        Lock ordering (review #8 F3): this lock is the OUTERMOST one. Its
+        Lock ordering: this lock is the OUTERMOST one. Its
         Create tail holds the commit helpers, which take the store locks
         beneath it — _writer_lock and _native_lock via
         async_commit_automation, then _save_lock and _recording_lock via
@@ -455,11 +455,9 @@ class Phil9000Runtime:
     def schedule_hits_save(self, hass: HomeAssistant) -> None:
         """Persist the hit counts soon, collapsed.
 
-         Review #4 F8: every automation_triggered used to read-modify-write
-         the whole native_automations.yaml (and the old engine's behaviours
-        .yaml before it) — a chatty presence automation turned the registry
-         file into a churn magnet. Counts bump in memory immediately; the
-         write joins the debounce, and unload (or this timer) lands it.
+        Counts bump in memory immediately and the write joins the
+        debounce (unload or this timer lands it): hit counting must never
+        read-modify-write the whole registry file per event.
         """
         if self._hits_save_pending:
             return

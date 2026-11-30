@@ -43,8 +43,7 @@ def decide_authoring_mode(llm_available: bool, requested: str | None) -> str:
     if requested == AUTHORED_DETERMINISTIC:
         return AUTHORED_DETERMINISTIC
     # "llm" (explicit or unset) means the same thing: LLM when one is
-    # genuinely available, deterministic otherwise. The explicit-llm branch
-    # used to be spelled twice for no difference (review #5 F10).
+    # genuinely available, deterministic otherwise.
     return AUTHORED_LLM if llm_available else AUTHORED_DETERMINISTIC
 
 

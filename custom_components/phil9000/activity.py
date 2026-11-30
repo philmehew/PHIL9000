@@ -97,7 +97,7 @@ def eligible_ring_rows(
 
     The ONE "eligible ring rows" filter, shared by the panel feed
     (websocket_api._event_feed) and the analysis digest (ring_history) —
-    two implementations had already drifted (review #8 F9). Rows with a
+    two implementations had already drifted. Rows with a
     missing/non-string entity, entities ``matches`` rejects (muted after
     the fact), unparseable timestamps and rows before ``since`` are
     skipped.

@@ -1,4 +1,4 @@
-"""Phase 4: hand surviving engine-run behaviours over to Home Assistant.
+"""Hand surviving engine-run behaviours over to Home Assistant at startup.
 
 The detection engine retired in this release: live events feed no
 behaviours, and what used to run — rows confirmed before the native
@@ -11,7 +11,7 @@ The rules are conservative — a conversion must never lose a working
 behaviour or sink setup:
 
 * **CONFIRMED rows (both ``rec-`` and ``llm-``)** go through the exact
-  Phase 3 create gate (compile → whitelist → HA validator → writer) with
+  the create gate (compile → whitelist → HA validator → writer) with
   ``source="converted"`` and the row's own ``created_at`` carried over.
 * **Candidates and dismissed rows stay put** — they never ran, and the
   nightly owns them.

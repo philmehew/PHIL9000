@@ -82,8 +82,8 @@ class Support:
 def _in_time_window(moment: time, start: time | None, end: time | None) -> bool:
     """True if ``moment`` is inside [start, end]; wraps midnight if start > end.
 
-    THE midnight rule for the integration (review #5 hm asked for one,
-    documented): a window whose start is after its end IS an overnight
+    THE midnight rule for the integration: a window whose start is after
+    its end IS an overnight
     window and matches across midnight (22:00–06:00 holds both 23:30 and
     02:00) — here in the audit, and in the compiled HA time condition,
     which follows Home Assistant's own reading of after/before pairs. The

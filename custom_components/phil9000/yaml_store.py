@@ -23,7 +23,7 @@ _LOGGER = logging.getLogger(__name__)
 _SCHEMA_VERSION = 1
 
 
-# The one YAML shape for this integration's own dumps (refactor 3.5):
+# The one YAML shape for this integration's own dumps:
 # key order preserved, unicode literal. Both the string form (prompts and
 # panel previews) and the file form (every store) share it, so the two can
 # never disagree about what our YAML looks like.
@@ -64,11 +64,11 @@ def _lenient_yaml_mapping(path: Path, label: str) -> dict[str, Any] | None:
     """Parse a lenient store file: any damage reads as None, never a raise.
 
     "Damage" is unreadable, unparseable, AND a hand-edited non-mapping root
-    — a bare list of rows is the classic hand edit. Review #5 F5: the old
-    (OSError, yaml.YAMLError) catch let ``raw.get`` raise AttributeError on
-    a list root, and a value-less ``events:`` key made the row filter raise
-    TypeError — both escaped and sank setup, breaking the promise these
-    stores make (a damaged file is an empty store, never a setup failure).
+    — a bare list of rows is the classic hand edit. The lenient catch is
+    deliberately broad: ``raw.get`` raises AttributeError on a list root and
+    a value-less ``events:`` key raises TypeError in the row filter. The
+    promise these stores make: a damaged file is an empty store, never a
+    setup failure.
     """
     if not path.exists():
         return None
@@ -77,7 +77,7 @@ def _lenient_yaml_mapping(path: Path, label: str) -> dict[str, Any] | None:
             raw: Any = yaml.safe_load(fh) or {}
     except (OSError, ValueError, yaml.YAMLError):
         # ValueError covers UnicodeDecodeError: a hand-saved binary file is
-        # damage like any other, not a setup crash (review #6).
+        # damage like any other, not a setup crash.
         _LOGGER.warning("PHIL9000 ignoring unreadable %s %s", label, path)
         return None
     if not isinstance(raw, dict):

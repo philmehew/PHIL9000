@@ -1,5 +1,5 @@
 """Observation ingest: event bus, device-trigger presses and fan-out
-(split from __init__.py, refactor 2.2).
+ (from __init__.py).
 
 Every live observation enters through one of the handlers here and flows
 to the feed, the event ring and the recording capture — all guarded
@@ -124,7 +124,7 @@ async def _handle_trigger_press(
     """Feed one device-trigger press (legacy remotes) into everything.
 
     The third ingest path, beside the state-changed and "event" bus
-    listeners — so it carries the same unload-window guard (review #8 F1):
+    listeners — so it carries the same unload-window guard:
     HA may fire an attached trigger while we are tearing down, and an
     unguarded press would re-capture into the popped runtime and re-arm
     the event-save debounce against it.

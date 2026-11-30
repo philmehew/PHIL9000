@@ -1,6 +1,6 @@
 """Compile a learned Behaviour into a native Home Assistant automation config.
 
-Phase 3 of the native-automation migration (docs/native-automations-migration.md,
+Part of the native-automation migration (docs/native-automations-migration.md,
 decision amendment 2026-11-29): learned patterns all have ONE shape — ordered
 steps with gap limits, an optional weekday set and time window, and a flat
 action list — so the translation to automation YAML is mechanical and stays
@@ -30,7 +30,7 @@ Encoding (fidelity notes included):
   step) time — sequences are minutes long, windows hours, so the edge cases
   differ only at the window boundary.
 - Re-trigger overlap is prevented by ``mode: single`` with ``max_exceeded:
-  silent``. The retired engine's ``cooldown_seconds`` (refactor 1.4) had no
+  silent``. The retired engine's ``cooldown_seconds`` had no
   HA equivalent: a re-pattern can fire again once a run has finished.
   Accepted.
 - A candidate with no actions gets a ``persistent_notification.create`` so
@@ -76,13 +76,11 @@ def _is_event_step(step: BehaviourStep) -> bool:
 def _jinja_str(value: str) -> str:
     """One state value as a Jinja string literal, safe whatever it holds.
 
-    Review #5 F7: the templates used to interpolate the state into a
-    single-quoted literal, so a to_state carrying an apostrophe (a real one:
-    a media_player source "Bob's Phone") closed the literal early — the
-    compiled template either failed to parse or, worse, quietly changed
-    meaning. json.dumps emits a double-quoted literal escaping " and \\
-    (the escapes Jinja's own string syntax understands); entity ids need no
-    treatment because every caller whitelists them through
+    json.dumps emits a double-quoted literal escaping " and \\ (the escapes
+    Jinja's own string syntax understands), so a to_state carrying an
+    apostrophe — a media_player source "Bob's Phone" is a real one — can
+    neither close the literal early nor quietly change meaning. Entity ids
+    need no treatment: every caller whitelists them through
     subscriptions.is_valid_entity_id.
     """
     return json.dumps(value, ensure_ascii=False)
@@ -164,7 +162,7 @@ def compile_behaviour(behaviour: Behaviour) -> CompiledPattern:
     conditions: list[dict[str, Any]] = []
     if last.to_state != "*" and _is_event_step(last):
         # The trigger fires on any press of this entity; require the type.
-        # Review #5 F7: when the entity is removed HA fires with to_state
+        # When the entity is removed HA fires with to_state
         # None, so the attribute read is guarded — without it every firing
         # after an entity removal errored.
         conditions.append(

@@ -1,4 +1,4 @@
-"""Websocket API: PHIL9000's data surface for the basic frontend (Milestone 4).
+"""Websocket API: PHIL9000's data surface for the basic frontend.
 
 Commands are registered once per HA run from the integration's async_setup;
 handlers resolve the current runtime from hass.data on every message, so
@@ -67,7 +67,7 @@ def _event_feed(runtime: Phil9000Runtime) -> list[dict[str, Any]]:
     (a Frigate camera's motion events, say) also hides the history it left
     behind, exactly like a muted state entity. The filter itself is shared
     with the analysis digest (activity.eligible_ring_rows) — two copies of
-    "eligible ring rows" had already drifted (review #8 F9).
+    "eligible ring rows" had already drifted.
     """
     from datetime import UTC, datetime, timedelta  # function-local: purity guard
 
@@ -82,7 +82,7 @@ def _event_feed(runtime: Phil9000Runtime) -> list[dict[str, Any]]:
 def _subscribe_live(
     subscribers: list[Callable[[dict], None]], connection: ActiveConnection, msg_id: int
 ) -> None:
-    """Shared bookkeeping for the three live feeds (review #8 F8).
+    """Shared bookkeeping for the three live feeds.
 
     Answer the subscribe, append one push callback to the runtime's
     subscriber list, and remove it when the connection closes. Distinct
@@ -144,7 +144,7 @@ def _preview(behaviour: Behaviour) -> dict[str, Any]:
 
 
 def _send_native_gate_error(connection: ActiveConnection, msg_id: int, err: Exception) -> None:
-    """The create-gate error routing (one mapping, review #7 rule 4).
+    """The create-gate error routing (one mapping).
 
     LearnedCreateError → ERR_NOT_SUPPORTED (compilation / policy refusal).
     Anything else (ValueError from require_behaviour) → ERR_NOT_FOUND.
@@ -182,7 +182,7 @@ def _entry_or_error(hass: HomeAssistant, connection: ActiveConnection, msg: dict
         )
 
         # One phrasing for "the integration is not there to serve this",
-        # shared with _require and the service handlers (refactor 3.7).
+        # shared with _require and the service handlers.
         connection.send_error(msg["id"], ERR_NOT_FOUND, NOT_LOADED)
     return entry
 
@@ -199,7 +199,7 @@ def _require(
     ``admin`` gates commands that amend settings: confirmed behaviours
     run service calls with the integration's authority, so only admin
     users may define or trigger them. Shared with the ws_recording and
-    ws_native families (refactor 2.3), hence module level with a
+    ws_native families, hence module level with a
     function-local HA import.
     """
     from homeassistant.components.websocket_api import (  # function-local: purity guard
@@ -275,7 +275,7 @@ def async_setup(hass: HomeAssistant) -> None:
                         "hits": record.hits,
                         "source": record.source,
                         "feedback": record.feedback,
-                        # or {} per the sibling-guard rule (review #6):
+                        # or {} per the sibling-guard rule:
                         # demo is always a dict today, keep it required-safe.
                         "origin": (
                             record.demo_dict.get("occurrences_at_creation")
@@ -666,7 +666,7 @@ def async_setup(hass: HomeAssistant) -> None:
     ):
         websocket_api.async_register_command(hass, handler)
 
-    # The family splits (refactor 2.3). Function-local on purpose: the family
+    # The family splits. Function-local on purpose: the family
     # modules import the shared helpers (_require, _entry_or_error,
     # _send_native_gate_error) from this module, so a module-level import
     # here would be a cycle.

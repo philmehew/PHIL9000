@@ -13,7 +13,7 @@ the candidate phase (unlike LLM-discovered patterns from analyser.py).
 This module owns the session model and the deterministic compile
 (``direct_native_automation``, ``state_to_action``); the prompts moved to
 ``prompts`` and the automation summaries to ``automation_presentation``
-(refactor 2.4). Capturing events and calling the agent are Home Assistant
+. Capturing events and calling the agent are Home Assistant
 concerns (see events.py and agent.py).
 """
 
@@ -44,7 +44,7 @@ ANY_CHANGE = "*"
 
 
 def mint_id() -> str:
-    """One fresh automation id for a demonstrated proposal (refactor 3.4).
+    """One fresh automation id for a demonstrated proposal.
 
     The shape is a persisted-format contract — ``rec-`` + 12 hex chars,
     what the panel routes on and what tests pin. Behaviour rows mint a
@@ -168,9 +168,8 @@ class RecordingSession:
     def taught_entities(self) -> tuple[str, ...]:
         """Every entity the demonstration taught, triggers then actions.
 
-        The one extraction the two recording gates (Propose pass, Create
-        gate) used to spell out separately (refactor 3.6); the whitelist
-        rule itself stays in build_allowed_entities.
+        The one extraction both recording gates share; the whitelist rule
+        itself stays in build_allowed_entities.
         """
         return tuple(item.entity_id for item in self.triggers) + tuple(
             item.entity_id for item in self.actions

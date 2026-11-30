@@ -107,7 +107,7 @@ async def async_attach_presses(hass: HomeAssistant, on_press: PressCallback) -> 
                     )
                 )
             except Exception:  # noqa: BLE001 — one bad trigger must not blind us
-                # Review #5 (hm): if EVERY attach fails, a debug line buries a
+                # If EVERY attach fails, a debug line buries a
                 # systematic breakage — the user would just have no presses.
                 _LOGGER.warning(
                     "PHIL9000 could not attach device trigger %s=%s", entity_id, event_type
@@ -130,7 +130,7 @@ async def async_start_press_watch(
     """Attach now and keep attached: rescan on device/entity registry changes."""
     state: dict[str, Callable[[], None] | None] = {"detach": None}
     pending: dict[str, Any] = {"timer": None}
-    # stop() ran: nothing may attach again (review #8 F1). A rescan armed
+    # stop() ran: nothing may attach again. A rescan armed
     # before unload keeps an HA timer that can fire during the unload
     # window, and its _attach is untracked — stop() cannot cancel a task
     # that is mid-await. Both checkpoints below make the late task undo

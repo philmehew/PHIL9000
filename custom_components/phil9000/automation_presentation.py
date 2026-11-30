@@ -2,7 +2,7 @@
 
 ``summarise_automation`` and ``suggest_native_name`` are panel presentation
 consumed by websocket_api, analysis, learned and the passes — everyone's
-dependency, which is how recording.py outgrew its name (refactor 2.4). Pure
+dependency, which is how recording.py outgrew its name. Pure
 Python: config dicts in, strings out (purity guard).
 """
 
@@ -29,7 +29,7 @@ def _summarise_trigger(trigger: dict[str, Any]) -> str:
         offset = f" at {trigger['offset']}" if trigger.get("offset") else ""
         return f"sun {trigger.get('event', '?')}{offset}"
     if platform == "numeric_state":
-        # 0 is a legitimate threshold and falsy (review #5 F4): test for
+        # 0 is a legitimate threshold and falsy: test for
         # presence, not truthiness, or "above: 0" renders edgeless.
         above, below = trigger.get("above"), trigger.get("below")
         edge = "above" if above is not None else ("below" if below is not None else "")
@@ -49,7 +49,7 @@ def _summarise_trigger(trigger: dict[str, Any]) -> str:
         return base
     if platform == "event":
         # "event_data:" with no value in YAML loads as None, not missing
-        # (review #5 F4) — or {} keeps the summary renderable.
+        # — or {} keeps the summary renderable.
         fired = (trigger.get("event_data") or {}).get("type", to_state)
         return f"when {entity} fires {fired}" if fired else f"when {entity} fires"
     return f"custom trigger ({platform})"
@@ -174,9 +174,9 @@ def suggest_native_name(config: dict[str, Any]) -> str:
     """A meaningful short name derived from the automation itself (no LLM):
     'front room appletv paused → turn on front room big light'.
 
-    Every recorded automation used to be named 'Recorded routine', so two of
-    them were indistinguishable in Home Assistant. The caller falls back to
-    that literal when nothing here matches.
+    Recorded routines all default to 'Recorded routine', which is
+    indistinguishable in Home Assistant as soon as two exist. The caller
+    falls back to that literal when nothing here matches.
     """
     triggers = config.get("triggers") or config.get("trigger") or []
     for trig in triggers if isinstance(triggers, list) else []:

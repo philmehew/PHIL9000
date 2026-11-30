@@ -1,12 +1,18 @@
 # PHIL9000 Refactoring Plan
 
-**Date:** 2026-11-30 · **State:** Phase 2 DONE (`259d98b`…`a164b7f`: analysis.py
-→ agent/history/analysis_log/passes/errors, `__init__` → runtime/events,
-websocket_api → ws_recording/ws_native, recording → prompts/
-automation_presentation, test_integration → test_events/test_teardown;
-suite 380 → 386, all verbatim moves with re-exports). Deviations: 1.8
-executed before 1.4 (parse_automation_reply is legacy-refine machinery);
-1.7 deferred out of Phase 1 and folded into passes.py with the Phase 2 close.
+**Date:** 2026-11-30 · **State:** Phases 1–4 DONE. Phase 2 (`259d98b`…`a164b7f`):
+analysis.py → agent/history/analysis_log/passes/errors, the package root →
+runtime/events, websocket_api → ws_recording/ws_native, recording → prompts/
+automation_presentation, test_integration → test_events/test_teardown; all
+verbatim moves with re-exports; 1.7 folded into passes.py with the phase close.
+Phase 3 (`2a3d001`…`59b890f`): staging lock helper, pass preamble, tuning hint,
+`mint_id`/`summary_fallback`/`PREVIEW_LINES`, `dump_yaml_string`, the whitelist
+extraction and the not-loaded phrasing — each now single-definition. Phase 4:
+vocabulary adopted (see AGENTS.md), zero `review #` citations and zero
+plan-phase markers left in `custom_components/`; prose share ~34% — the 15%
+target is declined, reason recorded in AGENTS.md's accepted residuals.
+Deviations: 1.8 executed before 1.4 (parse_automation_reply is legacy-refine
+machinery); 1.7 deferred out of Phase 1 and folded into passes.py.
 **Objective:** high-quality, reusable, robust code — without over-engineering.
 
 This plan is evidence-based. Every item cites file:line findings from a full audit

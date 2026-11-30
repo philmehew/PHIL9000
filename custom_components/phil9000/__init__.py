@@ -4,11 +4,11 @@ The pure domain logic (models, YAML store, pattern compiler) lives in this
 package with **no Home Assistant imports**: every ``homeassistant.*`` import
 here is function-local so the core modules stay importable and testable
 without Home Assistant installed. ``tests/test_purity.py`` guards this
-boundary. Since Phase 4 this integration does *no* behaviour detection or
+boundary. This integration does *no* behaviour detection or
 execution: live events only feed the activity feed, the event ring and the
 teaching session. Automations PHIL9000 created run in Home Assistant itself.
 
-Since refactor 2.2 this module is setup, unload and the service handlers:
+This module is setup, unload and the service handlers:
 the runtime object lives in ``runtime``, the observation ingest handlers
 in ``events``. ``Phil9000Runtime`` stays re-exported here so existing
 ``from . import Phil9000Runtime`` typing anchors keep working.
@@ -96,7 +96,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:  # noqa: ARG00
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Load rows from YAML, run the Phase 4 conversion, watch the event bus."""
+    """Load rows from YAML, run the startup conversion, watch the event bus."""
     import voluptuous as vol  # function-local: purity guard
     from homeassistant.config_entries import (  # function-local: purity guard
         ConfigEntryNotReady,
@@ -146,8 +146,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         *(hass.async_add_executor_job(store.load) for store in load_stores),
         return_exceptions=True,
     )
-    # Report the store that ACTUALLY failed (review #6: the message used to
-    # name native_store.path whatever had broken). The lenient stores catch
+    # Report the store that ACTUALLY failed. The lenient stores catch
     # their own damage, so in practice only the native registry can fail —
     # same loud ConfigEntryNotReady as damaged behaviours.yaml above.
     for loaded_store, result in zip(load_stores, results, strict=True):
@@ -211,7 +210,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     entry.async_on_unload(stop_press_watch)
 
-    # Phase 4: hand legacy engine-run rows over to Home Assistant. The create
+    # Hand legacy engine-run rows over to Home Assistant once at startup. The create
     # gate's whitelist expands against the live state machine, so a fresh
     # boot must wait for startup to finish; an entry reload runs with the
     # whole household already present and converts immediately.
@@ -325,11 +324,10 @@ async def _async_ensure_ui(hass: HomeAssistant) -> bool:
     )
     from homeassistant.components.http import StaticPathConfig  # local: purity
 
-    # Review #5 F10: one try for BOTH steps meant a panel registration that
-    # threw after the static path landed left the path registered with no
-    # flag to remember it — every retry re-registered the path, HA rejected
-    # the duplicate, and the sidebar panel could never appear without a
-    # full restart. Each step is now its own critical step with its own flag.
+    # One try for BOTH steps can leave the static path registered with no
+    # flag remembering it: every retry re-registers, HA rejects the
+    # duplicate, and the sidebar panel never appears without a restart.
+    # Each step is therefore its own critical step with its own flag.
     if not hass.data.get(UI_STATIC_FLAG):
         try:
             await hass.http.async_register_static_paths(
@@ -370,7 +368,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # while we flush. Without the flag an arriving press would re-capture
         # into the flushed session and re-arm the save debounce.
         runtime.stopped = True
-        # Then stop the background tasks (review #5 F2): a nightly analysis
+        # Then stop the background tasks: a nightly analysis
         # or legacy conversion still running would keep persisting against
         # this popped runtime and could land its write AFTER the flushes
         # below. Cancelling is safe by construction — every store write is
@@ -390,16 +388,15 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         runtime.cancel_hits_save()
         # The stop-flush is the one writer a stopped runtime still allows
         # (_async_guarded_save); closing the flag afterwards write-freezes
-        # the popped runtime for good, late dispatches included (review #6).
+        # the popped runtime for good, late dispatches included.
         runtime.unload_flushing = True
         try:
             await runtime.async_flush_events(hass)
             await runtime.async_persist_recording(hass)
             await runtime.async_persist_native(hass)
             await runtime.async_persist_behaviours(hass)
-            # The analysis log too (review #8 F4): lines written during the
-            # unload window — the skip line, a run finishing in teardown —
-            # used to die with the runtime.
+            # The analysis log too: lines written during the unload window
+            # (the skip line, a run finishing in teardown) must survive.
             await runtime.async_persist_analysis_log(hass)
         finally:
             runtime.unload_flushing = False
@@ -492,7 +489,7 @@ def _status_service_handler(hass: HomeAssistant, entry: ConfigEntry, status: Beh
     return handle
 
 
-# -- LLM analysis (optional, Milestone 5) -------------------------------------
+# -- LLM analysis -------------------------------------
 
 
 def _run_analysis_service_handler(hass: HomeAssistant, entry: ConfigEntry):  # noqa: ANN202

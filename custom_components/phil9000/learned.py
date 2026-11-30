@@ -1,6 +1,6 @@
 """Confirming a learned pattern: compile, validate, create in Home Assistant.
 
-Phase 3 of the native-automation migration: a candidate the user accepts
+Native-automation migration: a candidate the user accepts
 becomes a real automation through the same gates as a recorded proposal —
 deterministic compile (pattern_native), the household whitelist validator,
 HA's own validator, the writer — and takes its place in the registry as a
@@ -66,7 +66,7 @@ def allowed_entities_for(
     targets, which are the user's doing rather than the model's. Every gate
     (nightly authoring, on-demand Propose, Create) must use this ONE set,
     or a candidate authors fine nightly and then refuses at Create. The
-    union rule itself is build_allowed_entities (review #8 F6): every other
+    union rule itself is build_allowed_entities: every other
     origin builds its whitelist through it the same way.
     """
     return build_allowed_entities(
@@ -128,7 +128,7 @@ def _draft_for_create(
     without a draft is an inconsistency (or a hand-written row) and refuses
     with instructions instead of inventing a config the user never reviewed.
 
-    Pre-migration CONFIRMED rows — the Phase 4 conversion's and the retry
+    Pre-migration CONFIRMED rows — the startup conversion's and the retry
     button's targets — predate drafts by definition, so the gate builds one
     in-pass, against the same live whitelist Create enforces.
     """
@@ -169,7 +169,7 @@ async def async_commit_automation(
     """Write one validated automation to HA and store its registry row.
 
     The shared tail of every create path — recorded (``record_save``),
-    learned (``async_create_from_behaviour``) and the Phase 4 conversion that
+    learned (``async_create_from_behaviour``) and the startup conversion that
     routes through it: the P9000 alias, the item in HA's config collection,
     the registry row. Both flows run their validators BEFORE this call, so
     what lands here is already-checked config; nothing here re-judges it.
@@ -214,7 +214,7 @@ async def async_create_from_behaviour(
     is no draft (and none can be built) or the config fails validation — no
     HA write has happened at that point, and the behaviour stays untouched.
     ``name`` (typed by the user) beats the stored name. Origin:
-    ``source``/``created_at`` are explicit for the Phase 4 conversion pass
+    ``source``/``created_at`` are explicit for the startup conversion pass
     (``converted``, row created when the behaviour was); the user-facing
     paths derive it — legacy recorded rows (``rec-`` ids) keep provenance
     ``recorded``, nightly candidates become ``learned``.

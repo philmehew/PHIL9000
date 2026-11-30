@@ -138,7 +138,7 @@ SAVE_DEBOUNCE_SECONDS = 30
 UI_REGISTERED_FLAG = f"{DOMAIN}_ui_registered"
 # hass.data flag: static path registered this run (the panel step may still
 # have failed — HA rejects re-registering a duplicate path, so the retry
-# must know the path step is already done; review #5 F10)
+# must know the path step is already done)
 UI_STATIC_FLAG = f"{DOMAIN}_ui_static"
 # Static URL for the panel JS (served from custom_components/phil9000/frontend)
 STATIC_URL_PATH = f"/{DOMAIN}_static"
@@ -178,15 +178,15 @@ NAME_LIMIT = 120
 DESCRIPTION_LIMIT = 500
 # The free-form notes boxes on the record and refine cards (the panel's
 # own input limit — validation, not output truncation, but pinned here
-# so panel and validators cannot drift, review #8 F10).
+# so panel and validators cannot drift).
 NOTES_LIMIT = 2000
 
 
 def truncate_name(text: str) -> str:
     """Strip and cap a display name. Use everywhere — the [:120] literal
-    must appear only here, so a future edit cannot drift it (review #7, rule 3).
+    must appear only here, so a future edit cannot drift it.
 
-    Behaviour note (review #7 verification): some former call sites truncated
+    Behaviour note: some former call sites truncated
     without stripping first (pattern_native title/message, analyser name);
     consolidating through this helper added .strip() at those sites. Display
     strings should never carry leading/trailing whitespace, so the change is
@@ -203,11 +203,11 @@ def truncate_description(text: str) -> str:
 REPLY_LIMIT = 500
 # How much of a model reply is quoted back in not-YAML/not-JSON errors.
 REPLY_HEAD_LIMIT = 160
-# How much of the previous reply the repair prompt restates (review #8 F10).
+# How much of the previous reply the repair prompt restates.
 REPAIR_PREVIOUS_LIMIT = 800
 # Cap for a recording proposal's reply once the [actual: …] grounding tail
 # is appended — a wider budget than a plain reply, deliberately its own
-# constant rather than a REPLY_LIMIT multiple (review #8 F10).
+# constant rather than a REPLY_LIMIT multiple.
 GROUNDING_REPLY_LIMIT = 900
 
 # The stand-in action a placeholder automation calls until the user refines
@@ -226,7 +226,7 @@ PREVIEW_LINES = 6
 # The placeholder name for a recorded proposal whose model chose none. It is
 # never compared as a sentinel once staged: the staged proposal carries an
 # explicit name_defaulted marker, so a user genuinely naming their routine
-# "Recorded routine" keeps it through Create (review #8 F5).
+# "Recorded routine" keeps it through Create.
 RECORDED_ROUTINE_FALLBACK = "Recorded routine"
 
 # When the nightly analysis runs (household-local time).

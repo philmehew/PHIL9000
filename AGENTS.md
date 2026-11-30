@@ -40,21 +40,28 @@ desk is powered down.
    "learn patterns" to "turn any evidence into a native automation" — maximise
    parity between the two discovery routes.
 
-## Domain vocabulary (working)
+## Domain vocabulary (adopted — refactor 4.1)
 
 - **Event / observation:** a timestamped entity state change (e.g. `binary_sensor.office_presence`
   → `off` at 17:30).
 
-- **Behaviour (pattern):** a named, recurring sequence/correlation of observations with typical
-  timing and confidence (e.g. "end of work day": office presence off → kitchen presence on, within
-  ~2–5 min, weekdays ~17:00–18:00).
+- **Pattern:** the evidence shape — triggers, windows, dedup key (`PatternEvidence`,
+  `pattern_native.py`).
 
-- **Suggestion:** PHIL9000's proposal to the user: "I've noticed X — is this the end of your work
-  day? Would you like me to do Y when it happens?"
+- **Candidate:** a stored row awaiting review (`Behaviour` with status CANDIDATE — the class
+  name is a persisted-format fact, the term for the row is candidate).
 
-- **Confirmed behaviour / action:** a behaviour the user has confirmed, plus the action(s) to
-  run when it is detected — realized as a native Home Assistant automation, so Home Assistant
-  runs it deterministically (no LLM at run time).
+- **Proposal:** the draft parked on the recording session, waiting for Create.
+
+- **Automation:** a created native row (`NativeAutomationRecord`) that Home Assistant runs
+  deterministically (no LLM at run time). "Confirmed behaviour" means this now.
+
+- **Origin:** recorded | learned | converted — persisted under the `source` key (key name is a
+  stored-format fact, not vocabulary).
+
+Id shapes are contracts too: `Behaviour` ids are bare 12-char hex; demonstrated automations
+are `BEHAVIOUR_ID_PREFIX` ("rec-") + hex, the prefix doubling as legacy-origin detection.
+Never unify the two shapes.
 
 ## Technical constraints
 
@@ -197,6 +204,15 @@ External reviews keep re-suggesting these consolidations. They are
   duplication. (declined in reviews #2 and #5)
 
 Accepted residuals (known, deliberate — same no-re-flag rule):
+
+- **Prose share after the refactor plan is ~34%, not the plan's 15% target.** The
+  diet's acceptance criteria are met — zero `review #` citations and zero
+  plan-phase markers in `custom_components/` (a test-independent grep). What
+  remains is rule-bearing: invariant comments, the lock-order statement, the
+  template-safety and midnight-rule explanations. Cutting toward 15% would
+  delete the rules seven review rounds produced, which the plan itself forbids
+  ("keep prose that states a rule the code enforces"). Accepted as-is.
+  (recorded at Phase 4 close)
 
 - **The stopped-runtime write-freeze covers PHIL9000's own stores only.**
   `automation_writer.py` writes Home Assistant's `automations.yaml`

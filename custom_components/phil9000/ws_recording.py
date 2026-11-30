@@ -1,4 +1,4 @@
-"""Recording-session websocket commands (split from websocket_api.py, refactor 2.3).
+"""Recording-session websocket commands (from websocket_api.py).
 
 Teach-a-rule-by-demonstration: session status/mode/notes/clear plus the
 proposal trio — propose, refine, and save, where save is the Create gate
@@ -238,7 +238,7 @@ def async_register(hass: HomeAssistant) -> None:
                 name = truncate_name(str(session.proposal.get("name") or RECORDED_ROUTINE_FALLBACK))
                 if session.proposal.get("name_defaulted") or (
                     # Sessions staged before the marker existed fall back to the
-                    # old name-based default (review #8 F5). A staged proposal
+                    # old name-based default. A staged proposal
                     # WITH the marker is honoured exactly: a user who genuinely
                     # named their routine "Recorded routine" keeps it — the
                     # placeholder string alone no longer renames anything.
@@ -281,11 +281,11 @@ def async_register(hass: HomeAssistant) -> None:
                 # captures; if the row was deleted meanwhile (another tab),
                 # there is no demo to carry over. Minting an empty one would
                 # silently strip the provenance and hide the automation from
-                # the nightly's reserved trigger keys (review #8 F2) — refuse
+                # the nightly's reserved trigger keys — refuse
                 # instead. A fresh proposal always has its demonstrated
                 # triggers (the propose gate requires one), so this fires
                 # when a revision's target is gone OR when the user cleared
-                # the trigger bucket after staging (review #8 residual) —
+                # the trigger bucket after staging —
                 # either way there is no evidence to create from, so one
                 # message states both facts and the same remedy.
                 # Routed through the create-gate error mapper (3.7): a row

@@ -1,6 +1,6 @@
 """Home Assistant plumbing for the optional LLM analyser and activity feed.
 
-Since refactor 2.1 this module is the orchestration glue the panel and
+This module is the orchestration glue the panel and
 services call — the authored-draft switch and the public surface. The
 transport lives in ``agent``, recorder reads in ``history``, the log
 subsystem in ``analysis_log`` and the passes in ``passes``; everything is
@@ -48,7 +48,7 @@ _LOGGER = logging.getLogger(__name__)
 
 # The single external address: panel handlers, services and conversion keep
 # importing names through ``analysis`` even though they now live in the split
-# modules (refactor 2.1). async_call_agent and its timeout are deliberately
+# modules. async_call_agent and its timeout are deliberately
 # NOT re-exported — they are the tests' patch seam into ``agent``, and a dead
 # alias here would let a stale patch silently no-op instead of failing.
 __all__ = [

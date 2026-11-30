@@ -1,4 +1,4 @@
-"""Analysis failures shared by every layer split out of analysis.py (refactor 2.1).
+"""Analysis failures shared by every layer split out of analysis.py.
 
 Pure Python — no Home Assistant imports (guarded by tests/test_purity.py).
 """

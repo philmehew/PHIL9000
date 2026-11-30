@@ -161,7 +161,7 @@ async def async_set_automation(hass: HomeAssistant, item: dict[str, Any]) -> str
             await hass.async_add_executor_job(_remove_item_sync, path, item_id)
         try:
             await _async_reload(hass, item_id)
-        except Exception:  # noqa: BLE001 — review #5 F6: the item IS rolled
+        except Exception:  # noqa: BLE001 — the item IS rolled
             # back; a reload that trips on the way to saying so must not
             # replace AutomationBuildError with its own exception.
             _LOGGER.warning(

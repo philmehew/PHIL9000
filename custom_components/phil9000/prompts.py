@@ -1,4 +1,4 @@
-"""Prompts for teaching PHIL9000 a rule, and reading the reply back (refactor 2.4).
+"""Prompts for teaching PHIL9000 a rule, and reading the reply back.
 
 The native-automation prompt templates and builders (split verbatim from
 recording.py): what we send the household LLM, the YAML output rule that

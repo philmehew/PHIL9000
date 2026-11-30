@@ -1,4 +1,4 @@
-"""Native-automation websocket commands (split from websocket_api.py, refactor 2.3).
+"""Native-automation websocket commands (from websocket_api.py).
 
 The created-automation lifecycle (delete, enable/disable) and the
 learned-pattern route onto the same path: create, author, refine. Every
@@ -123,7 +123,7 @@ def async_register(hass: HomeAssistant) -> None:
     async def handle_learned_create(
         hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
     ) -> None:
-        """The gate for a learned candidate: create its native automation (Phase 3).
+        """The gate for a learned candidate: create its native automation.
 
         Same chain as every other proposal — deterministic compile, the
         household whitelist, HA's own validator, the writer — after which
@@ -210,7 +210,7 @@ def async_register(hass: HomeAssistant) -> None:
 
         Native rows (the registry) refine against HA's stored config and
         stage a revision the record_save gate applies to the same id.
-        Refactor 1.8 retired the legacy JSON refine pipeline: a legacy row
+        A legacy row
         is converted (Confirm) or deleted, not refined.
         """
         if (runtime := _require(hass, connection, msg, admin=True)) is None:

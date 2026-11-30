@@ -1,4 +1,4 @@
-"""The analysis log subsystem (split from analysis.py, refactor 2.1).
+"""The analysis log subsystem (from analysis.py).
 
 ``log_run`` appends the in-memory ring the panel shows and schedules the
 persisted copy under the runtime's log lock; ``llm_pass`` is the one-pass
@@ -51,7 +51,7 @@ def log_run(runtime: Phil9000Runtime, level: str, message: str) -> None:
     runtime.analysis_log.append(entry)
     del runtime.analysis_log[:-ANALYSIS_LOG_LIMIT]
     for subscriber in list(runtime.analysis_log_subscribers):
-        # Review #4 (hm): a dead websocket connection must not kill the run
+        # A dead websocket connection must not kill the run
         # halfway through (the activity/recording pushes guard the same way).
         try:
             subscriber(dict(entry))
@@ -96,14 +96,13 @@ async def llm_pass(
     the body does — guarantees exactly ONE terminal log line with the flag
     already cleared, then persists the analysis log. Recording mutations
     persist INSIDE the staging block (under runtime.recording_command()),
-    never from here: review #5 F2 — persisting after the command lock is
+    never from here: persisting after the command lock is
     released lets a panel command mutate the session while this executor
     write serialises it, a torn snapshot landing on disk. The body runs
     with a :class:`_LlmPass` handle and calls
     ``run.finish(message)`` for its own success line (an unremarkable pass that
     forgets gets a default "Finished in Ns"). No error path can log while the
-    flag is still set: that ordering used to live in every pass's ``except`` and
-    broke in exactly one of them.
+    flag is still set — the harness owns that ordering for every pass.
     """
     if runtime.analysis_running:
         raise AnalysisUnavailableError("a PHIL9000 LLM run is already in progress")
