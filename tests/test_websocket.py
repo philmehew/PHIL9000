@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from homeassistant.core import HomeAssistant
 
+from custom_components.phil9000 import agent as agent_module
 from custom_components.phil9000 import analysis
 from custom_components.phil9000.const import (
     CONF_ENTITIES,
@@ -901,7 +902,7 @@ async def test_record_native_propose_and_create(
     await hass.async_block_till_done()
     await setup_entry(hass, data={CONF_ENTITIES: [OFFICE, KITCHEN, "switch.desk"]})
     agent = _FakeRecordAgent(NATIVE_REPLY)
-    monkeypatch.setattr(analysis, "async_call_agent", agent)
+    monkeypatch.setattr(agent_module, "async_call_agent", agent)
     client = await hass_ws_client(hass)
     runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
 
@@ -995,7 +996,7 @@ async def test_refine_behaviour_command(
     await setup_entry(hass, data={CONF_ENTITIES: [OFFICE, KITCHEN, "switch.desk"]})
     capture_calls(hass, "switch", "turn_on")
     agent = _FakeRecordAgent(NATIVE_REPLY)
-    monkeypatch.setattr(analysis, "async_call_agent", agent)
+    monkeypatch.setattr(agent_module, "async_call_agent", agent)
     client = await hass_ws_client(hass)
     runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
     assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True
@@ -1115,7 +1116,7 @@ async def test_learned_refine_and_create_keeps_provenance(
     capture_calls(hass, "persistent_notification", "create")
     capture_calls(hass, "switch", "turn_on")
     agent = _FakeRecordAgent(NATIVE_REPLY)
-    monkeypatch.setattr(analysis, "async_call_agent", agent)
+    monkeypatch.setattr(agent_module, "async_call_agent", agent)
     seed_behaviours(hass, behaviour)
     hass.states.async_set(OFFICE, "on")
     hass.states.async_set(KITCHEN, "off")
@@ -1189,7 +1190,7 @@ async def test_record_save_refuses_when_the_refined_row_is_gone(
     capture_calls(hass, "persistent_notification", "create")
     capture_calls(hass, "switch", "turn_on")
     agent = _FakeRecordAgent(NATIVE_REPLY)
-    monkeypatch.setattr(analysis, "async_call_agent", agent)
+    monkeypatch.setattr(agent_module, "async_call_agent", agent)
     seed_behaviours(hass, behaviour)
     hass.states.async_set(OFFICE, "on")
     hass.states.async_set(KITCHEN, "off")
@@ -1247,7 +1248,7 @@ async def test_record_save_refuses_after_the_demonstrated_trigger_is_cleared(
     await setup_entry(hass, data={CONF_ENTITIES: [OFFICE, "switch.desk"]})
     capture_calls(hass, "switch", "turn_on")
     agent = _FakeRecordAgent(NATIVE_REPLY)
-    monkeypatch.setattr(analysis, "async_call_agent", agent)
+    monkeypatch.setattr(agent_module, "async_call_agent", agent)
     client = await hass_ws_client(hass)
     assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True
     await _recording_with_native_proposal(hass, client, 2, NATIVE_REPLY)
@@ -1448,7 +1449,7 @@ async def test_record_save_user_name_wins(
         '    to: "on"\n'
         "actions:\n  - action: switch.turn_on\n    target:\n      entity_id: switch.desk\n"
     )
-    monkeypatch.setattr(analysis, "async_call_agent", agent)
+    monkeypatch.setattr(agent_module, "async_call_agent", agent)
     assert (await _send(client, 10, {"type": "phil9000/record_clear"}))["success"] is True
     await _send(client, 11, {"type": "phil9000/record_mode", "mode": "trigger"})
     _fire_state_changed(hass, OFFICE, "off", "on", datetime(2026, 11, 25, 18, 0, tzinfo=UTC))
@@ -1492,7 +1493,7 @@ async def test_record_save_keeps_a_user_chosen_recorded_routine_name(
         '    to: "on"\n'
         "actions:\n  - action: switch.turn_on\n    target:\n      entity_id: switch.desk\n"
     )
-    monkeypatch.setattr(analysis, "async_call_agent", agent)
+    monkeypatch.setattr(agent_module, "async_call_agent", agent)
     assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True
     await _recording_with_native_proposal(hass, client, 2, agent.reply)
     runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
@@ -1530,7 +1531,7 @@ async def test_record_save_legacy_proposal_still_derives_the_placeholder(
         '    to: "on"\n'
         "actions:\n  - action: switch.turn_on\n    target:\n      entity_id: switch.desk\n"
     )
-    monkeypatch.setattr(analysis, "async_call_agent", agent)
+    monkeypatch.setattr(agent_module, "async_call_agent", agent)
     assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True
     await _recording_with_native_proposal(hass, client, 2, agent.reply)
     runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
@@ -1698,7 +1699,7 @@ async def test_record_save_gates(
     assert out["success"] is False and "no proposal" in out["error"]["message"]
 
     agent = _FakeRecordAgent(NATIVE_REPLY)
-    monkeypatch.setattr(analysis, "async_call_agent", agent)
+    monkeypatch.setattr(agent_module, "async_call_agent", agent)
     automation_id = await _recording_with_native_proposal(
         hass, client, start_id=21, agent_reply=NATIVE_REPLY
     )
@@ -1722,7 +1723,7 @@ async def test_record_discard_clears_the_staged_proposal(
     await setup_entry(hass, data={CONF_ENTITIES: [OFFICE, KITCHEN, "switch.desk"]})
     capture_calls(hass, "switch", "turn_on")  # registration: the validator checks it
     agent = _FakeRecordAgent(NATIVE_REPLY)
-    monkeypatch.setattr(analysis, "async_call_agent", agent)
+    monkeypatch.setattr(agent_module, "async_call_agent", agent)
     client = await hass_ws_client(hass)
     runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
     assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True

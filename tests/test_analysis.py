@@ -15,6 +15,7 @@ import pytest
 from homeassistant.core import HomeAssistant, SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
 
+from custom_components.phil9000 import agent as agent_module
 from custom_components.phil9000 import analysis
 from custom_components.phil9000.analyser import LLM_JSON_OUTPUT_RULE
 from custom_components.phil9000.analysis import (
@@ -527,8 +528,8 @@ async def test_ai_task_agent_is_routed_and_parsed(hass: HomeAssistant, monkeypat
             }
         )
 
-    monkeypatch.setattr(analysis, "_async_call_ai_task_agent", fake_ai_task)
-    reply = await analysis.async_call_agent(hass, "ai_task.strix_halo", "PROMPT")
+    monkeypatch.setattr(agent_module, "_async_call_ai_task_agent", fake_ai_task)
+    reply = await agent_module.async_call_agent(hass, "ai_task.strix_halo", "PROMPT")
     assert calls == [("ai_task.strix_halo", "PROMPT")]
     result = analysis.parse_analysis_reply(reply, existing=[])
     assert [b.name for b in result.new] == ["Evening handoff"]
@@ -540,9 +541,9 @@ async def test_ai_task_agent_error_maps_to_unavailable(hass: HomeAssistant, monk
     async def failing(hass, agent_id, prompt):  # noqa: ANN001, ARG001
         raise analysis.AnalysisUnavailableError("AI task agent call failed: boom")
 
-    monkeypatch.setattr(analysis, "_async_call_ai_task_agent", failing)
+    monkeypatch.setattr(agent_module, "_async_call_ai_task_agent", failing)
     with pytest.raises(AnalysisUnavailableError, match="boom"):
-        await analysis.async_call_agent(hass, "ai_task.strix_halo", "PROMPT")
+        await agent_module.async_call_agent(hass, "ai_task.strix_halo", "PROMPT")
 
 
 async def test_run_analysis_service_reports_unavailable_recorder(
@@ -598,7 +599,7 @@ async def test_agent_call_times_out_and_frees_the_guard(hass: HomeAssistant, mon
     hass.services.async_register(
         "conversation", "process", hang, supports_response=SupportsResponse.ONLY
     )
-    monkeypatch.setattr("custom_components.phil9000.analysis.AGENT_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr("custom_components.phil9000.agent.AGENT_TIMEOUT_SECONDS", 0.05)
 
     with pytest.raises(AnalysisUnavailableError, match="timed out"):
         await async_run_analysis(hass, entry, runtime, history_provider=_fake_history, notify=False)
