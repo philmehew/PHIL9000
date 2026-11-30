@@ -43,6 +43,7 @@ the result like on every other proposal.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -65,6 +66,21 @@ def _is_event_step(step: BehaviourStep) -> bool:
     return step.entity_id.startswith(_EVENT_DOMAIN + ".")
 
 
+def _jinja_str(value: str) -> str:
+    """One state value as a Jinja string literal, safe whatever it holds.
+
+    Review #5 F7: the templates used to interpolate the state into a
+    single-quoted literal, so a to_state carrying an apostrophe (a real one:
+    a media_player source "Bob's Phone") closed the literal early — the
+    compiled template either failed to parse or, worse, quietly changed
+    meaning. json.dumps emits a double-quoted literal escaping " and \\
+    (the escapes Jinja's own string syntax understands); entity ids need no
+    treatment because every caller whitelists them through
+    subscriptions.is_valid_entity_id.
+    """
+    return json.dumps(value, ensure_ascii=False)
+
+
 def _state_check(step: BehaviourStep) -> str | None:
     """The Jinja expression asserting the step's expected state still holds.
 
@@ -74,8 +90,8 @@ def _state_check(step: BehaviourStep) -> str | None:
     if step.to_state == "*":
         return None
     if _is_event_step(step):
-        return f"state_attr('{step.entity_id}', 'event_type') == '{step.to_state}'"
-    return f"states['{step.entity_id}'].state == '{step.to_state}'"
+        return f"state_attr('{step.entity_id}', 'event_type') == {_jinja_str(step.to_state)}"
+    return f"states['{step.entity_id}'].state == {_jinja_str(step.to_state)}"
 
 
 def _step_condition(step: BehaviourStep, next_step: BehaviourStep) -> str:
@@ -141,11 +157,16 @@ def compile_behaviour(behaviour: Behaviour) -> CompiledPattern:
     conditions: list[dict[str, Any]] = []
     if last.to_state != "*" and _is_event_step(last):
         # The trigger fires on any press of this entity; require the type.
+        # Review #5 F7: when the entity is removed HA fires with to_state
+        # None, so the attribute read is guarded — without it every firing
+        # after an entity removal errored.
         conditions.append(
             {
                 "condition": "template",
                 "value_template": (
-                    "{{ trigger.to_state.attributes.event_type == '" + last.to_state + "' }}"
+                    "{{ trigger.to_state is not none and trigger.to_state.attributes.event_type"
+                    f" == {_jinja_str(last.to_state)}"
+                    " }}"
                 ),
             }
         )

@@ -39,7 +39,7 @@ def test_two_step_sequence_triggers_on_the_last_step():
     assert template.startswith("{{") and template.endswith("}}")
     # state still held, correct order, and the gap belongs to the ARRIVED
     # step (the trigger here): 180 s.
-    assert f"states['{OFFICE}'].state == 'off'" in template
+    assert f"states['{OFFICE}'].state == \"off\"" in template
     assert f"states['{KITCHEN}'].last_changed - states['{OFFICE}'].last_changed" in template
     assert "timedelta(seconds=180)" in template
     assert compiled.config["mode"] == "single"
@@ -85,7 +85,7 @@ def test_any_change_step_has_no_to_and_no_equality():
     compiled = compile_behaviour(behaviour)
     assert "to" not in compiled.config["triggers"][0]
     (condition,) = compiled.config["conditions"]
-    assert f"states['{OFFICE}'].state == 'off'" in condition["value_template"]
+    assert f"states['{OFFICE}'].state == \"off\"" in condition["value_template"]
     # the any-change step contributes no equality check of its own
     assert "'*'" not in condition["value_template"]
 
@@ -101,8 +101,41 @@ def test_event_press_last_step_matches_the_attribute_not_the_state():
     trigger = compiled.config["triggers"][0]
     assert trigger["entity_id"] == "event.bedside_button" and "to" not in trigger
     press, prev = compiled.config["conditions"]
-    assert press["value_template"] == ("{{ trigger.to_state.attributes.event_type == 'toggle' }}")
+    assert press["value_template"] == (
+        '{{ trigger.to_state is not none and trigger.to_state.attributes.event_type == "toggle" }}'
+    )
     assert f"state_attr('{OFFICE}'" not in prev["value_template"]  # plain sensor step
+
+
+def test_state_values_carrying_quotes_compile_to_one_literal():
+    """Review #5 F7: a to_state holding an apostrophe closed the old
+    single-quoted Jinja literal — the compiled template broke or silently
+    changed meaning. State values compile as JSON string literals, so
+    "Bob's Phone" stays exactly one string."""
+    behaviour = _behaviour(
+        BehaviourStep("media_player.living_room", "Bob's Phone"),
+        BehaviourStep(KITCHEN, "on"),
+    )
+    (condition,) = compile_behaviour(behaviour).config["conditions"]
+    assert (
+        "states['media_player.living_room'].state == \"Bob's Phone\""
+        in (condition["value_template"])
+    )
+    assert (
+        condition["value_template"].count("Bob") == 1
+    )  # the value appears once, inside its literal
+
+
+def test_event_trigger_condition_survives_a_removed_entity():
+    """Review #5 F7: HA fires a state trigger with to_state None when the
+    tracked entity is removed; the unguarded attribute read errored every
+    such firing. The compiled condition short-circuits on None."""
+    behaviour = _behaviour(
+        BehaviourStep("event.bedside_button", "toggle", max_gap_seconds=60),
+    )
+    compiled = compile_behaviour(behaviour)
+    (press,) = compiled.config["conditions"]
+    assert press["value_template"].startswith("{{ trigger.to_state is not none and ")
 
 
 def test_event_previous_step_checks_event_type_attribute():
@@ -112,7 +145,7 @@ def test_event_previous_step_checks_event_type_attribute():
     )
     (condition,) = compile_behaviour(behaviour).config["conditions"]
     assert (
-        "state_attr('event.bedside_button', 'event_type') == 'double'"
+        "state_attr('event.bedside_button', 'event_type') == \"double\""
         in (condition["value_template"])
     )
 
@@ -233,4 +266,4 @@ def test_wildcard_and_typed_expectations_of_one_entity_do_not_conflict():
     compiled = compile_behaviour(behaviour)
     # No exception; the typed earlier step is still checked by attribute.
     (condition,) = [c for c in compiled.config["conditions"] if c["condition"] == "template"]
-    assert "state_attr('event.remote', 'event_type') == 'toggle'" in (condition["value_template"])
+    assert "state_attr('event.remote', 'event_type') == \"toggle\"" in (condition["value_template"])
