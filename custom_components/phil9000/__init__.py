@@ -135,6 +135,7 @@ class Phil9000Runtime:
     event_store: EventRingStore | None = None
     _event_save_pending: bool = False
     _recording_save_pending: bool = False
+    _hits_save_pending: bool = False
     # Serialise each file's writes. Several coroutines persist the same store
     # (the nightly analysis, panel edits, the hit counter, recording passes);
     # without a lock an older in-memory snapshot can land after a newer one and
@@ -155,6 +156,7 @@ class Phil9000Runtime:
     # runtime that is already being torn down.
     _event_save_cancel: Callable[[], None] | None = field(default=None, repr=False)
     _recording_save_cancel: Callable[[], None] | None = field(default=None, repr=False)
+    _hits_save_cancel: Callable[[], None] | None = field(default=None, repr=False)
     # Set at the top of entry unload: HA unsubscribes the entry's bus
     # listeners only AFTER async_unload_entry returns (config_entries
     # ._async_process_on_unload), so events still fire against us during the
@@ -448,6 +450,36 @@ class Phil9000Runtime:
             self._recording_save_cancel = None
         self._recording_save_pending = False
 
+    def schedule_hits_save(self, hass: HomeAssistant) -> None:
+        """Persist the hit counts soon, collapsed.
+
+         Review #4 F8: every automation_triggered used to read-modify-write
+         the whole native_automations.yaml (and the old engine's behaviours
+        .yaml before it) — a chatty presence automation turned the registry
+         file into a churn magnet. Counts bump in memory immediately; the
+         write joins the debounce, and unload (or this timer) lands it.
+        """
+        if self._hits_save_pending:
+            return
+        self._hits_save_pending = True
+        from homeassistant.helpers.event import (  # function-local: purity guard
+            async_call_later,
+        )
+
+        async def _flush(now: datetime) -> None:  # noqa: ARG001
+            self._hits_save_pending = False
+            self._hits_save_cancel = None
+            await self.async_persist_native(hass)
+
+        self._hits_save_cancel = async_call_later(hass, SAVE_DEBOUNCE_SECONDS, _flush)
+
+    def cancel_hits_save(self) -> None:
+        """Stop any pending hits-debounce flush (called on unload)."""
+        if self._hits_save_cancel is not None:
+            self._hits_save_cancel()
+            self._hits_save_cancel = None
+        self._hits_save_pending = False
+
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:  # noqa: ARG001
     hass.data.setdefault(DOMAIN, {})
@@ -698,8 +730,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # user showed it.
         runtime.cancel_event_save()
         runtime.cancel_recording_save()
+        runtime.cancel_hits_save()
         await runtime._async_flush_events(hass)
         await runtime.async_persist_recording(hass)
+        await runtime.async_persist_native(hass)
         await runtime.async_persist_behaviours(hass)
     return True
 
@@ -870,7 +904,10 @@ def _hit_counter_handler(hass: HomeAssistant, runtime: Phil9000Runtime):  # noqa
         if record is None:
             return  # an HA automation PHIL9000 did not create
         record.hits += 1
-        await runtime.async_upsert_native(hass, record)
+        # In memory immediately, on disk debounced (see schedule_hits_save):
+        # the panel reads runtime rows, not the file, and the registry
+        # lookup above is a dict read, not IO — the write was the cost.
+        runtime.schedule_hits_save(hass)
 
     return handle_triggered
 

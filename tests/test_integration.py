@@ -237,6 +237,7 @@ async def test_confirm_service_creates_native_automation(hass: HomeAssistant, tm
     await hass.async_block_till_done()
 
     assert len(actions) == 1  # HA ran the compiled automation
+    await flush_saves(hass)  # counts persist debounced, not per-firing
     assert native_rows(hass)[0].hits == 1
 
 
@@ -946,6 +947,45 @@ async def test_capture_persists_are_debounced(hass: HomeAssistant, tmp_path) -> 
     assert runtime._recording_save_pending is False  # unload cancelled the flush
     saved = RecordingStore(hass.config.path(CONFIG_DIR, RECORDING_FILE)).load()
     assert [i.entity_id for i in saved.triggers] == [OFFICE]  # …and wrote it itself
+
+
+async def test_hit_counter_debounces_the_registry_write(hass: HomeAssistant, tmp_path) -> None:
+    """Review #4 F8: every automation_triggered used to read-modify-write the
+    whole native_automations.yaml — a chatty motion automation rewrote the
+    registry file constantly. Counts bump in memory at once (the panel reads
+    runtime rows) and hit the disk once, debounced."""
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    hass.config.config_dir = str(config_dir)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+
+    from custom_components.phil9000.models import NativeAutomationRecord
+
+    runtime.native_automations.append(
+        NativeAutomationRecord(id="nat-chatty", name="Chatty", source="learned")
+    )
+    # Map the automation entity to the row the same way Create does: the
+    # registry entry's unique_id is the config item id.
+    from homeassistant.helpers import entity_registry as er
+
+    er.async_get(hass).async_get_or_create(
+        "automation", "homeassistant", "nat-chatty", suggested_object_id="chatty"
+    )
+    native_file = Path(hass.config.path("phil9000", "native_automations.yaml"))
+
+    for _ in range(3):  # a burst: motion three times in quick succession
+        hass.bus.async_fire("automation_triggered", {"entity_id": "automation.chatty"})
+    await hass.async_block_till_done()
+
+    assert runtime.native_automations[0].hits == 3  # counted live
+    assert not native_file.exists()  # not once per firing
+
+    await flush_saves(hass)
+    import yaml as yaml_mod
+
+    rows = yaml_mod.safe_load(native_file.read_text(encoding="utf-8"))["automations"]
+    assert next(r for r in rows if r["id"] == "nat-chatty")["hits"] == 3
 
 
 async def test_commit_recording_persists_before_pushing(hass: HomeAssistant, tmp_path) -> None:

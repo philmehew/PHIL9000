@@ -515,7 +515,12 @@ def log_run(runtime: Phil9000Runtime, level: str, message: str) -> None:
     runtime.analysis_log.append(entry)
     del runtime.analysis_log[:-ANALYSIS_LOG_LIMIT]
     for subscriber in list(runtime.analysis_log_subscribers):
-        subscriber(dict(entry))
+        # Review #4 (hm): a dead websocket connection must not kill the run
+        # halfway through (the activity/recording pushes guard the same way).
+        try:
+            subscriber(dict(entry))
+        except Exception:  # noqa: BLE001
+            _LOGGER.debug("PHIL9000 analysis-log subscriber failed", exc_info=True)
 
 
 async def async_persist_log(hass: HomeAssistant, runtime: Phil9000Runtime) -> None:
@@ -683,6 +688,14 @@ def _created_learned(runtime: Phil9000Runtime) -> list[Behaviour]:
         try:
             behaviour = Behaviour.from_dict(demo["pattern"])
         except (KeyError, TypeError, ValueError):
+            # Review #4 (hm): a corrupt stored pattern must not count as
+            # known — but say so, or the nightly silently forgets rows.
+            _LOGGER.warning(
+                "PHIL9000 could not read the stored pattern for automation %r;"
+                " it will not be recognised as already created",
+                record.id,
+                exc_info=True,
+            )
             continue
         behaviour.status = BehaviourStatus.CONFIRMED
         rows.append(behaviour)

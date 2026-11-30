@@ -41,6 +41,17 @@ def test_split_specs_separates_domains_from_entity_ids() -> None:
     assert entity_ids == {"light.desk"}
 
 
+def test_split_specs_drops_malformed_entity_ids() -> None:
+    """Review #4 (hm): a spec with a '.' was an entity id no matter how
+    malformed — "light." and ".kitchen" became never-matching entries.
+    Junk is dropped; the is_valid_entity_id helper is now actually used."""
+    domains, entity_ids = split_specs(
+        ["light.", ".kitchen", "light.desk", "binary_sensor", "light.kitchen"]
+    )
+    assert entity_ids == {"light.desk", "light.kitchen"}
+    assert domains == {"binary_sensor"}
+
+
 def test_exact_ids_match_and_exclusion_wins() -> None:
     subs = Subscriptions(["light.desk"], exclude=["light.desk"])
     assert not subs.matches("light.desk")

@@ -177,6 +177,17 @@ def _walk(node: Any, path: str, visit: Any) -> None:  # noqa: ANN001
         visit(f"{path}", None, node)
 
 
+def _template_entities(node: str) -> set[str]:
+    """Every entity referenced inside a Jinja template string (states('x'),
+    states["x"], state_attr('x', ...)). One extractor for the collector
+    and the validator so the two can never disagree on what a template
+    touches."""
+    found: set[str] = set()
+    for regex in (_STATE_IN_TEMPLATE_RE, _STATE_SUBSCRIPT_RE, _STATE_ATTR_RE):
+        found.update(regex.findall(node))
+    return found
+
+
 def automation_entities(config: dict[str, Any]) -> set[str]:
     """Every entity id referenced anywhere in the config (values + templates)."""
     found: set[str] = set()
@@ -194,9 +205,7 @@ def automation_entities(config: dict[str, Any]) -> set[str]:
             for item in node:
                 visit(item)
         elif isinstance(node, str):
-            found.update(_STATE_IN_TEMPLATE_RE.findall(node))
-            found.update(_STATE_SUBSCRIPT_RE.findall(node))
-            found.update(_STATE_ATTR_RE.findall(node))
+            found.update(_template_entities(node))
         return
 
     visit(config)
@@ -312,7 +321,7 @@ def _check_node(
         report.errors.append(f"{path}: targets {key} {value!r} — use explicit entity_id")
         return
     if isinstance(key, str) and key == "entity_id":
-        values = list(value) if isinstance(value, list) and not isinstance(value, str) else [value]
+        values = list(value) if isinstance(value, list) else [value]
         for entity in values:
             if not isinstance(entity, str):
                 continue
@@ -350,11 +359,7 @@ def _check_node(
                 f"{path}: trigger.to_state is an object — compare "
                 "trigger.to_state.state == '...' (a bare comparison is always false)"
             )
-        for entity in (
-            _STATE_IN_TEMPLATE_RE.findall(value)
-            + _STATE_SUBSCRIPT_RE.findall(value)
-            + _STATE_ATTR_RE.findall(value)
-        ):
+        for entity in _template_entities(value):
             if entity not in allowed_entities:
                 report.errors.append(
                     f"{path}: template references {entity}, which was never "

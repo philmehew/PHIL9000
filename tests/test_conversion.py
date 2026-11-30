@@ -32,6 +32,7 @@ from tests.helpers import (
     KITCHEN,
     OFFICE,
     capture_calls,
+    flush_saves,
     native_env,
     native_rows,
     reload_behaviours,
@@ -172,6 +173,7 @@ async def test_confirmed_rows_become_native_automations(hass: HomeAssistant, tmp
         set_state(hass, OFFICE, "off")
         set_state(hass, KITCHEN, "on")
         await hass.async_block_till_done()
+        await flush_saves(hass)  # counts persist debounced, not per-firing
         hit_row = next(r for r in native_rows(hass) if r.id == "rec-legacy0001")
     assert hit_row.hits >= 1
 

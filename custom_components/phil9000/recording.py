@@ -782,8 +782,9 @@ def direct_native_automation(session: RecordingSession) -> dict[str, Any]:
             "entity_id": item.entity_id,
             "id": f"t{position + 1}",  # choose() branches on trigger.id
         }
-        if item.to_state and not _looks_like_timestamp(item.to_state):
-            trigger["to"] = item.to_state
+        normalized = normalise_press_state(item.to_state)
+        if normalized != ANY_CHANGE:  # a press/timestamp = any-change, no `to`
+            trigger["to"] = normalized
         triggers.append(trigger)
     if not triggers:
         raise ValueError("no triggers captured")
@@ -811,12 +812,13 @@ def direct_native_automation(session: RecordingSession) -> dict[str, Any]:
         for position, trigger_item in enumerate(session.triggers):
             bucket = buckets[position]
             conditions: list[dict[str, Any]]
-            if trigger_item.to_state and not _looks_like_timestamp(trigger_item.to_state):
+            normalized = normalise_press_state(trigger_item.to_state)
+            if normalized != ANY_CHANGE:
                 conditions = [
                     {
                         "condition": "state",
                         "entity_id": trigger_item.entity_id,
-                        "state": trigger_item.to_state,
+                        "state": normalized,
                     }
                 ]
             else:

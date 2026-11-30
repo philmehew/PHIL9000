@@ -25,6 +25,7 @@ from tests.helpers import (
     _fire_state_changed,
     capture_calls,
     fire_evening,
+    flush_saves,
     native_env,
     native_rows,
     reload_behaviours,
@@ -959,6 +960,7 @@ async def test_record_native_propose_and_create(
     out = await _send(client, 14, {"type": "phil9000/behaviours"})
     row = next(r for r in out["result"]["native_automations"] if r["id"] == automation_id)
     assert row["hits"] == 1
+    await flush_saves(hass)  # counts persist debounced, not per-firing
     import yaml as yaml_mod
 
     with open(hass.config.path("phil9000", "native_automations.yaml"), encoding="utf-8") as fh:

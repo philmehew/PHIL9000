@@ -37,12 +37,17 @@ def is_valid_entity_id(entity_id: str) -> bool:
 
 
 def split_specs(specs: Iterable[str]) -> tuple[set[str], set[str]]:
-    """Split subscription specs into (domains, entity_ids) by presence of '.'."""
+    """Split subscription specs into (domains, entity_ids) by presence of '.'.
+
+    A spec with a '.' must be a well-formed entity id; junk like "light." or
+    ".kitchen" is dropped rather than treated as a (never-matching) entity.
+    """
     domains: set[str] = set()
     entity_ids: set[str] = set()
     for spec in specs:
         if "." in spec:
-            entity_ids.add(spec)
+            if is_valid_entity_id(spec):
+                entity_ids.add(spec)
         else:
             domains.add(spec)
     return domains, entity_ids
