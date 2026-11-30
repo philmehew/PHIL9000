@@ -11,6 +11,7 @@ tests/helpers.py.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from custom_components.phil9000.const import (
     CONF_ENTITIES,
     CONF_EXCLUDE_ENTITIES,
     DOMAIN,
+    OPTION_ANALYSIS_ENABLED,
     OPTION_NOTIFY_ENTITY,
     SERVICE_CONFIRM_BEHAVIOUR,
     SERVICE_DISMISS_BEHAVIOUR,
@@ -1013,6 +1015,50 @@ async def test_commit_recording_persists_before_pushing(hass: HomeAssistant, tmp
     snapshot = await runtime.async_commit_recording(hass)
     assert events == ["save", "push"]
     assert snapshot["notes"] == "ordered"
+
+
+async def test_unload_cancels_background_tasks_before_flushing(
+    hass: HomeAssistant, tmp_path, monkeypatch
+) -> None:
+    """Review #5 F2: the conversion and nightly tasks were fire-and-forget —
+    they outlived the entry, kept persisting against the popped runtime and
+    could land writes AFTER async_unload_entry's stop-flush. Background tasks
+    are tracked on the runtime now, and the unload cancels them first."""
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    from custom_components.phil9000 import analysis as analysis_module
+
+    native_env(hass, tmp_path)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    landed = {"tail": 0}
+
+    async def slow_nightly(
+        _hass: HomeAssistant, _entry: object, _runtime: object, **_: object
+    ) -> None:
+        started.set()
+        await release.wait()
+        landed["tail"] += 1  # stand-in for the nightly's persist tail
+
+    monkeypatch.setattr(analysis_module, "async_run_analysis", slow_nightly)
+    entry = await setup_entry(hass, options={OPTION_ANALYSIS_ENABLED: True})
+    runtime = hass.data[DOMAIN][entry.entry_id]
+
+    async_fire_time_changed(hass, dt_util.now() + timedelta(days=2))
+    # NO async_block_till_done here: the nightly task is deliberately
+    # unfinished (that is the scenario) and the hass harness waits for it.
+    await asyncio.wait_for(started.wait(), timeout=2)
+    assert runtime.background_tasks  # the running nightly is tracked
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert not runtime.background_tasks
+    release.set()
+    for _ in range(20):
+        await asyncio.sleep(0.02)
+        if landed["tail"]:
+            break
+    assert landed["tail"] == 0  # the cancelled run never reached its persist tail
 
 
 async def test_unload_persists_the_recording_session(hass: HomeAssistant, tmp_path) -> None:

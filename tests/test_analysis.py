@@ -1013,6 +1013,52 @@ def _seed_confirmed_recording(runtime, behaviour_id: str = "rec-refine01") -> st
     return behaviour_id
 
 
+async def test_refine_persists_under_the_command_lock(hass: HomeAssistant, monkeypatch) -> None:
+    """Review #5 F2: both refines persisted the session AFTER releasing
+    runtime.recording_command() — a panel command could slip in there and
+    mutate the session while the executor was serialising it (torn
+    snapshot). Persisting now happens inside the command lock, exactly
+    where the panel commits do it."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+    behaviour_id = _seed_confirmed_recording(runtime, "rec-lock01")
+
+    saved_with_cmd_lock: list[bool] = []
+    real_save = runtime.recording_store.save
+
+    def watched_save(session: object) -> None:
+        # The save runs on an executor thread; .locked() is plain state.
+        saved_with_cmd_lock.append(runtime._recording_cmd_lock.locked())
+        real_save(session)
+
+    monkeypatch.setattr(runtime.recording_store, "save", watched_save)
+
+    agent = FakeAgent(
+        json.dumps(
+            {
+                "name": "Front Room TV Pause Light",
+                "description": "Light follows the TV on Fridays.",
+                "steps": [
+                    {"entity_id": OFFICE, "to_state": "on", "max_gap_seconds": 900},
+                    {"entity_id": KITCHEN, "to_state": "off", "max_gap_seconds": 600},
+                ],
+                "actions": [
+                    {"domain": "switch", "service": "turn_off", "entity_id": "switch.desk"}
+                ],
+                "weekdays": [5],
+                "cooldown_seconds": 600,
+                "reply": "Fridays only now.",
+            }
+        )
+    )
+    await async_run_behaviour_refine(
+        hass, entry, runtime, behaviour_id, "Fridays only", agent_call=agent
+    )
+    assert saved_with_cmd_lock  # the staging persist fired
+    assert all(saved_with_cmd_lock)  # …and every time, under the command lock
+
+
 async def test_refine_existing_recorded_automation(hass: HomeAssistant) -> None:
     """Refine sends the behaviour's own definition and STAGES the revision:
     the live automation is untouched until Create applies it."""

@@ -552,15 +552,18 @@ async def llm_pass(
     *,
     error_prefix: str,
     started: str,
-    persist_recording: bool = False,
 ) -> AsyncIterator[_LlmPass]:
     """One LLM pass's shared lifecycle, so finding 4's invariant holds by
     construction.
 
     Refuses re-entry, sets the running flag, logs ``started``, and — whatever
     the body does — guarantees exactly ONE terminal log line with the flag
-    already cleared, then persists the analysis log (and, when asked, the
-    recording session). The body runs with a :class:`_LlmPass` handle and calls
+    already cleared, then persists the analysis log. Recording mutations
+    persist INSIDE the staging block (under runtime.recording_command()),
+    never from here: review #5 F2 — persisting after the command lock is
+    released lets a panel command mutate the session while this executor
+    write serialises it, a torn snapshot landing on disk. The body runs
+    with a :class:`_LlmPass` handle and calls
     ``run.finish(message)`` for its own success line (an unremarkable pass that
     forgets gets a default "Finished in Ns"). No error path can log while the
     flag is still set: that ordering used to live in every pass's ``except`` and
@@ -586,8 +589,6 @@ async def llm_pass(
     finally:
         runtime.analysis_running = False
         await runtime.async_persist_analysis_log(hass)
-        if persist_recording:
-            await runtime.async_persist_recording(hass)
 
 
 async def async_run_analysis(
@@ -968,7 +969,6 @@ async def async_run_recording_pass(
         runtime,
         error_prefix="Recording proposal failed",
         started=f"Recording {kind} started (native)",
-        persist_recording=True,
     ) as run:
         log_run(
             runtime,
@@ -1045,6 +1045,10 @@ async def async_run_recording_pass(
             session.proposal = staged
             session.proposal_id = proposal_id
             session.touch()
+            # Persist under the command lock (review #5 F2): the panel's
+            # own commands commit under it too, so nothing can mutate the
+            # session while this write serialises it.
+            await runtime.async_persist_recording(hass)
         for line in summary[:6]:
             log_run(runtime, "info", f"Staged: {line}")
         run.finish(
@@ -1355,7 +1359,7 @@ async def async_run_native_refine(
             session.proposal = staged
             session.proposal_id = automation_id
             session.touch()
-        await runtime.async_persist_recording(hass)
+            await runtime.async_persist_recording(hass)  # under the lock: F2
         run.finish(
             f"Refine staged for Create in {run.elapsed:.0f}s "
             "(the automation runs unchanged until Create)"
@@ -1448,7 +1452,7 @@ async def async_run_behaviour_refine(
             session.proposal = result.proposal
             session.proposal_id = behaviour_id
             session.touch()
-        await runtime.async_persist_recording(hass)
+            await runtime.async_persist_recording(hass)  # under the lock: F2
         reply_line = str(result.proposal.get("reply") or "").strip()
         run.finish(
             f"Refine staged for Create in {run.elapsed:.0f}s "

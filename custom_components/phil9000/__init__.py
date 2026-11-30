@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -133,6 +133,12 @@ class Phil9000Runtime:
     # detection evidence and the LLM digest read.
     event_rows: list[dict] = field(default_factory=list)
     event_store: EventRingStore | None = None
+    # Background tasks this entry started (legacy conversion, nightly
+    # analysis). Review #5 F2: fire-and-forget tasks outlived the entry —
+    # a nightly mid-run kept persisting against the popped runtime and
+    # could land its write after the unload stop-flush, the data-loss
+    # window. Tracked here so async_unload_entry cancels them FIRST.
+    background_tasks: set[asyncio.Task[None]] = field(default_factory=set)
     _event_save_pending: bool = False
     _recording_save_pending: bool = False
     _hits_save_pending: bool = False
@@ -581,6 +587,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     hass.data[DOMAIN][entry.entry_id] = runtime
 
+    def _spawn(coro: Coroutine[Any, Any, None]) -> None:
+        """Start a tracked background task (see Phil9000Runtime.background_tasks)."""
+        task = hass.async_create_task(coro)
+        runtime.background_tasks.add(task)
+        task.add_done_callback(runtime.background_tasks.discard)
+
     unsub = hass.bus.async_listen(EVENT_STATE_CHANGED, _event_handler(hass, runtime))
     entry.async_on_unload(unsub)
     # Event entities (buttons, remotes) fire "event"-type bus messages instead
@@ -626,7 +638,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 )
 
     if hass.is_running:
-        hass.async_create_task(_convert_legacy_rows())
+        _spawn(_convert_legacy_rows())
     else:
         from homeassistant.const import (  # function-local: purity guard
             EVENT_HOMEASSISTANT_START,
@@ -635,7 +647,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
         @callback
         def _kick_conversion(_event: Event) -> None:
-            hass.async_create_task(_convert_legacy_rows())
+            _spawn(_convert_legacy_rows())
 
         entry.async_on_unload(
             hass.bus.async_listen_once(EVENT_HOMEASSISTANT_START, _kick_conversion)
@@ -676,7 +688,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
         @callback
         def _nightly(now) -> None:  # noqa: ANN001
-            hass.async_create_task(_async_nightly_analysis(hass, entry, runtime))
+            _spawn(_async_nightly_analysis(hass, entry, runtime))
 
         entry.async_on_unload(
             async_track_time_change(
@@ -757,6 +769,14 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # while we flush. Without the flag an arriving press would re-capture
         # into the flushed session and re-arm the save debounce.
         runtime.stopped = True
+        # Then stop the background tasks (review #5 F2): a nightly analysis
+        # or legacy conversion still running would keep persisting against
+        # this popped runtime and could land its write AFTER the flushes
+        # below. Cancelling is safe by construction — every store write is
+        # atomic (atomic_yaml_dump), so a cancelled save is no write.
+        for task in list(runtime.background_tasks):
+            task.cancel()
+        runtime.background_tasks.clear()
         # Cancel any pending debounce flushes so they cannot fire against
         # this popped runtime, then flush the event ring, the recording
         # session and behaviours ourselves. Entry unload also runs on HA
@@ -1103,6 +1123,8 @@ def _run_analysis_service_handler(hass: HomeAssistant, entry: ConfigEntry):  # n
 async def _async_nightly_analysis(
     hass: HomeAssistant, entry: ConfigEntry, runtime: Phil9000Runtime
 ) -> None:
+    if runtime.stopped:  # unloaded between the timer firing and the task starting
+        return
     try:
         await analysis.async_run_analysis(hass, entry, runtime, trigger="nightly")
     except analysis.AnalysisUnavailableError as err:
