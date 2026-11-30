@@ -887,6 +887,38 @@ async def test_recording_proposal_stages_a_native_automation(hass: HomeAssistant
     assert not [bid for bid in runtime.engine.behaviours if bid.startswith("rec-")]
 
 
+async def test_staging_aborts_when_the_recording_changed_during_the_pass(
+    hass: HomeAssistant, tmp_path
+) -> None:
+    """Review #4 F2 regression: a Create or Discard on another connection
+    during the model's turn used to strand the result — the proposal was
+    staged into the very session Create had just cleared, silently losing it
+    (and the card disagreed with itself). Staging now takes the runtime's
+    recording command lock and re-checks a structural baseline: the session
+    must be untouched since the model was asked."""
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    hass.config.config_dir = str(config_dir)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+    capture_calls(hass, "switch", "turn_on")
+    at = datetime(2026, 11, 25, 18, 0, tzinfo=UTC)
+    runtime.recording.set_mode("trigger")
+    runtime.recording.capture("trigger", OFFICE, "off", "on", at)
+    runtime.recording.set_mode("action")
+    runtime.recording.capture("action", "switch.desk", "off", "on", at)
+
+    async def discard_while_thinking(_hass, _agent_id, _prompt) -> str:
+        runtime.recording.clear()  # the user hits Discard on another tab
+        return NATIVE_YAML
+
+    with pytest.raises(AnalysisUnavailableError):
+        await async_run_recording_pass(hass, entry, runtime, agent_call=discard_while_thinking)
+    assert runtime.recording.proposal is None
+    assert runtime.recording.proposal_id is None
+
+
 # -- the AI master switch -----------------------------------------------------
 
 

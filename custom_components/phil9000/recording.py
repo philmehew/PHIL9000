@@ -153,6 +153,18 @@ class RecordingSession:
     proposal_id: str | None = None
     conversation: list[dict[str, str]] = field(default_factory=list)
     started_at: datetime | None = None
+    # Monotonic mutation counter (never persisted): structural changes bump
+    # it, so an LLM pass can re-check — under the runtime's command lock,
+    # just before staging — whether the session it sent the model is still
+    # the session on screen. Only STRUCTURAL commands touch it (mode flips,
+    # removes, clears, notes, staging): arriving captures must not abort a
+    # proposal the model is already writing, so capture() deliberately does
+    # not bump.
+    changes: int = 0
+
+    def touch(self) -> None:
+        """Record that the session changed (invalidates in-flight passes)."""
+        self.changes += 1
 
     # -- capture ----------------------------------------------------------
 
@@ -177,6 +189,7 @@ class RecordingSession:
         self.mode = mode
         if mode is not None and self.started_at is None:
             self.started_at = datetime.now(UTC)
+        self.touch()
 
     def capture(
         self,
@@ -192,6 +205,9 @@ class RecordingSession:
         bucket.append(item)
         if len(bucket) > MAX_ITEMS_PER_MODE:
             del bucket[:-MAX_ITEMS_PER_MODE]
+        # No touch(): an arriving press must not invalidate a proposal pass
+        # already in flight — the counter guards STRUCTURAL commands (mode
+        # flips, clears, staging) that would strand or wipe a result.
         return item
 
     def remove(self, kind: str, item_id: str) -> bool:
@@ -200,6 +216,7 @@ class RecordingSession:
         for index, item in enumerate(bucket):
             if item.item_id == item_id:
                 del bucket[index]
+                self.touch()
                 return True
         return False
 
@@ -208,6 +225,7 @@ class RecordingSession:
         bucket = self._bucket(kind)
         count = len(bucket)
         bucket.clear()
+        self.touch()
         return count
 
     def add_turn(self, role: str, text: str) -> None:
@@ -223,6 +241,7 @@ class RecordingSession:
         self.notes = ""
         self.proposal = None
         self.proposal_id = None
+        self.touch()
         self.conversation = []
         self.started_at = None
 

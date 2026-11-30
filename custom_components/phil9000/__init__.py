@@ -17,7 +17,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -131,6 +132,7 @@ class Phil9000Runtime:
     event_rows: list[dict] = field(default_factory=list)
     event_store: EventRingStore | None = None
     _event_save_pending: bool = False
+    _recording_save_pending: bool = False
     # Serialise each file's writes. Several coroutines persist the same store
     # (the nightly analysis, panel edits, the hit counter, recording passes);
     # without a lock an older in-memory snapshot can land after a newer one and
@@ -138,10 +140,25 @@ class Phil9000Runtime:
     _save_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _native_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _recording_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
-    # The debounce timer's cancel handle: kept so entry unload can cancel a
+    # Serialise the recording-session MUTATORS that cross awaits: Create
+    # (handle_record_save) reads the session, then awaits the validator, the
+    # item lookup and the HA commit before clearing it — without this a
+    # record_mode/record_refine on another connection could flip mode or
+    # stage a proposal into the session Create is about to clear (losing it).
+    # LLM passes do NOT hold it across the model turn; they take it only to
+    # stage, after re-checking session.changes (see RecordingSession).
+    _recording_cmd_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    # The debounce timers' cancel handles: kept so entry unload can cancel a
     # pending flush and run it itself, rather than have it fire against a
     # runtime that is already being torn down.
     _event_save_cancel: Callable[[], None] | None = field(default=None, repr=False)
+    _recording_save_cancel: Callable[[], None] | None = field(default=None, repr=False)
+    # Set at the top of entry unload: HA unsubscribes the entry's bus
+    # listeners only AFTER async_unload_entry returns (config_entries
+    # ._async_process_on_unload), so events still fire against us during the
+    # unload window. Handlers must not mutate state the unload has just
+    # flushed or re-arm save debounces against a popped runtime.
+    stopped: bool = False
     # Whether the household has an LLM route for proposals (configured
     # agent, or an agent integration present). Drives the panel's
     # simplified no-LLM record flow. Recomputed on setup, entry data
@@ -213,10 +230,11 @@ class Phil9000Runtime:
         """
         behaviour = self.require_behaviour(behaviour_id)
         record = await learned.async_create_from_behaviour(hass, self, behaviour, name=name)
-        if behaviour_id == self.recording.proposal_id and self.recording.mode is not None:
-            self.recording.clear()
-            await self.async_persist_recording(hass)
-            self.push_recording()
+        async with self.recording_command():
+            if behaviour_id == self.recording.proposal_id and self.recording.mode is not None:
+                self.recording.clear()
+                await self.async_persist_recording(hass)
+                self.push_recording()
         return record
 
     async def async_set_status(
@@ -346,6 +364,18 @@ class Phil9000Runtime:
             except Exception:  # noqa: BLE001 — a stale connection must not break capture
                 _LOGGER.debug("PHIL9000 recording subscriber failed", exc_info=True)
 
+    @asynccontextmanager
+    async def recording_command(self) -> AsyncIterator[None]:
+        """Serialize recording-session commands (see _recording_cmd_lock).
+
+        Held by the websocket mutators (mode/remove/notes/clear/Create) for
+        their whole read-modify-write tail, and by the LLM passes for
+        STAGING ONLY — never across the model turn. Never held while waiting
+        on another lock except recording.yaml's own write lock below it.
+        """
+        async with self._recording_cmd_lock:
+            yield
+
     def schedule_event_save(self, hass: HomeAssistant) -> None:
         """Persist the event ring soon, collapsed: button runs arrive in bursts."""
         if self._event_save_pending:
@@ -377,6 +407,35 @@ class Phil9000Runtime:
             self._event_save_cancel()
             self._event_save_cancel = None
         self._event_save_pending = False
+
+    def schedule_recording_save(self, hass: HomeAssistant) -> None:
+        """Persist the recording session soon, collapsed.
+
+        A demonstration is a burst of presses; the same debounce the event
+        ring uses keeps each press from spawning its own untracked save
+        task, and the unload flush (async_unload_entry) is the stop-flush,
+        so nothing outstanding dies with the loop.
+        """
+        if self._recording_save_pending:
+            return
+        self._recording_save_pending = True
+        from homeassistant.helpers.event import (  # function-local: purity guard
+            async_call_later,
+        )
+
+        async def _flush(now: datetime) -> None:  # noqa: ARG001
+            self._recording_save_pending = False
+            self._recording_save_cancel = None
+            await self.async_persist_recording(hass)
+
+        self._recording_save_cancel = async_call_later(hass, SAVE_DEBOUNCE_SECONDS, _flush)
+
+    def cancel_recording_save(self) -> None:
+        """Stop any pending recording-debounce flush (called on unload)."""
+        if self._recording_save_cancel is not None:
+            self._recording_save_cancel()
+            self._recording_save_cancel = None
+        self._recording_save_pending = False
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:  # noqa: ARG001
@@ -610,14 +669,20 @@ async def _async_ensure_ui(hass: HomeAssistant) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runtime: Phil9000Runtime | None = hass.data[DOMAIN].pop(entry.entry_id, None)
     if runtime is not None:
-        # Cancel any pending debounce flush so it cannot fire against this
-        # popped runtime, then flush the event ring, the recording session
-        # and behaviours ourselves. Entry unload also runs on HA shutdown,
-        # so this is the stop-flush. The recording matters most: captures
-        # persist via untracked fire-and-forget tasks, so without this the
-        # last captures of a demonstration could die with the dying loop —
-        # a crash mid-demonstration must not lose what the user showed it.
+        # Stop the world first: HA unsubscribes this entry's bus listeners
+        # only after async_unload_entry returns, so events still arrive
+        # while we flush. Without the flag an arriving press would re-capture
+        # into the flushed session and re-arm the save debounce.
+        runtime.stopped = True
+        # Cancel any pending debounce flushes so they cannot fire against
+        # this popped runtime, then flush the event ring, the recording
+        # session and behaviours ourselves. Entry unload also runs on HA
+        # shutdown, so this is the stop-flush. The recording matters most:
+        # without this the last captures of a demonstration could die with
+        # the dying loop — a crash mid-demonstration must not lose what the
+        # user showed it.
         runtime.cancel_event_save()
+        runtime.cancel_recording_save()
         await runtime._async_flush_events(hass)
         await runtime.async_persist_recording(hass)
         await runtime.async_persist_behaviours(hass)
@@ -658,6 +723,8 @@ def _event_handler(
 
     @callback
     def handle_event(event: Event) -> None:
+        if runtime.stopped:
+            return  # unload window: HA has not unsubscribed us yet (see async_unload_entry)
         new_state = event.data.get("new_state")
         entity_id = event.data["entity_id"]
         if new_state is None:  # entity removed
@@ -745,6 +812,8 @@ def _event_bus_handler(
 
     @callback
     def handle_event(event: Event) -> None:
+        if runtime.stopped:
+            return  # unload window: HA has not unsubscribed us yet (see async_unload_entry)
         if event.event_type != "event":
             return  # everything else on the bus is not an event-entity firing
         data = event.data or {}
@@ -773,6 +842,8 @@ def _hit_counter_handler(hass: HomeAssistant, runtime: Phil9000Runtime):  # noqa
     from homeassistant.helpers import entity_registry as er  # function-local: purity guard
 
     async def handle_triggered(event: Event) -> None:
+        if runtime.stopped:
+            return  # unload window: HA has not unsubscribed us yet (see async_unload_entry)
         entity_id = (event.data or {}).get("entity_id")
         if not isinstance(entity_id, str) or not entity_id.startswith("automation."):
             return
@@ -852,7 +923,9 @@ def _capture_recording(
         observation.timestamp,
     )
     runtime.push_recording()
-    hass.async_create_task(runtime.async_persist_recording(hass))
+    # Debounced, like the event ring: an untracked fire-and-forget task can
+    # be dropped by shutdown; the unload flush is the guaranteed stop-write.
+    runtime.schedule_recording_save(hass)
 
 
 # -- confirm / dismiss services -------------------------------------------

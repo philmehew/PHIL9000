@@ -934,6 +934,11 @@ async def async_run_recording_pass(
     )
     agent_id = entry.options.get(OPTION_AGENT_ID)
     kind = "refine" if message is not None else "proposal"
+    # Structural baseline: re-checked under the command lock before staging
+    # (below), so a Create/clear/mode-flip on another connection during the
+    # model turn cannot strand this result on a session that no longer holds
+    # the demonstration it was built from.
+    seen = session.changes
     async with llm_pass(
         hass,
         runtime,
@@ -1013,8 +1018,15 @@ async def async_run_recording_pass(
             "summary": summary,
             "yaml": yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
         }
-        session.proposal = staged
-        session.proposal_id = proposal_id
+        async with runtime.recording_command():
+            if session.changes != seen:
+                raise AnalysisUnavailableError(
+                    "the recording changed while the model was thinking — nothing was "
+                    "staged; try again"
+                )
+            session.proposal = staged
+            session.proposal_id = proposal_id
+            session.touch()
         for line in summary[:6]:
             log_run(runtime, "info", f"Staged: {line}")
         run.finish(
@@ -1249,6 +1261,8 @@ async def async_run_native_refine(
         raise AnalysisUnavailableError(
             "the recording card already holds work — create or discard it first"
         )
+    # Structural baseline, re-checked under the command lock at staging.
+    seen = session.changes
 
     allowed = set(runtime.observed_entities(hass))
     allowed |= set(record.demo.get("entities") or ())
@@ -1317,8 +1331,15 @@ async def async_run_native_refine(
             "summary": summarise_automation(config),
             "yaml": yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
         }
-        session.proposal = staged
-        session.proposal_id = automation_id
+        async with runtime.recording_command():
+            if session.changes != seen:
+                raise AnalysisUnavailableError(
+                    "the recording changed while the model was thinking — nothing was "
+                    "staged; try again"
+                )
+            session.proposal = staged
+            session.proposal_id = automation_id
+            session.touch()
         await runtime.async_persist_recording(hass)
         run.finish(
             f"Refine staged for Create in {run.elapsed:.0f}s "
@@ -1367,6 +1388,8 @@ async def async_run_behaviour_refine(
         raise AnalysisUnavailableError(
             "the recording card already holds work — create or discard it first"
         )
+    # Structural baseline, re-checked under the command lock at staging.
+    seen = session.changes
     async with llm_pass(
         hass,
         runtime,
@@ -1401,8 +1424,15 @@ async def async_run_behaviour_refine(
             )
         # Park on the session — the live automation is never touched here:
         # only Create automation (record_save) applies the revision.
-        session.proposal = result.proposal
-        session.proposal_id = behaviour_id
+        async with runtime.recording_command():
+            if session.changes != seen:
+                raise AnalysisUnavailableError(
+                    "the recording changed while the model was thinking — nothing was "
+                    "staged; try again"
+                )
+            session.proposal = result.proposal
+            session.proposal_id = behaviour_id
+            session.touch()
         await runtime.async_persist_recording(hass)
         reply_line = str(result.proposal.get("reply") or "").strip()
         run.finish(

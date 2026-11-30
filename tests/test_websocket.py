@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -43,6 +44,36 @@ def auto_enable_custom(enable_custom_integrations):  # noqa: ANN001, ARG001
 async def _send(client, msg_id: int, payload: dict) -> dict:
     await client.send_json({"id": msg_id, **payload})
     return await client.receive_json()
+
+
+async def test_recording_commands_serialize_behind_the_command_lock(
+    hass: HomeAssistant, hass_ws_client, tmp_path
+) -> None:
+    """Review #4 F2 regression: recording commands interleaved freely — a
+    second connection could flip mode or stage a proposal into the session
+    Create was mid-way through (read → validate → commit → clear), losing
+    work. Every command handler now queues behind the runtime's recording
+    command lock. (Config dir isolated: record_mode persists the session.)"""
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    hass.config.config_dir = str(config_dir)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    client = await hass_ws_client(hass)
+
+    guard = runtime._recording_cmd_lock  # stand in for a long-running Create
+    await guard.acquire()
+    try:
+        task = asyncio.create_task(
+            _send(client, 11, {"type": "phil9000/record_mode", "mode": "trigger"})
+        )
+        await asyncio.sleep(0.1)
+        assert not task.done()  # the command waits behind the held lock
+    finally:
+        guard.release()
+    result = await asyncio.wait_for(task, 1)
+    assert result["success"] is True
+    assert runtime.recording.mode == "trigger"
 
 
 async def test_behaviours_list_preview_and_learned_create(

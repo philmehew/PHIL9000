@@ -881,6 +881,73 @@ async def test_recording_saves_are_serialised(hass: HomeAssistant) -> None:
     assert state["highest"] == 1
 
 
+async def test_events_during_the_unload_window_are_ignored(hass: HomeAssistant, tmp_path) -> None:
+    """Review #4 F1 regression: HA unsubscribes an entry's bus listeners only
+    AFTER async_unload_entry returns (_async_process_on_unload), so a press
+    arriving in that window re-captured into the just-flushed session and
+    re-armed the save debounce against the popped runtime. Calling the
+    integration's unload directly leaves the listeners subscribed — exactly
+    the window HA produces. (Config dir isolated per the shared-testing_config
+    convention.)"""
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    hass.config.config_dir = str(config_dir)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    set_state(hass, OFFICE, "off")
+    await hass.async_block_till_done()
+    runtime.recording.set_mode("trigger")
+    set_state(hass, OFFICE, "on")
+    await hass.async_block_till_done()
+    assert [i.entity_id for i in runtime.recording.triggers] == [OFFICE]
+
+    from custom_components.phil9000 import async_unload_entry
+
+    await async_unload_entry(hass, entry)
+    await hass.async_block_till_done()
+
+    # The bus listeners are still live: in the real flow HA removes them in
+    # the step that follows. They must now be inert.
+    set_state(hass, KITCHEN, "on")
+    set_state(hass, OFFICE, "off")
+    await hass.async_block_till_done()
+
+    assert [i.entity_id for i in runtime.recording.triggers] == [OFFICE]
+    assert runtime._recording_save_pending is False
+    assert runtime._event_save_pending is False
+
+
+async def test_capture_persists_are_debounced(hass: HomeAssistant, tmp_path) -> None:
+    """Review #4 F1: every press spawned an untracked fire-and-forget persist
+    task HA shutdown could drop mid-write; the event ring's pattern — one
+    debounced flush while pressing, stop-flush on unload — now covers
+    captures too."""
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    hass.config.config_dir = str(config_dir)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    set_state(hass, OFFICE, "off")
+    await hass.async_block_till_done()
+    runtime.recording.set_mode("trigger")
+    set_state(hass, OFFICE, "on")
+    await hass.async_block_till_done()
+    assert len(runtime.recording.triggers) == 1
+    assert runtime._recording_save_pending is True  # one debounce, no task per press
+
+    from custom_components.phil9000.const import CONFIG_DIR, RECORDING_FILE
+    from custom_components.phil9000.yaml_store import RecordingStore
+
+    recording_file = Path(hass.config.path(CONFIG_DIR, RECORDING_FILE))
+    assert not recording_file.exists()  # a press writes nothing on its own
+
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert runtime._recording_save_pending is False  # unload cancelled the flush
+    saved = RecordingStore(hass.config.path(CONFIG_DIR, RECORDING_FILE)).load()
+    assert [i.entity_id for i in saved.triggers] == [OFFICE]  # …and wrote it itself
+
+
 async def test_unload_persists_the_recording_session(hass: HomeAssistant, tmp_path) -> None:
     """F8 regression: sensor captures persist via untracked fire-and-forget
     tasks, so unload (which also runs on HA shutdown) must flush the session
