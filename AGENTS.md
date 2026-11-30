@@ -186,9 +186,10 @@ External reviews keep re-suggesting these consolidations. They are
   deliberately pinned by the unload/debounce tests. Three explicit copies
   beat untyped indirection here. (declined in review #5, recorded review #6)
 - **`make_validator(...)` factory for the three validate closures**
-  (`analysis.py`): the per-pass `retry_hint`/`terminal` variations ARE the
-  design from review #3; a shared factory would take parameters for every
-  difference and save nothing. (declined in reviews #3 and #5)
+  (`analysis.py`, now `passes.py`): the per-pass `retry_hint`/`terminal`
+  variations ARE the design from review #3; a shared factory would take
+  parameters for every difference and save nothing. (declined in reviews
+  #3 and #5)
 - **The websocket handler guard/subscribe shape**
   (`_entry_or_error` + `connection.subscriptions` bookkeeping): this is
   HA's handler idiom, one `if ... is None: return` per handler; collapsing

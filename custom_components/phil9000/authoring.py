@@ -8,9 +8,9 @@ YAML, otherwise a deterministic build runs, and an LLM whose output is rejected
 falls back to the deterministic build **loudly**. This module holds the pure
 parts — the mode decision and the prompt that turns a learned pattern into a
 YAML-authoring request. The async orchestration (agent call, whitelist
-validation, repair retry, loud fallback, persist) lives in ``analysis.py``,
-which already owns the agent-call and validator helpers, mirroring the recorded
-proposal pass so both origins author the same way.
+validation, repair retry, loud fallback, persist) lives in ``analysis.py``
+(on the ``agent`` transport), mirroring the recorded proposal pass so both
+origins author the same way.
 """
 
 from __future__ import annotations

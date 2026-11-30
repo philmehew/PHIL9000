@@ -1,8 +1,9 @@
 """LLM analyser helpers (Milestone 5 + refinement): summaries, prompts, parsing.
 
 Pure Python — no Home Assistant imports (guarded by tests/test_purity.py).
-The HA plumbing (recorder reads, conversation-agent call, scheduling) lives
-in analysis.py. This module is deterministic and fully unit-testable, which
+The HA plumbing lives in the split modules: recorder reads in history.py,
+the conversation-agent call in agent.py, the scheduled passes in passes.py.
+This module is deterministic and fully unit-testable, which
 is where the guardrails matter: the LLM's output only becomes a Behaviour if
 it survives validation, and proposals are always CANDIDATEs with no actions
 attached — actions are the user's to define.
@@ -125,7 +126,7 @@ PROPOSAL_PREFIX = "llm-"
 # — a Qwen3-8B agent replied "Let me analyze the demonstration carefully."
 # and wrote 1k+ tokens of prose without ever emitting the requested JSON.
 # Reproduced against the live server; this override in the user message made
-# the same model reply with clean JSON 3/3. The repair retry in analysis.py
+# the same model reply with clean JSON 3/3. The repair retry in agent.py
 # is the second line of defence (truncation, stubborn personas).
 LLM_JSON_OUTPUT_RULE = (
     "CRITICAL OUTPUT RULE (this overrides any other instruction you have been "
