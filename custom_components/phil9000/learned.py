@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from .analyser import behaviour_signature
 from .automation_validate import report_tolerates_placeholder, validate_native_automation
-from .const import DESCRIPTION_LIMIT, NAME_LIMIT
+from .const import truncate_description, truncate_name
 from .models import Behaviour, BehaviourStatus, NativeAutomationRecord
 from .pattern_native import compile_behaviour
 from .recording import BEHAVIOUR_ID_PREFIX, summarise_automation
@@ -223,10 +223,9 @@ async def async_create_from_behaviour(
             "the compiled automation was refused: " + "; ".join(report.errors[:3])
         )
 
-    display_name = (name or behaviour.name).strip()[:NAME_LIMIT] or "Learned routine"
-    description = (
-        behaviour.description.strip()
-        or "; ".join(summarise_automation(report.config))[:DESCRIPTION_LIMIT]
+    display_name = truncate_name(name or behaviour.name) or "Learned routine"
+    description = behaviour.description.strip() or truncate_description(
+        "; ".join(summarise_automation(report.config))
     )
     # The draft did its job — the live automation config in the registry row
     # is the truth from here; the stored evidence stays the plain pattern.

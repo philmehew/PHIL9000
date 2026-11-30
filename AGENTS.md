@@ -126,6 +126,53 @@ debugging.
   starved. Direct `curl` calls to it are the fastest way to test prompts
   outside HA.
 
+## Consistency guidelines (review #7)
+
+These are process rules derived from a systemic audit of seven review rounds.
+They encode the habits that would have prevented roughly half the findings.
+
+1. **Fix the class, not the case.** When fixing a bug or applying a pattern,
+   grep the whole repo for every instance of the pattern and fix them all.
+   End the commit message with a line: "Searched for other occurrences of X:
+   found N, all fixed" (or "none"). Examples: F1 was fixed in one handler but
+   not its sibling; `[:120]` was replaced in three files but missed a fourth.
+
+2. **Rules belong in code, not comments.** When a rule must hold everywhere
+   (e.g. "demo is always a dict — read it via `demo_dict`", "names go through
+   `truncate_name`"), encode it once as a helper/property/validator so
+   violating it is impossible. A comment at each site saying "the rule is X"
+   is weaker than making the violation not compile.
+
+3. **Constants drift because nothing checks them.** For values with a
+   semantic name, funnel every use through one helper (`truncate_name`,
+   `truncate_description`) so the literal appears exactly once at its
+   definition, next to the constant name.
+
+4. **Error handling by table, not copy-paste.** Exception-to-error-code
+   mappings live in one helper (`_send_native_gate_error`) — handlers call the
+   helper; they don't hand-roll except chains that duplicate the mapping.
+
+5. **Report precisely: fixed / partially fixed / declined, with counts.**
+   "Extracted X: 3 of 4 sites" is trustworthy. "Resolved item 8" when it's
+   partially addressed is not. The decision-log section below is the template.
+
+6. **Concurrency: shared state + await = a question that needs an answer.**
+   For every piece of shared state on the runtime, the code should be able to
+   answer: "Who can write this, between which awaits, and what happens if the
+   entry dies in that window?" Home Assistant's lifecycle (setup → unload →
+   reload) makes this a checklist, not a rediscovery per review:
+   - Is the write inside a lock, a `stopped`-guard, or a `_spawn`-tracked task?
+   - Can the task be cancelled between the last await and the write?
+   - After unload, is the state read or written by any surviving reference?
+   - Executor jobs (`async_add_executor_job`) outlive `task.cancel()` — is
+     there a guard AFTER the await returns but before the next dispatch?
+
+7. **Test the boundary, not just the fix.** When writing a regression test,
+   ask "what's the one step further out?" — if you tested an apostrophe,
+   test a backslash too. If you tested a binary lenient store, test the
+   strict store. If you tested a single concurrent writer, test the rollback
+   path.
+
 ## Declined refactors (decision log)
 
 External reviews keep re-suggesting these consolidations. They are

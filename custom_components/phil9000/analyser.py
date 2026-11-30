@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from .const import DEFAULT_STEP_GAP_SECONDS, DESCRIPTION_LIMIT, NAME_LIMIT
+from .const import DEFAULT_STEP_GAP_SECONDS, truncate_description, truncate_name
 from .models import (
     Behaviour,
     BehaviourStatus,
@@ -596,8 +596,8 @@ def _to_behaviour(item: object) -> Behaviour | None:
     signature = _signature(steps, weekdays, time_start, time_end)
     return Behaviour(
         id=f"{PROPOSAL_PREFIX}{signature}",
-        name=name[:NAME_LIMIT],
-        description=str(item.get("description", "")).strip()[:DESCRIPTION_LIMIT],
+        name=truncate_name(name),
+        description=truncate_description(str(item.get("description", ""))),
         steps=steps,
         # LLM proposals never carry actions: acting is the user's decision
         # (confirm via phil9000.confirm_behaviour, actions via the panel/YAML).

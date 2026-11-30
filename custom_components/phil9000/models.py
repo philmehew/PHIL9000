@@ -335,6 +335,16 @@ class NativeAutomationRecord:
     # auto-edits the live automation — the user decides. "" when nothing to flag.
     feedback: str = ""
 
+    @property
+    def demo_dict(self) -> dict[str, Any]:
+        """The safe-read form of ``demo``: always a dict, never None.
+
+        The guard rule encoded in code (review #7, rule 2) — callers
+        should use this instead of ``record.demo or {}`` so the
+        empty-default invariant lives in exactly one place.
+        """
+        return self.demo or {}
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "type": "native",

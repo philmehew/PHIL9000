@@ -421,7 +421,7 @@ def created_feedback(
     """
     out: list[tuple[NativeAutomationRecord, str]] = []
     for record in created:
-        pattern = (record.demo or {}).get("pattern")
+        pattern = record.demo_dict.get("pattern")
         if not isinstance(pattern, dict):
             continue  # not a learned/converted pattern row
         try:

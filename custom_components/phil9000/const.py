@@ -176,6 +176,19 @@ DEFAULT_STEP_GAP_SECONDS = 300
 # are truncated to the same widths wherever they are stored or shown.
 NAME_LIMIT = 120
 DESCRIPTION_LIMIT = 500
+
+
+def truncate_name(text: str) -> str:
+    """Strip and cap a display name. Use everywhere — the [:120] literal
+    must appear only here, so a future edit cannot drift it (review #7, rule 3)."""
+    return text.strip()[:NAME_LIMIT]
+
+
+def truncate_description(text: str) -> str:
+    """Strip and cap a description. Same no-drift rule as truncate_name."""
+    return text.strip()[:DESCRIPTION_LIMIT]
+
+
 REPLY_LIMIT = 500
 # How much of a model reply is quoted back in not-YAML/not-JSON errors.
 REPLY_HEAD_LIMIT = 160

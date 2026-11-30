@@ -39,13 +39,13 @@ from .const import (
     ANALYSIS_LOG_LIMIT,
     CONF_ENTITIES,
     CONF_EXCLUDE_ENTITIES,
-    DESCRIPTION_LIMIT,
-    NAME_LIMIT,
     OPTION_AGENT_ID,
     OPTION_AI_ENABLED,
     OPTION_ANALYSIS_DAYS,
     OPTION_CUSTOM_PROMPT,
     REPLY_HEAD_LIMIT,
+    truncate_description,
+    truncate_name,
 )
 from .learned import allowed_entities_for as learned_allowed_entities_for
 from .models import Behaviour, BehaviourStatus
@@ -133,8 +133,8 @@ def _staged_native_proposal(
     return {
         "native": True,
         "automation_id": automation_id,
-        "name": name[:NAME_LIMIT],
-        "description": description[:DESCRIPTION_LIMIT],
+        "name": truncate_name(name),
+        "description": truncate_description(description),
         "config": config,
         "summary": summarise_automation(config),
         "yaml": yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
@@ -673,7 +673,7 @@ def _created_learned(runtime: Phil9000Runtime) -> list[Behaviour]:
     """
     rows: list[Behaviour] = []
     for record in runtime.native_automations:
-        demo = record.demo or {}  # the sibling-guard rule, everywhere (review #6)
+        demo = record.demo_dict  # the safe-read property (review #7, rule 2)
         if demo.get("kind") != "pattern" or not isinstance(demo.get("pattern"), dict):
             continue
         try:
@@ -702,7 +702,7 @@ def _reserved_trigger_keys(runtime: Phil9000Runtime) -> set[str]:
     """
     keys: set[str] = set()
     for record in runtime.native_automations:
-        evidence = pattern_evidence_from_recording_demo(record.demo or {})
+        evidence = pattern_evidence_from_recording_demo(record.demo_dict)
         if evidence is not None:
             keys.add(evidence_trigger_key(evidence))
     return keys
@@ -851,9 +851,7 @@ async def _async_analysis_pass(
     # lags a fresh replay of its own pattern is nudged with a "press Refine"
     # note on its card — never auto-edited (HA owns the live automation). Only
     # logged when a concern newly surfaces; silently cleared once hits catch up.
-    created_rows = [
-        r for r in runtime.native_automations if (r.demo or {}).get("kind") == "pattern"
-    ]
+    created_rows = [r for r in runtime.native_automations if r.demo_dict.get("kind") == "pattern"]
     flagged = 0
     native_changed = False
     for record, note in run_created_feedback(created_rows, events_by_entity, days):
@@ -1284,7 +1282,7 @@ async def async_run_native_refine(
     seen = session.changes
 
     allowed = set(runtime.observed_entities(hass))
-    allowed |= set((record.demo or {}).get("entities") or ())
+    allowed |= set(record.demo_dict.get("entities") or ())
     allowed |= automation_entities(current)
 
     prompt = build_native_refine_prompt(current, message=message, allowed_entities=allowed)

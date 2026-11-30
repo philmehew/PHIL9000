@@ -47,7 +47,13 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from .const import DESCRIPTION_LIMIT, NAME_LIMIT, NO_ACTIONS_NOTE, PLACEHOLDER_SERVICE, weekday_name
+from .const import (
+    NO_ACTIONS_NOTE,
+    PLACEHOLDER_SERVICE,
+    truncate_description,
+    truncate_name,
+    weekday_name,
+)
 from .models import Behaviour, BehaviourStep, action_to_script_call
 
 _EVENT_DOMAIN = "event"
@@ -209,8 +215,8 @@ def compile_behaviour(behaviour: Behaviour) -> CompiledPattern:
                 # never drift from the rule that gates it.
                 "action": PLACEHOLDER_SERVICE,
                 "data": {
-                    "title": title[:NAME_LIMIT],
-                    "message": message[:DESCRIPTION_LIMIT],
+                    "title": truncate_name(title),
+                    "message": truncate_description(message),
                     "notification_id": f"{_NOTIFICATION_ID_PREFIX}{behaviour.id}",
                 },
             }

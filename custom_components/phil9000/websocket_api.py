@@ -32,6 +32,8 @@ from .const import (
     OBSERVABLE_DOMAINS,
     OPTION_ANALYSIS_DAYS,
     domain_label_parts,
+    truncate_description,
+    truncate_name,
 )
 from .learned import LearnedCreateError
 from .models import Behaviour, BehaviourStatus, ensure_utc
@@ -123,6 +125,25 @@ def _preview(behaviour: Behaviour) -> dict[str, Any]:
         "preview_notes": notes,
         "preview_yaml": yaml.safe_dump(behaviour.draft, allow_unicode=True, sort_keys=False),
     }
+
+
+def _send_native_gate_error(connection: ActiveConnection, msg_id: int, err: Exception) -> None:
+    """The create-gate error routing (one mapping, review #7 rule 4).
+
+    LearnedCreateError → ERR_NOT_SUPPORTED (compilation / policy refusal).
+    Anything else (ValueError from require_behaviour) → ERR_NOT_FOUND.
+    Shared between set_status and learned_create so the two handlers
+    cannot drift again.
+    """
+    from homeassistant.components.websocket_api import (  # function-local: purity guard
+        ERR_NOT_FOUND,
+        ERR_NOT_SUPPORTED,
+    )
+
+    if isinstance(err, LearnedCreateError):
+        connection.send_error(msg_id, ERR_NOT_SUPPORTED, str(err))
+    else:
+        connection.send_error(msg_id, ERR_NOT_FOUND, str(err))
 
 
 def _entry(hass: HomeAssistant):  # noqa: ANN202 — ConfigEntry (HA type, purity guard)
@@ -233,8 +254,8 @@ def async_setup(hass: HomeAssistant) -> None:
                         # or {} per the sibling-guard rule (review #6):
                         # demo is always a dict today, keep it required-safe.
                         "origin": (
-                            (record.demo or {}).get("occurrences_at_creation")
-                            if (record.demo or {}).get("kind") == "pattern"
+                            record.demo_dict.get("occurrences_at_creation")
+                            if record.demo_dict.get("kind") == "pattern"
                             else None
                         ),
                         **automation_state(hass, record.id),
@@ -261,15 +282,8 @@ def async_setup(hass: HomeAssistant) -> None:
             await runtime.async_set_status(
                 hass, msg[ATTR_BEHAVIOUR_ID], BehaviourStatus(msg["status"])
             )
-        except LearnedCreateError as err:
-            # Review #5 (F1): confirming runs the whole create gate, and its
-            # refusals (dismissed row, cannot compile, HA said no) are NOT a
-            # missing behaviour — mirror handle_learned_create's routing so
-            # the panel says why instead of "no such behaviour".
-            connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
-            return
-        except ValueError as err:
-            connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
+        except (LearnedCreateError, ValueError) as err:
+            _send_native_gate_error(connection, msg["id"], err)
             return
         connection.send_result(msg["id"])
 
@@ -807,15 +821,15 @@ def async_setup(hass: HomeAssistant) -> None:
                 automation_id = f"{BEHAVIOUR_ID_PREFIX}{uuid.uuid4().hex[:12]}"
             elif session.proposal and session.proposal.get("native"):
                 config = dict(session.proposal.get("config") or {})
-                name = str(session.proposal.get("name") or "Recorded routine")[:NAME_LIMIT]
+                name = truncate_name(str(session.proposal.get("name") or "Recorded routine"))
                 if name == "Recorded routine":
                     # Rows staged before meaningful naming existed (or a model
                     # that omitted the alias): derive it from the automation.
                     name = suggest_native_name(config) or name
-                description = (
+                description = truncate_description(
                     str(session.proposal.get("description") or "").strip()
                     or "; ".join(summarise_automation(config))[:300]
-                )[:DESCRIPTION_LIMIT]
+                )
                 automation_id = str(session.proposal.get("automation_id") or "")
                 if not automation_id:
                     connection.send_error(
@@ -829,7 +843,7 @@ def async_setup(hass: HomeAssistant) -> None:
                     "no proposal to create — press Propose automation first",
                 )
                 return
-            user_name = str(msg.get("name") or "").strip()[:NAME_LIMIT]
+            user_name = truncate_name(str(msg.get("name") or ""))
             if user_name:
                 name = user_name
 
@@ -850,7 +864,7 @@ def async_setup(hass: HomeAssistant) -> None:
                 current = await async_get_item(hass, automation_id)
                 if current is not None:
                     allowed |= automation_entities(current)
-                allowed |= set(existing.demo.get("entities") or ())
+                allowed |= set(existing.demo_dict.get("entities") or ())
             report = validate_native_automation(
                 config,
                 allowed_entities=allowed,
@@ -1010,18 +1024,11 @@ def async_setup(hass: HomeAssistant) -> None:
             return
         from .automation_writer import async_lookup_entity_id
 
-        name = str(msg.get("name") or "").strip()[:NAME_LIMIT] or None
+        name = truncate_name(str(msg.get("name") or "")) or None
         try:
             record = await runtime.async_confirm_to_native(hass, msg[ATTR_BEHAVIOUR_ID], name=name)
-        except LearnedCreateError as err:
-            # A create-gate refusal (cannot compile / refused) is not a
-            # missing row — same split as handle_set_status (review #6:
-            # the F1 fix must not drift from its sibling handler).
-            connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
-            return
-        except ValueError as err:
-            # require_behaviour's unknown-id error: not_found.
-            connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
+        except (LearnedCreateError, ValueError) as err:
+            _send_native_gate_error(connection, msg["id"], err)
             return
         _LOGGER.info("Learned behaviour %r created natively", record.name)
         connection.send_result(
