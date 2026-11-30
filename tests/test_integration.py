@@ -1121,6 +1121,43 @@ async def test_stopped_runtime_never_writes_after_the_stop_flush(
     assert "scribbled" not in text
 
 
+async def test_unload_flush_writes_the_analysis_log(hass: HomeAssistant, tmp_path) -> None:
+    """Review #8 F4: the stop-flush flushed events/recording/native/
+    behaviours but not the analysis log, so lines written during the unload
+    window (the busy-skip line, a run finishing in teardown) died with the
+    runtime."""
+    native_env(hass, tmp_path)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    log_path = Path(hass.config.path("phil9000", "analysis_log.yaml"))
+
+    # A line written after setup, never otherwise persisted (writes happen
+    # once per run, not per line).
+    runtime.analysis_log.append(
+        {"at": "2026-11-30T12:00:00+00:00", "level": "info", "message": "written in teardown"}
+    )
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert "written in teardown" in log_path.read_text()
+
+
+async def test_analysis_log_persists_are_lock_serialised(hass: HomeAssistant, tmp_path) -> None:
+    """Review #8 F4: every other store persists under its own lock; the
+    analysis log had none, so a run's finally-persist could interleave with
+    the busy-skip persist and land the older snapshot last — the torn-
+    snapshot bug the store locks exist to stop."""
+    native_env(hass, tmp_path)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+
+    async with runtime._analysis_log_lock:  # red pre-fix: no such attribute
+        task = hass.async_create_task(runtime.async_persist_analysis_log(hass))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert not task.done()  # blocked behind the held lock
+    await task
+    assert task.exception() is None
+
+
 async def test_ui_registration_recovers_after_a_partial_failure(
     hass: HomeAssistant, monkeypatch
 ) -> None:

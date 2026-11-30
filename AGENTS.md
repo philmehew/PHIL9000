@@ -205,3 +205,15 @@ Accepted residuals (known, deliberate — same no-re-flag rule):
   runtime stores (where all learned data lives), the conversion runs once
   at startup, and the item write is atomic — accepted. (noted in the
   post-#6 audit)
+
+Lock-order invariant (recorded review #8 F3):
+
+- **`_recording_cmd_lock` is the outermost lock.** Its Create tail holds
+  the commit helpers, which take the store locks beneath it:
+  `_writer_lock` then `_native_lock` (via `async_commit_automation`),
+  then `_save_lock` / `_recording_lock` (via the persist/commit calls).
+  No path may take the command lock while holding any store lock —
+  `async_confirm_to_native` runs it *before*, never *inside*, the
+  native lock, so the graph stays acyclic. The `recording_command`
+  docstring is the reference; the earlier claim that only
+  recording.yaml's own write lock sits below it was false.

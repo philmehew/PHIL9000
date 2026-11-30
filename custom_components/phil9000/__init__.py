@@ -151,6 +151,11 @@ class Phil9000Runtime:
     _save_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _native_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _recording_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    # The analysis log's own write lock (review #8 F4): a run's
+    # finally-persist can otherwise interleave with the busy-skip persist
+    # in async_run_analysis and land the older snapshot last — the exact
+    # torn-snapshot bug the other store locks exist to stop.
+    _analysis_log_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     # Serialise the recording-session MUTATORS that cross awaits: Create
     # (handle_record_save) reads the session, then awaits the validator, the
     # item lookup and the HA commit before clearing it — without this a
@@ -230,13 +235,16 @@ class Phil9000Runtime:
             )
 
     async def async_persist_analysis_log(self, hass: HomeAssistant) -> None:
-        """Write the analysis log file; a log write must never sink a run
-        (shared guarded-save policy: _async_guarded_save)."""
+        """Write the analysis log file under its own lock; a log write must
+        never sink a run (shared guarded-save policy: _async_guarded_save).
+        The lock is what keeps two overlapping persists (run finally +
+        busy-skip) from landing the older snapshot last (review #8 F4)."""
         if self.analysis_log_store is None:
             return
-        await self._async_guarded_save(
-            hass, self.analysis_log_store.save, list(self.analysis_log), "the analysis log"
-        )
+        async with self._analysis_log_lock:
+            await self._async_guarded_save(
+                hass, self.analysis_log_store.save, list(self.analysis_log), "the analysis log"
+            )
 
     async def async_persist_native(self, hass: HomeAssistant) -> None:
         """Persist native_automations.yaml under the native lock."""
@@ -412,8 +420,18 @@ class Phil9000Runtime:
 
         Held by the websocket mutators (mode/remove/notes/clear/Create) for
         their whole read-modify-write tail, and by the LLM passes for
-        STAGING ONLY — never across the model turn. Never held while waiting
-        on another lock except recording.yaml's own write lock below it.
+        STAGING ONLY — never across the model turn.
+
+        Lock ordering (review #8 F3): this lock is the OUTERMOST one. Its
+        Create tail holds the commit helpers, which take the store locks
+        beneath it — _writer_lock and _native_lock via
+        async_commit_automation, then _save_lock and _recording_lock via
+        the persist/commit calls. Nothing may take this lock while holding
+        any store lock; async_confirm_to_native, for instance, runs it
+        before, never inside, the native lock, so the graph stays acyclic.
+        The earlier claim that only recording.yaml's own write lock sits
+        below this one was false — the ordering above is the real
+        invariant protecting future refactors.
         """
         async with self._recording_cmd_lock:
             yield
@@ -820,6 +838,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             await runtime.async_persist_recording(hass)
             await runtime.async_persist_native(hass)
             await runtime.async_persist_behaviours(hass)
+            # The analysis log too (review #8 F4): lines written during the
+            # unload window — the skip line, a run finishing in teardown —
+            # used to die with the runtime.
+            await runtime.async_persist_analysis_log(hass)
         finally:
             runtime.unload_flushing = False
     return True
