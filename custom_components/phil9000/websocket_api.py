@@ -33,6 +33,7 @@ from .const import (
     OPTION_ANALYSIS_DAYS,
     domain_label_parts,
 )
+from .learned import LearnedCreateError
 from .models import Behaviour, BehaviourStatus, ensure_utc
 from .recording import (
     BEHAVIOUR_ID_PREFIX,
@@ -258,6 +259,13 @@ def async_setup(hass: HomeAssistant) -> None:
             await runtime.async_set_status(
                 hass, msg[ATTR_BEHAVIOUR_ID], BehaviourStatus(msg["status"])
             )
+        except LearnedCreateError as err:
+            # Review #5 (F1): confirming runs the whole create gate, and its
+            # refusals (dismissed row, cannot compile, HA said no) are NOT a
+            # missing behaviour — mirror handle_learned_create's routing so
+            # the panel says why instead of "no such behaviour".
+            connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
+            return
         except ValueError as err:
             connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
             return
@@ -409,7 +417,7 @@ def async_setup(hass: HomeAssistant) -> None:
         {
             "type": "phil9000/set_name",
             vol.Required(ATTR_BEHAVIOUR_ID): str,
-            vol.Required("name"): vol.All(str, vol.Length(min=1, max=120)),
+            vol.Required("name"): vol.All(str, vol.Length(min=1, max=NAME_LIMIT)),
         }
     )
     @websocket_api.async_response
@@ -740,7 +748,7 @@ def async_setup(hass: HomeAssistant) -> None:
     @websocket_api.websocket_command(
         {
             "type": "phil9000/record_refine",
-            vol.Required("message"): vol.All(str, vol.Length(min=1, max=500)),
+            vol.Required("message"): vol.All(str, vol.Length(min=1, max=DESCRIPTION_LIMIT)),
         }
     )
     @websocket_api.async_response
@@ -755,7 +763,7 @@ def async_setup(hass: HomeAssistant) -> None:
             vol.Optional("direct", default=False): bool,
             # A name typed by the user on the card beats the model's alias
             # and the derived suggestion in every path.
-            vol.Optional("name"): vol.All(str, vol.Length(min=1, max=120)),
+            vol.Optional("name"): vol.All(str, vol.Length(min=1, max=NAME_LIMIT)),
         }
     )
     @websocket_api.async_response
@@ -970,7 +978,7 @@ def async_setup(hass: HomeAssistant) -> None:
                 blocking=True,
             )
         except HomeAssistantError as err:
-            connection.send_error(msg["id"], "not_supported", str(err))
+            connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
             return
         connection.send_result(
             msg["id"], {"entity_id": entity_id, **automation_state(hass, msg["automation_id"])}
@@ -981,7 +989,7 @@ def async_setup(hass: HomeAssistant) -> None:
             "type": "phil9000/learned_create",
             vol.Required(ATTR_BEHAVIOUR_ID): str,
             # A name typed by the user on the card beats the pattern's name.
-            vol.Optional("name"): vol.All(str, vol.Length(min=1, max=120)),
+            vol.Optional("name"): vol.All(str, vol.Length(min=1, max=NAME_LIMIT)),
         }
     )
     @websocket_api.async_response
@@ -1000,7 +1008,7 @@ def async_setup(hass: HomeAssistant) -> None:
             return
         from .automation_writer import async_lookup_entity_id
 
-        name = str(msg.get("name") or "").strip()[:120] or None
+        name = str(msg.get("name") or "").strip()[:NAME_LIMIT] or None
         try:
             record = await runtime.async_confirm_to_native(hass, msg[ATTR_BEHAVIOUR_ID], name=name)
         except ValueError as err:
@@ -1066,7 +1074,7 @@ def async_setup(hass: HomeAssistant) -> None:
         {
             "type": "phil9000/refine_behaviour",
             vol.Required("behaviour_id"): str,
-            vol.Required("message"): vol.All(str, vol.Length(min=1, max=500)),
+            vol.Required("message"): vol.All(str, vol.Length(min=1, max=DESCRIPTION_LIMIT)),
         }
     )
     @websocket_api.async_response

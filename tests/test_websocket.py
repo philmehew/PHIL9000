@@ -201,6 +201,9 @@ async def test_candidate_without_draft_authors_on_demand(
     )
     assert out["success"] is False
     assert "no proposal draft" in out["error"]["message"]
+    # Review #5 (F1): a create-gate refusal is NOT "no such behaviour" — the
+    # panel distinguishes retryable (propose first) from a missing row.
+    assert out["error"]["code"] == "not_supported"
 
     # On-demand authoring (deterministic — no model configured) fills a draft.
     out = await _send(

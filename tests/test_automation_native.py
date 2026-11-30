@@ -222,6 +222,28 @@ def test_validator_refuses_bare_to_state_comparison() -> None:
     assert proper.ok
 
 
+def test_validator_refuses_mixed_case_service_spelling() -> None:
+    """Review #5 (hm): the service gate used the lowercase entity-id regex, so
+    "Persistent_notification.Create" skipped the existence check entirely and
+    fell through unjudged. HA's service names are lowercase: any domain.service
+    shaped value with uppercase in it is refused outright."""
+    result = validate_native_automation(
+        {
+            "triggers": [{"trigger": "state", "entity_id": OFFICE, "to": "on"}],
+            "actions": [
+                {
+                    "service": "Persistent_notification.Create",
+                    "data": {"message": "x"},
+                }
+            ],
+        },
+        allowed_entities={OFFICE},
+        service_exists=lambda d, s: False,
+    )
+    assert not result.ok
+    assert any("lower-case" in e for e in result.errors)
+
+
 def test_validator_accepts_clean_choose_config() -> None:
     """The toggle-pair as a native choose — entities all demonstrated."""
     result = validate_native_automation(

@@ -20,13 +20,16 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .const import PLACEHOLDER_SERVICE, weekday_name
-from .subscriptions import is_valid_entity_id
+from .subscriptions import ENTITY_ID_CORE, is_valid_entity_id
 
-# Canonical entity-id shape for embedded template scanning: ``domain.object``
-# with a domain starting a letter (matches ``subscriptions.is_valid_entity_id``
-# exactly — that function is the single source of truth for value-form ids;
-# this core is reused so the template regexes can never drift looser).
-_ENTITY_CORE = r"[a-z][a-z0-9_]*\.[a-z0-9_]+"
+# Canonical entity-id shape for embedded template scanning: the ONE core from
+# subscriptions (same source is_valid_entity_id compiles), so the template
+# regexes can never drift looser.
+_ENTITY_CORE = ENTITY_ID_CORE
+
+# Case-insensitive ``domain.service`` shape: catches hallucinated spellings
+# the lowercase entity-id regex would let escape every check.
+_SERVICE_SHAPE_RE = re.compile(r"[A-Za-z0-9_]+\.[A-Za-z0-9_]+")
 
 # Keys that would target anything other than the demonstrated entities.
 _TARGETING_KEYS = ("device_id", "area_id", "floor_id", "label_id")
@@ -346,9 +349,17 @@ def _check_node(
         isinstance(key, str)
         and key in _SERVICE_KEYS
         and isinstance(value, str)
-        and is_valid_entity_id(value)
+        and _SERVICE_SHAPE_RE.match(value)
         and value.split(".", 1)[0] not in _NON_SERVICES
     ):
+        if not is_valid_entity_id(value):
+            # Review #5 (hm): the old gate required the lowercase entity-id
+            # shape, so a hallucinated "Persistent_notification.Create" fell
+            # through with no check at all. Any domain.service-shaped value
+            # is judged here: HA's service names are lowercase, so a
+            # mixed-case spelling can never exist and is refused outright.
+            report.errors.append(f"{path}: service {value} is not a lower-case domain.service name")
+            return
         domain, service = value.split(".", 1)
         if not service_exists(domain, service):
             report.errors.append(f"{path}: service {value} does not exist in Home Assistant")

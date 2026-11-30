@@ -46,7 +46,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .const import NO_ACTIONS_NOTE, weekday_name
+from .const import DESCRIPTION_LIMIT, NAME_LIMIT, NO_ACTIONS_NOTE, PLACEHOLDER_SERVICE, weekday_name
 from .models import Behaviour, BehaviourStep, action_to_script_call
 
 _EVENT_DOMAIN = "event"
@@ -182,10 +182,14 @@ def compile_behaviour(behaviour: Behaviour) -> CompiledPattern:
         message = (behaviour.description or behaviour.name) + " just happened."
         actions.append(
             {
-                "action": "persistent_notification.create",
+                # The validator tolerates exactly PLACEHOLDER_SERVICE (and HA
+                # may not even have persistent_notification loaded): compile
+                # with the shared constants so the compiler's own output can
+                # never drift from the rule that gates it.
+                "action": PLACEHOLDER_SERVICE,
                 "data": {
-                    "title": title[:120],
-                    "message": message[:500],
+                    "title": title[:NAME_LIMIT],
+                    "message": message[:DESCRIPTION_LIMIT],
                     "notification_id": f"{_NOTIFICATION_ID_PREFIX}{behaviour.id}",
                 },
             }

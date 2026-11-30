@@ -24,7 +24,12 @@ NOISE_ENTITY_CATEGORIES = frozenset({"config", "diagnostic"})
 
 _NO_ENTITY_IS_NOISE: Callable[[str], bool] = lambda entity_id: False  # noqa: E731
 
-_ENTITY_ID_RE = re.compile(r"^[a-z][a-z0-9_]*\.[a-z0-9_]+$")
+# Canonical entity-id shape: ``domain.object`` with the domain starting a
+# letter. automation_validate reuses this core for its template regexes, so
+# the two scanners cannot drift.
+ENTITY_ID_CORE = r"[a-z][a-z0-9_]*\.[a-z0-9_]+"
+
+_ENTITY_ID_RE = re.compile(rf"^{ENTITY_ID_CORE}$")
 
 
 def is_valid_entity_id(entity_id: str) -> bool:
