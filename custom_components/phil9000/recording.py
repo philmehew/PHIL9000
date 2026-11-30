@@ -43,6 +43,17 @@ _NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 ANY_CHANGE = "*"
 
 
+def mint_id() -> str:
+    """One fresh automation id for a demonstrated proposal (refactor 3.4).
+
+    The shape is a persisted-format contract — ``rec-`` + 12 hex chars,
+    what the panel routes on and what tests pin. Behaviour rows mint a
+    bare ``hex[:12]`` (models.py) on purpose: two different id spaces,
+    deliberately not unified.
+    """
+    return f"{BEHAVIOUR_ID_PREFIX}{uuid.uuid4().hex[:12]}"
+
+
 def normalise_press_state(to_state: str) -> str:
     """Canonical to_state used for evidence, keys and the direct build.
 

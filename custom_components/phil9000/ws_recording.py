@@ -13,7 +13,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from . import analysis
-from .automation_presentation import suggest_native_name, summarise_automation
+from .automation_presentation import suggest_native_name, summary_fallback
 from .automation_validate import build_allowed_entities, ha_service_exists
 from .const import (
     DESCRIPTION_LIMIT,
@@ -25,7 +25,7 @@ from .const import (
     truncate_name,
 )
 from .models import BehaviourStatus
-from .recording import BEHAVIOUR_ID_PREFIX, direct_native_automation
+from .recording import direct_native_automation, mint_id
 from .websocket_api import (
     _entry_or_error,
     _require,
@@ -210,7 +210,6 @@ def async_register(hass: HomeAssistant) -> None:
         """
         if (runtime := _require(hass, connection, msg, admin=True)) is None:
             return
-        import uuid
         from datetime import UTC, datetime
 
         from .automation_validate import validate_native_automation
@@ -229,10 +228,10 @@ def async_register(hass: HomeAssistant) -> None:
                     return
                 name = suggest_native_name(config) or RECORDED_ROUTINE_FALLBACK
                 description = (
-                    "; ".join(summarise_automation(config))[:SUMMARY_FALLBACK_LIMIT]
+                    summary_fallback(config)
                     or (f"Recorded: {session.notes.strip()}"[:SUMMARY_FALLBACK_LIMIT])
                 )
-                automation_id = f"{BEHAVIOUR_ID_PREFIX}{uuid.uuid4().hex[:12]}"
+                automation_id = mint_id()
             elif session.proposal and session.proposal.get("native"):
                 config = dict(session.proposal.get("config") or {})
                 name = truncate_name(str(session.proposal.get("name") or RECORDED_ROUTINE_FALLBACK))
@@ -249,7 +248,7 @@ def async_register(hass: HomeAssistant) -> None:
                     name = suggest_native_name(config) or name
                 description = truncate_description(
                     str(session.proposal.get("description") or "").strip()
-                    or "; ".join(summarise_automation(config))[:SUMMARY_FALLBACK_LIMIT]
+                    or summary_fallback(config)
                 )
                 automation_id = str(session.proposal.get("automation_id") or "")
                 if not automation_id:

@@ -36,6 +36,7 @@ from .const import (
     NOTES_LIMIT,
     OBSERVABLE_DOMAINS,
     OPTION_ANALYSIS_DAYS,
+    PREVIEW_LINES,
     domain_label_parts,
 )
 from .learned import LearnedCreateError
@@ -136,7 +137,7 @@ def _preview(behaviour: Behaviour) -> dict[str, Any]:
             "press ✨ again to try the model, or Refine to adjust it"
         ] + notes
     return {
-        "preview": summarise_automation(behaviour.draft)[:6],
+        "preview": summarise_automation(behaviour.draft)[:PREVIEW_LINES],
         "preview_notes": notes,
         "preview_yaml": yaml.safe_dump(behaviour.draft, allow_unicode=True, sort_keys=False),
     }

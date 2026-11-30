@@ -12,6 +12,8 @@ import json
 import re
 from typing import Any
 
+from .const import SUMMARY_FALLBACK_LIMIT
+
 
 def _summarise_trigger(trigger: dict[str, Any]) -> str:
     platform = str(trigger.get("platform", trigger.get("trigger", "")))
@@ -188,6 +190,12 @@ def suggest_native_name(config: dict[str, Any]) -> str:
         name = f"{subject} → {verb}" if verb else subject
         return name[:1].upper() + name[1:]
     return ""
+
+
+def summary_fallback(config: dict[str, Any]) -> str:
+    """The one-line description a row uses when nobody wrote one (3.4):
+    the joined summary, capped at SUMMARY_FALLBACK_LIMIT."""
+    return "; ".join(summarise_automation(config))[:SUMMARY_FALLBACK_LIMIT]
 
 
 def summarise_automation(config: dict[str, Any]) -> list[str]:

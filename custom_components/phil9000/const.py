@@ -219,6 +219,10 @@ PLACEHOLDER_SERVICE = "persistent_notification.create"
 # truncate_* helpers — named so it is never a naked number in review).
 SUMMARY_FALLBACK_LIMIT = 300
 
+# Lines of summarise_automation() a preview card (or a staged-run log)
+# shows: enough to recognise the automation, short enough to scan.
+PREVIEW_LINES = 6
+
 # The placeholder name for a recorded proposal whose model chose none. It is
 # never compared as a sentinel once staged: the staged proposal carries an
 # explicit name_defaulted marker, so a user genuinely naming their routine

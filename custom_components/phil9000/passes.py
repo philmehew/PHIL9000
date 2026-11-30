@@ -9,7 +9,6 @@ explicit — shared helpers own only what is verbatim (Phase 3 consolidates).
 from __future__ import annotations
 
 import logging
-import uuid
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -48,6 +47,7 @@ from .const import (
     OPTION_ANALYSIS_DAYS,
     OPTION_CUSTOM_PROMPT,
     OPTION_NOTIFY_ENTITY,
+    PREVIEW_LINES,
     RECORDED_ROUTINE_FALLBACK,
     truncate_description,
     truncate_name,
@@ -57,7 +57,7 @@ from .history import HistoryProvider, _expand_specs, async_collect_history
 from .models import Behaviour, BehaviourStatus
 from .prompts import build_native_recording_prompt, build_native_refine_prompt
 from .proposal import pattern_evidence_from_recording_demo
-from .recording import BEHAVIOUR_ID_PREFIX, RecordingSession
+from .recording import RecordingSession, mint_id
 from .support import AGING_DISMISS_RUNS
 from .support import audit as run_support_audit
 from .support import created_feedback as run_created_feedback
@@ -590,11 +590,7 @@ async def async_run_recording_pass(
         name_defaulted = not alias and not name
         name = alias or name or suggest_native_name(config) or RECORDED_ROUTINE_FALLBACK
         description = str(raw.get("description", "")).strip() or description
-        proposal_id = (
-            automation_id
-            if anchor is not None and automation_id
-            else f"{BEHAVIOUR_ID_PREFIX}{uuid.uuid4().hex[:12]}"
-        )
+        proposal_id = automation_id if anchor is not None and automation_id else mint_id()
         summary = summarise_automation(config)
         staged = _staged_native_proposal(
             automation_id=proposal_id,
@@ -604,7 +600,7 @@ async def async_run_recording_pass(
             name_defaulted=name_defaulted,
         )
         await _stage_under_command_lock(hass, runtime, session, seen, staged, proposal_id)
-        for line in summary[:6]:
+        for line in summary[:PREVIEW_LINES]:
             log_run(runtime, "info", f"Staged: {line}")
         run.finish(
             f"Recording {kind} finished in {run.elapsed:.0f}s — staged "
