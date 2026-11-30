@@ -34,7 +34,6 @@ PURE_MODULES = [
     "automation_presentation.py",
     "prompts.py",
     "recording.py",
-    "notifier.py",
     "subscriptions.py",
     "pattern_native.py",
     "learned.py",

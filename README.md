@@ -15,15 +15,21 @@ part of the git history from v0.17.0 and earlier).
 Everything ships inside the integration folder, because that is all HACS copies to the
 user's `config/`:
 
-- `custom_components/phil9000/` — the integration.
+- `custom_components/phil9000/` — the integration (refactor 2.x layout).
   - Pure core, **no Home Assistant imports** (guarded by `tests/test_purity.py`):
-    `models.py`, `engine.py`, `yaml_store.py`, `seed.py`, `const.py`.
-  - Thin HA adapter (HA imports are function-local): `__init__.py`, `config_flow.py`,
-    `websocket_api.py`, `analysis.py` + `notifier.py` (recorder/agent plumbing for the
-    analyser), `frontend/panel.js` (plain-JS sidebar panel), `manifest.json`,
-    `strings.json`, `services.yaml`, `translations/`.
-  - `analyser.py` is also pure: history summaries, the discovery prompt, and
-    schema-validation of LLM proposals into inert candidates.
+    `models.py`, `yaml_store.py`, `const.py`, `activity.py`, `subscriptions.py`,
+    `pattern_native.py`, `learned.py`, `proposal.py`, `authoring.py`,
+    `automation_validate.py`, `presses.py`, `support.py`.
+  - Thin HA adapter (HA imports function-local or TYPE_CHECKING-guarded):
+    `__init__.py` (setup/unload/services), `runtime.py`, `events.py`,
+    `config_flow.py`, `websocket_api.py` + `ws_recording.py` + `ws_native.py`,
+    `agent.py`, `history.py`, `analysis_log.py`, `passes.py`, `analysis.py`
+    (the façade the panel routes through), `conversion.py`,
+    `automation_writer.py`, `device_triggers.py`, `frontend/panel.js`,
+    `manifest.json`, `strings.json`, `services.yaml`, `translations/`.
+  - `analyser.py`, `recording.py`, `prompts.py` and
+    `automation_presentation.py` are also pure: the reply contract, the
+    teaching-session model and the prompt/presentation halves.
 
 - `tests/` — pure unit tests (run without Home Assistant) plus adapter smoke tests
   using `pytest-homeassistant-custom-component` (dev-only dependency).

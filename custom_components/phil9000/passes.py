@@ -48,6 +48,7 @@ from .const import (
     OPTION_AGENT_ID,
     OPTION_ANALYSIS_DAYS,
     OPTION_CUSTOM_PROMPT,
+    OPTION_NOTIFY_ENTITY,
     RECORDED_ROUTINE_FALLBACK,
     truncate_description,
     truncate_name,
@@ -55,7 +56,6 @@ from .const import (
 from .errors import AnalysisUnavailableError
 from .history import HistoryProvider, _expand_specs, async_collect_history
 from .models import Behaviour, BehaviourStatus
-from .notifier import async_notify
 from .prompts import build_native_recording_prompt, build_native_refine_prompt
 from .proposal import pattern_evidence_from_recording_demo
 from .recording import BEHAVIOUR_ID_PREFIX
@@ -70,6 +70,34 @@ if TYPE_CHECKING:
     from . import Phil9000Runtime
 
 _LOGGER = logging.getLogger(__name__)
+
+
+async def async_notify(hass: HomeAssistant, entry: ConfigEntry, title: str, message: str) -> None:
+    """Send via the configured notify entity, else a persistent notification.
+
+    Never raises: notification failures must not hide detections or results.
+    (Moved from notifier.py — this pass is its only caller, folded in
+    refactor 1.7 at the Phase 2 split.)
+    """
+    notify_entity = entry.options.get(OPTION_NOTIFY_ENTITY)
+    try:
+        if notify_entity:
+            await hass.services.async_call(
+                "notify",
+                "send_message",
+                {"title": title, "message": message},
+                target={"entity_id": notify_entity},
+                blocking=True,
+            )
+        else:
+            await hass.services.async_call(
+                "persistent_notification",
+                "create",
+                {"title": title, "message": message},
+                blocking=True,
+            )
+    except Exception:  # noqa: BLE001 — a missing notifier must not hide anything
+        _LOGGER.exception("Failed to deliver PHIL9000 notification: %s", title)
 
 
 def _staged_native_proposal(
