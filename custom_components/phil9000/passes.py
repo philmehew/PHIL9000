@@ -167,7 +167,7 @@ async def async_run_analysis(
 ) -> dict[str, list[str]]:
     """One analysis pass: history → prompt → agent → refined + new candidates.
 
-    Candidates are refined in place (the engine keeps their ids, counters and
+    Candidates are refined in place (the store keeps their ids, counters and
     any user-set name); new patterns enter as candidates. Confirmed and
     dismissed behaviours are never touched (enforced by the parser). Returns
     a summary ``{"refined": [names], "new": [names]}``; raises
@@ -227,10 +227,10 @@ def _analysis_whitelist(
 def _created_learned(runtime: Phil9000Runtime) -> list[Behaviour]:
     """Pseudo-behaviours for learned automations that already exist in HA.
 
-    A created learned row left the engine for Home Assistant to run, but
-    the nightly must still know its pattern: rebuilt as CONFIRMED rows they
-    take part in the prompt's "known" list and every parser guardrail —
-    never updated, never re-proposed — exactly like engine-confirmed rows.
+    A created learned automation runs in Home Assistant, but the nightly
+    must still know its pattern: rebuilt as CONFIRMED rows they take part
+    in the prompt's "known" list and every parser guardrail — never
+    updated, never re-proposed.
     """
     rows: list[Behaviour] = []
     for record in runtime.native_automations:
@@ -405,8 +405,8 @@ async def _async_analysis_pass(
     if result.refined or result.new or support_run.dismissed or support_run.changed:
         for behaviour in result.new:
             runtime.behaviours[behaviour.id] = behaviour
-        # Dismissals and audited occurrences are already mutated in place on the
-        # engine's rows, so one save persists the whole updated store.
+        # Dismissals and audited occurrences are already mutated in place on
+        # the stored rows, so one save persists the whole updated store.
         await runtime.async_persist_behaviours(hass)
 
     # E6 created-row feedback: a learned automation whose live hit count badly

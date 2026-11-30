@@ -218,7 +218,7 @@ class Phil9000Runtime:
 
         The single gate both the panel's Create button and the confirm
         service go through: compile → validate → write in HA (learned.py).
-        The engine row is removed by the create path; a demonstration
+        The candidate row is removed by the create path; a demonstration
         session holding this proposal completes and clears, exactly as an
         old-style confirmation used to.
         """

@@ -331,7 +331,7 @@ class NativeAutomationRecord:
     hits: int = 0
     # Where the automation came from: "recorded" (taught by demonstration),
     # "learned" (a nightly candidate the user created) or "converted" (a
-    # pre-migration engine behaviour converted at startup). The panel tabs
+    # legacy row converted at startup). The panel tabs
     # split on it; rows written before the field exist read as recorded.
     source: str = "recorded"
     # E6 created-row feedback: set by the nightly when a learned automation's

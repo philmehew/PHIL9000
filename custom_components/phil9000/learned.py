@@ -7,7 +7,7 @@ HA's own validator, the writer — and takes its place in the registry as a
 ``NativeAutomationRecord`` with its origin recorded in ``source``. The
 evidence that justified it (the pattern, its signature, what it had been
 seen doing) is stored in ``demo``, the twin of the teaching evidence a
-recorded row carries, so the nightly can keep treating created automations
+recorded automation carries, so the nightly can keep treating created automations
 as known and never re-propose them.
 
 Shared by the panel's Create button and the confirm service: one gate, one
@@ -203,7 +203,7 @@ async def async_create_from_behaviour(
     source: str | None = None,
     created_at: str | None = None,
 ) -> NativeAutomationRecord:
-    """Create the native automation for one engine behaviour.
+    """Create the native automation for one candidate.
 
     Creates the candidate's stored draft (D12 — the exact config the card
     previewed); legacy CONFIRMED rows get one built in-pass (see
@@ -216,7 +216,7 @@ async def async_create_from_behaviour(
     ``name`` (typed by the user) beats the stored name. Origin:
     ``source``/``created_at`` are explicit for the startup conversion pass
     (``converted``, row created when the behaviour was); the user-facing
-    paths derive it — legacy recorded rows (``rec-`` ids) keep provenance
+    paths derive it — legacy recorded automations (``rec-`` ids) keep provenance
     ``recorded``, nightly candidates become ``learned``.
     """
     base = _draft_for_create(hass, runtime, behaviour)
@@ -261,7 +261,7 @@ async def async_create_from_behaviour(
         created_at=created_at or datetime.now(UTC).isoformat(),
         hits=0,
     )
-    # The engine stops watching what Home Assistant now runs.
+    # The nightly no longer watches what Home Assistant now runs.
     runtime.behaviours.pop(behaviour.id, None)
     await runtime.async_persist_behaviours(hass)
     _LOGGER.info(

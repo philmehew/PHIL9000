@@ -91,7 +91,7 @@ def async_register(hass: HomeAssistant) -> None:
     async def handle_record_remove(
         hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
     ) -> None:
-        """Drop an irrelevant capture (the panel's × on a recorded row)."""
+        """Drop an irrelevant capture (the panel's × on a captured row)."""
         if (runtime := _require(hass, connection, msg, admin=True)) is None:
             return
         async with runtime.recording_command():

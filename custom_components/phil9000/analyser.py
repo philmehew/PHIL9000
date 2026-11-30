@@ -350,7 +350,7 @@ class AnalysisResult:
     """Validated LLM reply: candidates updated in place, plus brand-new ones.
 
     ``refined`` holds the *existing* Behaviour objects that were updated (the
-    engine already owns them); ``new`` holds fresh candidates to add.
+    store already owns them); ``new`` holds fresh candidates to add.
     ``dropped`` holds ``(name, reason)`` for proposals the guardrails rejected
     — the analysis log shows them, because a run that silently eats everything
     the model proposed is indistinguishable from a model that proposed
@@ -413,8 +413,8 @@ def parse_analysis_reply(
 
     ``existing`` may include pseudo-behaviours rebuilt from created learned
     automations (status CONFIRMED): the nightly then treats those patterns
-    as known — never updated, never re-proposed — even though they left
-    the engine for Home Assistant.
+    as known — never updated, never re-proposed — even though they live
+    in Home Assistant now.
     """
     payload = extract_reply_json(text)
     if isinstance(payload, list):
@@ -577,7 +577,7 @@ def _to_behaviour(item: object) -> Behaviour | None:
 
     weekdays = parse_weekdays(item.get("weekdays"))
 
-    # Both time bounds or neither, so the engine's window stays coherent.
+    # Both time bounds or neither, so the pattern's window stays coherent.
     time_start = parse_time_or_none(item.get("time_start"))
     time_end = parse_time_or_none(item.get("time_end"))
     if time_start is None or time_end is None:

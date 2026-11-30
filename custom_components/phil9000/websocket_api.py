@@ -316,7 +316,7 @@ def async_setup(hass: HomeAssistant) -> None:
     async def handle_delete_behaviour(
         hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
     ) -> None:
-        """Remove a behaviour permanently (engine + store) — a real delete.
+        """Remove a behaviour permanently (runtime + store) — a real delete.
 
         Dismiss keeps a row listed (the nightly's "stop learning this");
         this is the button for "make it gone".
@@ -467,8 +467,8 @@ def async_setup(hass: HomeAssistant) -> None:
         """Save the user's notes on a learned pattern before proposing it.
 
         The learned counterpart of the recording notes box: text the authoring
-        model is told alongside the pattern (plan E4). Persisted on the engine
-        row so it survives a reload and rides into every Propose from then on.
+        model is told alongside the pattern (plan E4). Persisted on the
+        candidate's row so it survives a reload and rides into every Propose from then on.
         """
         if (runtime := _require(hass, connection, msg, admin=True)) is None:
             return

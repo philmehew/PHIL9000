@@ -151,7 +151,7 @@ class RecordingSession:
     notes: str = ""
     proposal: dict[str, Any] | None = None
     # Id of the pending candidate behaviour the proposal was materialized as
-    # in the engine: refines rewrite it in place, confirming it (in the list
+    # in the store: refines rewrite it in place, confirming it (in the list
     # or via Create) keeps the id stable, discarding removes it.
     proposal_id: str | None = None
     started_at: datetime | None = None

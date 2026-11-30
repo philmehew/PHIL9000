@@ -127,8 +127,8 @@ def async_register(hass: HomeAssistant) -> None:
 
         Same chain as every other proposal — deterministic compile, the
         household whitelist, HA's own validator, the writer — after which
-        Home Assistant runs it and the registry row (with the pattern kept
-        as evidence) replaces the engine row. Shared with the confirm
+        Home Assistant runs it and its automation row (with the
+        pattern kept as evidence) replaces the candidate. Shared with the confirm
         service through ``runtime.async_confirm_to_native``.
         """
         if (runtime := _require(hass, connection, msg, admin=True)) is None:

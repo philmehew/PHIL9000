@@ -479,7 +479,7 @@ def _status_service_handler(hass: HomeAssistant, entry: ConfigEntry, status: Beh
             ) from err
         if status is BehaviourStatus.CONFIRMED:
             # Confirmation creates (or retries creating) the automation and
-            # the engine row goes away: Home Assistant runs it from now on.
+            # the candidate goes away: Home Assistant runs it from now on.
             _LOGGER.info(
                 "Behaviour %r confirmed: created its Home Assistant automation", behaviour.name
             )

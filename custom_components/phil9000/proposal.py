@@ -31,7 +31,7 @@ def pattern_evidence_from_recording_demo(demo: dict) -> PatternEvidence | None:
     created recorded automation's captured triggers are turned back into the
     same ordered steps — normalised the same way — so its chain can be reserved
     against re-proposal. Returns None for anything that is not a recording demo
-    (a ``kind: pattern`` learned row carries no ``triggers`` list).
+    (a ``kind: pattern`` learned candidate carries no ``triggers`` list).
     """
     if demo.get("kind") == "pattern":
         return None

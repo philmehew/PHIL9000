@@ -104,7 +104,7 @@ async def async_run_conversion(hass: HomeAssistant, runtime: Phil9000Runtime) ->
     analysis.log_run(
         runtime,
         "info",
-        f"Converting {len(rows)} engine behaviour(s) to Home Assistant automations",
+        f"Converting {len(rows)} legacy row(s) to Home Assistant automations",
     )
     await hass.async_add_executor_job(_backup, Path(runtime.store.path))
     for behaviour in sorted(rows, key=lambda b: (b.created_at or "", b.id)):
