@@ -206,6 +206,16 @@ Accepted residuals (known, deliberate — same no-re-flag rule):
   at startup, and the item write is atomic — accepted. (noted in the
   post-#6 audit)
 
+- **The empty-evidence Create message is one string for two paths**
+  (review #8 F2 residual). "…its automation no longer exists to revise"
+  is loose for the fresh-proposal path, where the automation never
+  existed — only the first clause ("no demonstrated trigger") is
+  operative there. Rejected alternatives: a `refine` staging flag or a
+  registry-history check would relabel a guess (the registry cannot
+  distinguish "deleted" from "never existed"), and two messages for one
+  remedy (discard, re-record) costs more in surface area than the
+  looseness costs in clarity. Accepted as-is. (noted at review #8 close)
+
 Lock-order invariant (recorded review #8 F3):
 
 - **`_recording_cmd_lock` is the outermost lock.** Its Create tail holds
