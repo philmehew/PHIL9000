@@ -45,6 +45,7 @@ from .const import (
     OPTION_ANALYSIS_DAYS,
     OPTION_CUSTOM_PROMPT,
     RECORDED_ROUTINE_FALLBACK,
+    REPAIR_PREVIOUS_LIMIT,
     REPLY_HEAD_LIMIT,
     truncate_description,
     truncate_name,
@@ -105,7 +106,10 @@ def _repair_prompt(*, prompt: str, failure: str, retry: str, previous: str) -> s
     and the previous reply. Restating the whole instructions (not just the
     broken tail) is what lets a truncated answer re-derive correctly.
     """
-    return f"{prompt}\n\nIMPORTANT: {failure}. {retry}\n\nPrevious reply:\n{previous.strip()[:800]}"
+    return (
+        f"{prompt}\n\nIMPORTANT: {failure}. {retry}\n\n"
+        f"Previous reply:\n{previous.strip()[:REPAIR_PREVIOUS_LIMIT]}"
+    )
 
 
 # Repair instructions when the failure was the FORMAT: one shared wording,

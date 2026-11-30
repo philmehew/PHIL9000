@@ -30,6 +30,7 @@ from .const import (
     NAME_LIMIT,
     NO_ACTIONS_NOTE,
     NOT_LOADED,
+    NOTES_LIMIT,
     OBSERVABLE_DOMAINS,
     OPTION_ANALYSIS_DAYS,
     RECORDED_ROUTINE_FALLBACK,
@@ -454,7 +455,7 @@ def async_setup(hass: HomeAssistant) -> None:
         {
             "type": "phil9000/set_notes",
             vol.Required(ATTR_BEHAVIOUR_ID): str,
-            vol.Required("notes"): vol.All(str, vol.Length(max=2000)),
+            vol.Required("notes"): vol.All(str, vol.Length(max=NOTES_LIMIT)),
         }
     )
     @websocket_api.async_response
@@ -691,7 +692,7 @@ def async_setup(hass: HomeAssistant) -> None:
     @websocket_api.websocket_command(
         {
             "type": "phil9000/record_notes",
-            vol.Required("notes"): vol.All(str, vol.Length(max=2000)),
+            vol.Required("notes"): vol.All(str, vol.Length(max=NOTES_LIMIT)),
         }
     )
     @websocket_api.async_response
@@ -816,8 +817,8 @@ def async_setup(hass: HomeAssistant) -> None:
                     return
                 name = suggest_native_name(config) or RECORDED_ROUTINE_FALLBACK
                 description = (
-                    "; ".join(summarise_automation(config))[:300]
-                    or (f"Recorded: {session.notes.strip()}"[:300])
+                    "; ".join(summarise_automation(config))[:SUMMARY_FALLBACK_LIMIT]
+                    or (f"Recorded: {session.notes.strip()}"[:SUMMARY_FALLBACK_LIMIT])
                 )
                 automation_id = f"{BEHAVIOUR_ID_PREFIX}{uuid.uuid4().hex[:12]}"
             elif session.proposal and session.proposal.get("native"):

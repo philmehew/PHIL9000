@@ -172,10 +172,19 @@ def weekday_name(day: object) -> str | None:
 # dataclass default, the analysis reply parser and the prompt all read it.
 DEFAULT_STEP_GAP_SECONDS = 300
 
+# Default re-trigger guard for proposals and stored behaviours; the same
+# extraction shape DEFAULT_STEP_GAP_SECONDS got (review #8 F10) — the 3600
+# literal used to sit at four sites across three modules.
+DEFAULT_COOLDOWN_SECONDS = 3600
+
 # Shared length caps: display names, descriptions and quoted model replies
 # are truncated to the same widths wherever they are stored or shown.
 NAME_LIMIT = 120
 DESCRIPTION_LIMIT = 500
+# The free-form notes boxes on the record and refine cards (the panel's
+# own input limit — validation, not output truncation, but pinned here
+# so panel and validators cannot drift, review #8 F10).
+NOTES_LIMIT = 2000
 
 
 def truncate_name(text: str) -> str:
@@ -199,6 +208,12 @@ def truncate_description(text: str) -> str:
 REPLY_LIMIT = 500
 # How much of a model reply is quoted back in not-YAML/not-JSON errors.
 REPLY_HEAD_LIMIT = 160
+# How much of the previous reply the repair prompt restates (review #8 F10).
+REPAIR_PREVIOUS_LIMIT = 800
+# Cap for a recording proposal's reply once the [actual: …] grounding tail
+# is appended — a wider budget than a plain reply, deliberately its own
+# constant rather than a REPLY_LIMIT multiple (review #8 F10).
+GROUNDING_REPLY_LIMIT = 900
 
 # The stand-in action a placeholder automation calls until the user refines
 # it into real ones; the validator tolerates the service not existing.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import time
 
+from .const import DEFAULT_COOLDOWN_SECONDS
 from .models import Behaviour, BehaviourStatus, BehaviourStep
 
 END_OF_WORK_DAY_ID = "end_of_work_day"
@@ -26,5 +27,5 @@ def end_of_work_day(status: BehaviourStatus = BehaviourStatus.CONFIRMED) -> Beha
         time_start=time(16, 0),
         time_end=time(19, 0),
         status=status,
-        cooldown_seconds=3600,
+        cooldown_seconds=DEFAULT_COOLDOWN_SECONDS,
     )

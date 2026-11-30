@@ -28,7 +28,9 @@ import yaml
 
 from .analyser import LLM_JSON_OUTPUT_RULE, extract_reply_json
 from .const import (
+    DEFAULT_COOLDOWN_SECONDS,
     DEFAULT_STEP_GAP_SECONDS,
+    GROUNDING_REPLY_LIMIT,
     RECORDED_ROUTINE_FALLBACK,
     REPLY_LIMIT,
     truncate_description,
@@ -1011,11 +1013,11 @@ def parse_automation_reply(text: str, session: RecordingSession) -> ProposalResu
     # Clamps silently lose the model's numbers — a refine that asks for a
     # 10-second cooldown would otherwise store 30 and never say so. Surface
     # each correction as a warning; the passes log them.
-    cooldown = 3600
+    cooldown = DEFAULT_COOLDOWN_SECONDS
     cooldown_raw = payload.get("cooldown_seconds")
     try:
         cooldown_number = int(str(cooldown_raw).strip())
-        cooldown = _clamp_int(cooldown_raw, default=3600, low=30, high=86400)
+        cooldown = _clamp_int(cooldown_raw, default=DEFAULT_COOLDOWN_SECONDS, low=30, high=86400)
         if cooldown != cooldown_number:
             result.warnings.append(
                 f"cooldown_seconds {cooldown_number} is outside the allowed "
@@ -1047,7 +1049,7 @@ def parse_automation_reply(text: str, session: RecordingSession) -> ProposalResu
         detail = "; ".join(grounding)
         result.proposal["reply"] = (
             f"{reply} [actual: {detail}]" if reply else f"[actual: {detail}]"
-        )[:900]
+        )[:GROUNDING_REPLY_LIMIT]
     return result
 
 
