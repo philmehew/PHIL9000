@@ -203,15 +203,6 @@ def test_unknown_kind_is_refused_not_misfiled() -> None:
     assert session.triggers == [] and session.actions == []
 
 
-def test_conversation_capped() -> None:
-    monkeypatch_marker = RecordingSession()
-    for index in range(15):
-        monkeypatch_marker.add_turn("user" if index % 2 == 0 else "assistant", f"t{index}")
-    assert len(monkeypatch_marker.conversation) == recording.MAX_CONVERSATION_TURNS
-    assert monkeypatch_marker.conversation[-1]["text"] == "t14"
-    assert monkeypatch_marker.conversation[0]["role"] == "assistant"
-
-
 def test_holds_work_is_idle_or_exactly_the_current_proposal() -> None:
     """F5 regression: both refine passes share one guard. Idle is refineable,
     so is a session whose only content is THIS item's parked proposal
@@ -242,14 +233,11 @@ def test_holds_work_is_idle_or_exactly_the_current_proposal() -> None:
     session.notes = "dim them"
     assert session.holds_work("nat-1") is True
     session.notes = ""
-    session.add_turn("user", "and quieter")
-    assert session.holds_work("nat-1") is True
 
 
 def test_round_trip_preserves_the_session() -> None:
     session = _session()
     session.proposal = {"name": "Work starts", "steps": [], "actions": []}
-    session.add_turn("assistant", "Made you a thing.")
     restored = RecordingSession.from_dict(json.loads(json.dumps(session.to_dict())))
     assert restored.mode == session.mode
     assert [(i.entity_id, i.from_state, i.to_state) for i in restored.triggers] == [
@@ -258,7 +246,6 @@ def test_round_trip_preserves_the_session() -> None:
     assert [i.item_id for i in restored.triggers] == [i.item_id for i in session.triggers]
     assert restored.notes == "weekdays only"
     assert restored.proposal == session.proposal
-    assert restored.conversation == session.conversation
     assert restored.started_at == session.started_at
 
 
@@ -292,6 +279,8 @@ def test_from_dict_is_lenient() -> None:
             "actions": "not a list",
             "notes": 42,
             "proposal": ["nope"],  # only dicts are proposals
+            # Legacy key from a pre-v0.17 recording.yaml: unknown fields are
+            # ignored on load (the conversation feature was never wired in).
             "conversation": [{"role": "wizard", "text": "?"}],
             "started_at": "nonsense",
         }
@@ -301,7 +290,7 @@ def test_from_dict_is_lenient() -> None:
     assert restored.actions == []
     assert restored.notes == "42"
     assert restored.proposal is None
-    assert restored.conversation == []
+    assert not hasattr(restored, "conversation")
     assert restored.started_at is None
 
 
@@ -349,7 +338,11 @@ def test_from_dict_coerces_naive_timestamps_to_utc() -> None:
 def test_clear_discards_everything() -> None:
     session = _session()
     session.clear()
-    assert session.is_empty()
+    assert session.mode is None
+    assert session.triggers == [] and session.actions == []
+    assert session.notes == ""
+    assert session.proposal is None and session.proposal_id is None
+    assert session.started_at is None
 
 
 # -- prompts ----------------------------------------------------------------

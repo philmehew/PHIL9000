@@ -50,9 +50,6 @@ MODES = frozenset({"trigger", "action"})
 # Per-mode capture caps: a chatty sensor in trigger mode must not flood the
 # session (or the recording file); the oldest captures drop first.
 MAX_ITEMS_PER_MODE = 100
-# Refinement chat kept on the session (oldest trimmed) — enough context for
-# "actually, make that weekdays only" without re-sending a running dialogue.
-MAX_CONVERSATION_TURNS = 12
 BEHAVIOUR_ID_PREFIX = "rec-"
 
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -161,7 +158,6 @@ class RecordingSession:
     # in the engine: refines rewrite it in place, confirming it (in the list
     # or via Create) keeps the id stable, discarding removes it.
     proposal_id: str | None = None
-    conversation: list[dict[str, str]] = field(default_factory=list)
     started_at: datetime | None = None
     # Monotonic mutation counter (never persisted): structural changes bump
     # it, so an LLM pass can re-check — under the runtime's command lock,
@@ -238,11 +234,6 @@ class RecordingSession:
         self.touch()
         return count
 
-    def add_turn(self, role: str, text: str) -> None:
-        self.conversation.append({"role": role, "text": text})
-        if len(self.conversation) > MAX_CONVERSATION_TURNS:
-            del self.conversation[:-MAX_CONVERSATION_TURNS]
-
     def clear(self) -> None:
         """Discard everything (called after the behaviour is created)."""
         self.mode = None
@@ -252,19 +243,7 @@ class RecordingSession:
         self.proposal = None
         self.proposal_id = None
         self.touch()
-        self.conversation = []
         self.started_at = None
-
-    def is_empty(self) -> bool:
-        """True when there is nothing to show or act on."""
-        return not (
-            self.mode
-            or self.triggers
-            or self.actions
-            or self.notes.strip()
-            or self.proposal
-            or self.started_at
-        )
 
     def holds_work(self, current_id: str | None = None) -> bool:
         """True unless the session is idle or holds only ``current_id``'s proposal.
@@ -277,7 +256,7 @@ class RecordingSession:
         """
         if self.mode is not None or self.triggers or self.actions:
             return True
-        if self.notes.strip() or self.conversation:
+        if self.notes.strip():
             return True
         if self.proposal is None:
             return False
@@ -297,7 +276,6 @@ class RecordingSession:
             "notes": self.notes,
             "proposal": self.proposal,
             "proposal_id": self.proposal_id,
-            "conversation": list(self.conversation),
             "started_at": self.started_at.isoformat() if self.started_at else None,
         }
 
@@ -319,13 +297,6 @@ class RecordingSession:
             session.proposal = data["proposal"]
         if isinstance(data.get("proposal_id"), str) and data["proposal_id"]:
             session.proposal_id = data["proposal_id"]
-        conversation = data.get("conversation")
-        if isinstance(conversation, list):
-            session.conversation = [
-                turn
-                for turn in conversation
-                if isinstance(turn, dict) and turn.get("role") in ("user", "assistant")
-            ][-MAX_CONVERSATION_TURNS:]
         for key, bucket in (("triggers", session.triggers), ("actions", session.actions)):
             raw = data.get(key)
             if not isinstance(raw, list):
