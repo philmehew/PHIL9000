@@ -182,6 +182,19 @@ class TestYamlStore:
             BehaviourStore(path).load()
 
 
+def test_parse_weekdays_one_rule_for_every_source() -> None:
+    """Review #5 F9: four near-duplicate weekday coercions (two store loads,
+    two LLM-reply parses) became one — ints and numeric strings in, bools,
+    floats and out-of-range ids out, never a raise."""
+    from custom_components.phil9000.models import parse_weekdays
+
+    assert parse_weekdays([1, "5", 9, True, None, "x"]) == {1, 5}
+    assert parse_weekdays([8, 0, -1]) == set()  # dropped, never clamped
+    assert parse_weekdays(None) == set()
+    assert parse_weekdays("3") == set()  # a bare string is not a list
+    assert parse_weekdays([3.5]) == set()  # floats are not weekday ids
+
+
 class TestHandEditedRoots:
     """Review #5 F5: the lenient stores promised "a damaged file is an empty
     store, never a setup failure", but only YAML syntax errors were caught:

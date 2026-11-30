@@ -27,6 +27,35 @@ def ensure_utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value
 
 
+def parse_weekdays(value: object) -> set[int]:
+    """Dependable ISO weekday ids (Mon=1 … Sun=7) out of any loose list.
+
+    Review #5 F9: the 1<=day<=7 coercion was spelled four times (two store
+    loads, two LLM-reply parses) with three subtly different rules. This is
+    the one rule: ints pass (bools do not — True is secretly Monday and
+    nobody means that), numeric strings pass (models quote "5"), floats and
+    everything else are dropped. Out-of-range ids must be dropped, never
+    clamped: a hand-edited 0 indexed "sun" off-by-one in the old compiler.
+    """
+    days: set[int] = set()
+    if not isinstance(value, (list, tuple, set)):
+        return days
+    for day in value:
+        if isinstance(day, bool):
+            continue
+        number: int | None = None
+        if isinstance(day, int):
+            number = day
+        elif isinstance(day, str):
+            try:
+                number = int(day.strip())
+            except ValueError:
+                number = None
+        if number is not None and 1 <= number <= 7:
+            days.add(number)
+    return days
+
+
 def parse_time_or_none(value: object) -> time | None:
     """Parse an ISO ``HH:MM[:SS]`` string, or None when absent/unreadable.
 
@@ -246,11 +275,7 @@ class Behaviour:
         # 0 or 8 cannot make pattern_native index off-by-one (0 → "sun", 8 →
         # IndexError): invalid entries are dropped, the behaviour then just
         # fires any day.
-        weekdays = {
-            day
-            for day in data.get("weekdays", [])
-            if isinstance(day, int) and not isinstance(day, bool) and 1 <= day <= 7
-        }
+        weekdays = parse_weekdays(data.get("weekdays"))
         return cls(
             id=data["id"],
             name=data["name"],
@@ -399,11 +424,7 @@ class PatternEvidence:
             origin=str(data.get("origin") or "learned"),
             triggers=[BehaviourStep.from_dict(s) for s in data.get("triggers", [])],
             actions=[BehaviourAction.from_dict(a) for a in data.get("actions", [])],
-            weekdays={
-                day
-                for day in data.get("weekdays", [])
-                if isinstance(day, int) and not isinstance(day, bool) and 1 <= day <= 7
-            },
+            weekdays=parse_weekdays(data.get("weekdays")),
             time_start=parse_time_or_none(data.get("time_start")),
             time_end=parse_time_or_none(data.get("time_end")),
             occurrences=int(data.get("occurrences", 0)),

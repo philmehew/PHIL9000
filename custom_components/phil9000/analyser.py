@@ -23,7 +23,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 from .const import DEFAULT_STEP_GAP_SECONDS
-from .models import Behaviour, BehaviourStatus, BehaviourStep, PatternEvidence, parse_time_or_none
+from .models import (
+    Behaviour,
+    BehaviourStatus,
+    BehaviourStep,
+    PatternEvidence,
+    parse_time_or_none,
+    parse_weekdays,
+)
 
 DEFAULT_LOOKBACK_DAYS = 7
 MAX_EVENTS_PER_ENTITY = 60
@@ -578,16 +585,7 @@ def _to_behaviour(item: object) -> Behaviour | None:
             gap = DEFAULT_STEP_GAP_SECONDS
         steps.append(BehaviourStep(entity_id, to_state, max(5, min(gap, 24 * 3600))))
 
-    weekdays: set[int] = set()
-    raw_days = item.get("weekdays")
-    if isinstance(raw_days, list):
-        for day in raw_days:
-            try:
-                number = int(day)
-            except (TypeError, ValueError):
-                continue
-            if 1 <= number <= 7:
-                weekdays.add(number)
+    weekdays = parse_weekdays(item.get("weekdays"))
 
     # Both time bounds or neither, so the engine's window stays coherent.
     time_start = parse_time_or_none(item.get("time_start"))

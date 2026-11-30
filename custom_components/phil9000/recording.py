@@ -34,6 +34,7 @@ from .models import (
     action_to_script_call,
     ensure_utc,
     parse_time_or_none,
+    parse_weekdays,
 )
 from .subscriptions import is_valid_entity_id
 
@@ -993,15 +994,7 @@ def parse_automation_reply(text: str, session: RecordingSession) -> ProposalResu
     if time_start is None or time_end is None:
         time_start = time_end = None
 
-    weekdays: list[int] = []
-    raw_days = payload.get("weekdays")
-    for day in raw_days if isinstance(raw_days, list) else []:
-        try:
-            number = int(day)  # type: ignore[call-overload]
-        except (TypeError, ValueError):
-            continue
-        if 1 <= number <= 7 and number not in weekdays:
-            weekdays.append(number)
+    weekdays = parse_weekdays(payload.get("weekdays"))
 
     if not steps:
         # Without a usable step the proposal can never detect anything: hand
