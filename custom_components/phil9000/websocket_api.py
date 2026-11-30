@@ -181,7 +181,9 @@ def _entry_or_error(hass: HomeAssistant, connection: ActiveConnection, msg: dict
             ERR_NOT_FOUND,
         )
 
-        connection.send_error(msg["id"], ERR_NOT_FOUND, "PHIL9000 is not set up")
+        # One phrasing for "the integration is not there to serve this",
+        # shared with _require and the service handlers (refactor 3.7).
+        connection.send_error(msg["id"], ERR_NOT_FOUND, NOT_LOADED)
     return entry
 
 

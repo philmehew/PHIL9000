@@ -29,6 +29,7 @@ from .recording import direct_native_automation, mint_id
 from .websocket_api import (
     _entry_or_error,
     _require,
+    _send_native_gate_error,
 )
 
 if TYPE_CHECKING:
@@ -287,12 +288,18 @@ def async_register(hass: HomeAssistant) -> None:
                 # the trigger bucket after staging (review #8 residual) —
                 # either way there is no evidence to create from, so one
                 # message states both facts and the same remedy.
-                connection.send_error(
+                # Routed through the create-gate error mapper (3.7): a row
+                # that is gone is the ValueError → ERR_NOT_FOUND case of that
+                # one mapping — the same answer set_status gives when
+                # require_behaviour cannot find its row.
+                _send_native_gate_error(
+                    connection,
                     msg["id"],
-                    websocket_api.ERR_NOT_FOUND,
-                    "the staged proposal has no demonstrated trigger and its "
-                    "automation no longer exists to revise — discard it and "
-                    "record a new demonstration",
+                    ValueError(
+                        "the staged proposal has no demonstrated trigger and its "
+                        "automation no longer exists to revise — discard it and "
+                        "record a new demonstration",
+                    ),
                 )
                 return
             if existing is not None:
