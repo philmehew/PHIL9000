@@ -4,12 +4,14 @@ The pure domain logic (models, YAML store, pattern compiler) lives in this
 package with **no Home Assistant imports**: every ``homeassistant.*`` import
 here is function-local so the core modules stay importable and testable
 without Home Assistant installed. ``tests/test_purity.py`` guards this
-boundary. This module is the thin adapter over the event bus, services and
-storage. Since Phase 4 it does *no* behaviour detection or execution: live
-events only feed the activity feed, the event ring and the teaching
-session. Automations PHIL9000 created run in Home Assistant itself; the
-candidate and dismissed rows ride in a plain dict on the runtime
-(behaviours_by_id).
+boundary. Since Phase 4 this integration does *no* behaviour detection or
+execution: live events only feed the activity feed, the event ring and the
+teaching session. Automations PHIL9000 created run in Home Assistant itself.
+
+Since refactor 2.2 this module is setup, unload and the service handlers:
+the runtime object lives in ``runtime``, the observation ingest handlers
+in ``events``. ``Phil9000Runtime`` stays re-exported here so existing
+``from . import Phil9000Runtime`` typing anchors keep working.
 """
 
 from __future__ import annotations
@@ -17,14 +19,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import AsyncIterator, Callable, Coroutine
-from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from collections.abc import Coroutine
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from . import analysis, conversion, learned, websocket_api
-from .activity import is_feed_noise
 from .const import (
     ANALYSIS_LOG_FILE,
     ATTR_BEHAVIOUR_ID,
@@ -34,7 +33,6 @@ from .const import (
     CONFIG_DIR,
     DOMAIN,
     EVENT_RING_FILE,
-    EVENT_RING_LIMIT,
     NATIVE_AUTOMATIONS_FILE,
     NIGHTLY_HOUR,
     NIGHTLY_MINUTE,
@@ -43,7 +41,6 @@ from .const import (
     PANEL_URL_PATH,
     PANEL_WEBCOMPONENT,
     RECORDING_FILE,
-    SAVE_DEBOUNCE_SECONDS,
     SERVICE_CONFIRM_BEHAVIOUR,
     SERVICE_DISMISS_BEHAVIOUR,
     SERVICE_RUN_ANALYSIS,
@@ -52,15 +49,20 @@ from .const import (
     UI_STATIC_FLAG,
     VERSION,
 )
+from .events import (
+    _event_bus_handler,
+    _event_handler,
+    _handle_trigger_press,
+    _hit_counter_handler,
+)
 from .models import (
     Behaviour,
     BehaviourAction,
     BehaviourStatus,
     BehaviourStep,
-    NativeAutomationRecord,
     Observation,
 )
-from .recording import RecordingSession, is_actionable_capture
+from .runtime import Phil9000Runtime
 from .subscriptions import Subscriptions, registry_is_noise
 from .yaml_store import (
     AnalysisLogStore,
@@ -77,456 +79,14 @@ __all__ = [
     "BehaviourStep",
     "Observation",
     "BehaviourStore",
+    "Phil9000Runtime",
 ]
 
 if TYPE_CHECKING:
-    from datetime import datetime
-
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import Event, HomeAssistant, ServiceCall
 
 _LOGGER = logging.getLogger(__name__)
-
-
-@dataclass(slots=True)
-class Phil9000Runtime:
-    """Per-config-entry runtime state, stored in hass.data[DOMAIN]."""
-
-    # The loaded rows (candidates + dismissed memory + any legacy row awaiting
-    # conversion), keyed by id. Phase 4 retired the detector; the live matcher
-    # now lives in ``support`` as a history checker, so this is a plain row
-    # container (BehaviourRegistry was folded away in refactor 1.6).
-    behaviours: dict[str, Behaviour]
-    store: BehaviourStore
-    subscriptions: Subscriptions
-    is_noise: Callable[[str], bool]
-    # Snapshot of entry.options at setup/reload; the update listener only
-    # reloads when options actually change (entity selection swaps in place).
-    options_snapshot: dict = field(default_factory=dict)
-    # Panel subscribers for the live activity feed: callbacks taking one
-    # feed row (see activity.py) and never raising.
-    activity_subscribers: list[Callable[[dict], None]] = field(default_factory=list)
-    # True while an LLM analysis pass is running (one run at a time).
-    analysis_running: bool = False
-    # Ring buffer of recent analysis runs (oldest first), entries
-    # {"at": iso-utc, "level": "info"|"error", "message": str}: what the
-    # analyser did and what came back, shown in the panel's Analysis log.
-    analysis_log: list[dict] = field(default_factory=list)
-    analysis_log_store: AnalysisLogStore | None = None
-    # Panel subscribers for the live analysis log (same contract as above).
-    analysis_log_subscribers: list[Callable[[dict], None]] = field(default_factory=list)
-    # The teaching-in-progress session (see recording.py): captured triggers
-    # and actions, notes, and the LLM's proposal, edited in the panel.
-    recording: RecordingSession = field(default_factory=RecordingSession)
-    recording_store: RecordingStore | None = None
-    # Panel subscribers for the live recording session (same contract: one
-    # full session snapshot per change, callbacks never raising).
-    recording_subscribers: list[Callable[[dict], None]] = field(default_factory=list)
-    # Registry of automations PHIL9000 created natively in HA
-    # (docs/native-automations-migration.md): the panel's "description and
-    # shortcut" rows. HA owns the runtime; this is PHIL9000's record.
-    native_automations: list[NativeAutomationRecord] = field(default_factory=list)
-    native_store: NativeAutomationStore | None = None
-    # Rolling buffer of event-entity firings (buttons, remotes): rows like
-    # {"entity_id", "at", "old_state": None, "new_state": <event type>,
-    # "event": True}, oldest first. Events are not state changes, so the
-    # states recorder never holds them — this ring is the history the feed,
-    # detection evidence and the LLM digest read.
-    event_rows: list[dict] = field(default_factory=list)
-    event_store: EventRingStore | None = None
-    # Background tasks this entry started (legacy conversion, nightly
-    # analysis). Review #5 F2: fire-and-forget tasks outlived the entry —
-    # a nightly mid-run kept persisting against the popped runtime and
-    # could land its write after the unload stop-flush, the data-loss
-    # window. Tracked here so async_unload_entry cancels them FIRST.
-    background_tasks: set[asyncio.Task[Any]] = field(default_factory=set)
-    _event_save_pending: bool = False
-    _recording_save_pending: bool = False
-    _hits_save_pending: bool = False
-    # Serialise each file's writes. Several coroutines persist the same store
-    # (the nightly analysis, panel edits, the hit counter, recording passes);
-    # without a lock an older in-memory snapshot can land after a newer one and
-    # silently revert a mutation.
-    _save_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
-    _native_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
-    _recording_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
-    # The analysis log's own write lock (review #8 F4): a run's
-    # finally-persist can otherwise interleave with the busy-skip persist
-    # in async_run_analysis and land the older snapshot last — the exact
-    # torn-snapshot bug the other store locks exist to stop.
-    _analysis_log_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
-    # Serialise the recording-session MUTATORS that cross awaits: Create
-    # (handle_record_save) reads the session, then awaits the validator, the
-    # item lookup and the HA commit before clearing it — without this a
-    # record_mode/record_refine on another connection could flip mode or
-    # stage a proposal into the session Create is about to clear (losing it).
-    # LLM passes do NOT hold it across the model turn; they take it only to
-    # stage, after re-checking session.changes (see RecordingSession).
-    _recording_cmd_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
-    # The debounce timers' cancel handles: kept so entry unload can cancel a
-    # pending flush and run it itself, rather than have it fire against a
-    # runtime that is already being torn down.
-    _event_save_cancel: Callable[[], None] | None = field(default=None, repr=False)
-    _recording_save_cancel: Callable[[], None] | None = field(default=None, repr=False)
-    _hits_save_cancel: Callable[[], None] | None = field(default=None, repr=False)
-    # Set at the top of entry unload: HA unsubscribes the entry's bus
-    # listeners only AFTER async_unload_entry returns (config_entries
-    # ._async_process_on_unload), so events still fire against us during the
-    # unload window. Handlers must not mutate state the unload has just
-    # flushed or re-arm save debounces against a popped runtime.
-    stopped: bool = False
-    # True ONLY while async_unload_entry's own stop-flush runs: a stopped
-    # runtime writes nothing else, ever (see _async_guarded_save).
-    unload_flushing: bool = False
-    # Whether the household has an LLM route for proposals (configured
-    # agent, or an agent integration present). Drives the panel's
-    # simplified no-LLM record flow. Recomputed on setup, entry data
-    # changes, and every record_status.
-    llm_available: bool = True
-
-    # -- mutations shared by services and the websocket API --------------
-
-    async def _async_guarded_save(
-        self, hass: HomeAssistant, save: Callable[[Any], None], rows: Any, filename: str
-    ) -> None:
-        """The one persistence policy: an executor save that never raises.
-
-        A save can fail on OSError (disk, permissions) but also on
-        ``yaml.YAMLError``/TypeError from ``safe_dump`` (a poisoned dict).
-        Either way the caller survives — logged, never raised — because the
-        same files are rewritten by the next mutation. Callers hold their
-        store's lock around this.
-
-        Review #6: task.cancel() cannot recall a coroutine that already
-        passed its last await, and executor jobs outlive the entry — so a
-        save dispatched by a dying task could still land on top of what a
-        reloaded entry writes. A stopped runtime is write-frozen; only the
-        unload stop-flush itself (unload_flushing) gets through.
-        """
-        if self.stopped and not self.unload_flushing:
-            _LOGGER.debug("PHIL9000 ignored a post-unload save of %s", filename)
-            return
-        try:
-            await hass.async_add_executor_job(save, rows)
-        except Exception:  # noqa: BLE001 — persistence must not take the loop down
-            _LOGGER.warning("PHIL9000 could not persist %s", filename, exc_info=True)
-
-    def require_behaviour(self, behaviour_id: str) -> Behaviour:
-        behaviour = self.behaviours.get(behaviour_id)
-        if behaviour is None:
-            raise ValueError(f"unknown behaviour id {behaviour_id!r}")
-        return behaviour
-
-    async def async_persist_behaviours(self, hass: HomeAssistant) -> None:
-        """Persist behaviours.yaml under the save lock.
-
-        The snapshot is taken *inside* the lock so the last writer always holds
-        the latest in-memory state; overlapping saves can no longer write an
-        older snapshot last. Persistence must never take the loop down
-        (shared policy: _async_guarded_save).
-        """
-        async with self._save_lock:
-            await self._async_guarded_save(
-                hass,
-                self.store.save,
-                list(self.behaviours.values()),
-                "behaviours.yaml",
-            )
-
-    async def async_persist_analysis_log(self, hass: HomeAssistant) -> None:
-        """Write the analysis log file under its own lock; a log write must
-        never sink a run (shared guarded-save policy: _async_guarded_save).
-        The lock is what keeps two overlapping persists (run finally +
-        busy-skip) from landing the older snapshot last (review #8 F4)."""
-        if self.analysis_log_store is None:
-            return
-        async with self._analysis_log_lock:
-            await self._async_guarded_save(
-                hass, self.analysis_log_store.save, list(self.analysis_log), "the analysis log"
-            )
-
-    async def async_persist_native(self, hass: HomeAssistant) -> None:
-        """Persist native_automations.yaml under the native lock."""
-        if self.native_store is None:
-            return
-        async with self._native_lock:
-            await self._async_guarded_save(
-                hass,
-                self.native_store.save,
-                list(self.native_automations),
-                "native_automations.yaml",
-            )
-
-    async def async_confirm_to_native(
-        self, hass: HomeAssistant, behaviour_id: str, name: str | None = None
-    ) -> NativeAutomationRecord:
-        """Confirm a candidate by CREATING its native automation (Phase 3).
-
-        The single gate both the panel's Create button and the confirm
-        service go through: compile → validate → write in HA (learned.py).
-        The engine row is removed by the create path; a demonstration
-        session holding this proposal completes and clears, exactly as an
-        old-style confirmation used to.
-        """
-        behaviour = self.require_behaviour(behaviour_id)
-        record = await learned.async_create_from_behaviour(hass, self, behaviour, name=name)
-        async with self.recording_command():
-            if behaviour_id == self.recording.proposal_id and self.recording.mode is not None:
-                self.recording.clear()
-                await self.async_commit_recording(hass)
-        return record
-
-    async def async_set_status(
-        self, hass: HomeAssistant, behaviour_id: str, status: BehaviourStatus
-    ) -> Behaviour:
-        """Set a behaviour's status (idempotent) and persist immediately.
-
-        Since Phase 4 confirmation always means "create the Home Assistant
-        automation" (the engine runs nothing): a CANDIDATE goes through the
-        create gate, and a legacy CONFIRMED row — one the startup conversion
-        could not take — retries through the same gate. A dismissed pattern
-        refuses confirmation: the nightly no longer learns it. Dismiss stays
-        available for any row.
-        """
-        behaviour = self.require_behaviour(behaviour_id)
-        if status is BehaviourStatus.CONFIRMED:
-            if behaviour.status is BehaviourStatus.DISMISSED:
-                raise learned.LearnedCreateError(
-                    f"{behaviour.name!r} was dismissed — the nightly no longer "
-                    "learns it, and there is nothing to create"
-                )
-            await self.async_confirm_to_native(hass, behaviour_id)
-            return behaviour
-        if behaviour.status is not status:
-            behaviour.status = status
-            await _async_save(hass, self)
-        return behaviour
-
-    async def async_rename(self, hass: HomeAssistant, behaviour_id: str, name: str) -> Behaviour:
-        """Give a behaviour the user's own name; LLM refinements then keep it."""
-        behaviour = self.require_behaviour(behaviour_id)
-        behaviour.name = name
-        behaviour.custom_name = True
-        await _async_save(hass, self)
-        return behaviour
-
-    async def async_persist_recording(self, hass: HomeAssistant) -> None:
-        """Write recording.yaml; a session save must never break the caller.
-
-        Under the recording lock: the debounced capture flush, the LLM
-        passes and the panel commands all save too, so without serialising,
-        two executor writes can interleave and an older snapshot land last —
-        losing the newest capture (the user's effort). Same reason behaviours
-        and native rows have their locks.
-        """
-        if self.recording_store is None:
-            return
-        async with self._recording_lock:
-            await self._async_guarded_save(
-                hass, self.recording_store.save, self.recording, "recording.yaml"
-            )
-
-    async def async_commit_recording(self, hass: HomeAssistant) -> dict[str, Any]:
-        """The one ordered tail of every recording command: persist, push,
-        then hand back the snapshot for the response. Persisting BEFORE the
-        push means a panel tab receiving the push can never see state the
-        disk does not have; one method so the order cannot drift between
-        callers."""
-        await self.async_persist_recording(hass)
-        self.push_recording()
-        return self.recording_snapshot()
-
-    async def async_upsert_native(
-        self, hass: HomeAssistant, record: NativeAutomationRecord
-    ) -> list[NativeAutomationRecord]:
-        """Insert/replace one native-automation registry row and save.
-
-        The read-modify-write and the persist run under the native lock so the
-        hit counter racing a panel edit (or the nightly feedback pass) cannot
-        write an older registry snapshot last.
-        """
-        async with self._native_lock:
-            self.native_automations = [r for r in self.native_automations if r.id != record.id]
-            self.native_automations.append(record)
-            if self.native_store is not None:
-                await self._async_guarded_save(
-                    hass,
-                    self.native_store.save,
-                    list(self.native_automations),
-                    "native_automations.yaml",
-                )
-            return list(self.native_automations)
-
-    async def async_remove_native(
-        self, hass: HomeAssistant, automation_id: str
-    ) -> list[NativeAutomationRecord]:
-        """Drop one native-automation registry row and save."""
-        async with self._native_lock:
-            self.native_automations = [r for r in self.native_automations if r.id != automation_id]
-            if self.native_store is not None:
-                await self._async_guarded_save(
-                    hass,
-                    self.native_store.save,
-                    list(self.native_automations),
-                    "native_automations.yaml",
-                )
-            return list(self.native_automations)
-
-    def observed_entities(self, hass: HomeAssistant) -> list[str]:
-        """Concrete entities currently observed (whole-domain specs expanded).
-
-        The one definition of "observed": authoring whitelists, panel feeds
-        and setup logging all read through here.
-        """
-        return self.subscriptions.expand(hass.states.async_entity_ids(), self.is_noise)
-
-    def recording_snapshot(self) -> dict[str, Any]:
-        """The recording card payload: session + llm_available + revises line.
-
-        The ONE snapshot builder, shared by the live push (push_recording)
-        and the record_status request, so a panel tab receiving the push and
-        one re-fetching can never disagree about the same card. Every
-        recording response must carry llm_available: the panel replaces its
-        whole snapshot with the payload, and a missing flag flips the card to
-        the simplified no-LLM variant — the bug that made the notes box
-        vanish when deleting a capture. When the pending proposal is a parked
-        revision of a LIVE automation the card must say so: Create applies it
-        to that automation; until then the automation runs unchanged.
-        """
-        snapshot = self.recording.to_dict()
-        snapshot["llm_available"] = self.llm_available
-        proposal_id = self.recording.proposal_id or ""
-        target = self.behaviours.get(proposal_id)
-        if target is not None and target.status is not BehaviourStatus.CANDIDATE:
-            snapshot["proposal_revises"] = target.name
-        native = next((r for r in self.native_automations if r.id == proposal_id), None)
-        if native is not None:
-            snapshot["proposal_revises"] = native.name
-        return snapshot
-
-    def push_recording(self) -> None:
-        """Push the current session snapshot to every recording subscriber."""
-        payload = self.recording_snapshot()
-        for subscriber in list(self.recording_subscribers):
-            try:
-                subscriber(payload)
-            except Exception:  # noqa: BLE001 — a stale connection must not break capture
-                _LOGGER.debug("PHIL9000 recording subscriber failed", exc_info=True)
-
-    @asynccontextmanager
-    async def recording_command(self) -> AsyncIterator[None]:
-        """Serialize recording-session commands (see _recording_cmd_lock).
-
-        Held by the websocket mutators (mode/remove/notes/clear/Create) for
-        their whole read-modify-write tail, and by the LLM passes for
-        STAGING ONLY — never across the model turn.
-
-        Lock ordering (review #8 F3): this lock is the OUTERMOST one. Its
-        Create tail holds the commit helpers, which take the store locks
-        beneath it — _writer_lock and _native_lock via
-        async_commit_automation, then _save_lock and _recording_lock via
-        the persist/commit calls. Nothing may take this lock while holding
-        any store lock; async_confirm_to_native, for instance, runs it
-        before, never inside, the native lock, so the graph stays acyclic.
-        The earlier claim that only recording.yaml's own write lock sits
-        below this one was false — the ordering above is the real
-        invariant protecting future refactors.
-        """
-        async with self._recording_cmd_lock:
-            yield
-
-    def schedule_event_save(self, hass: HomeAssistant) -> None:
-        """Persist the event ring soon, collapsed: button runs arrive in bursts."""
-        if self._event_save_pending:
-            return
-        self._event_save_pending = True
-        from homeassistant.helpers.event import (  # function-local: purity guard
-            async_call_later,
-        )
-
-        async def _flush(now: datetime) -> None:  # noqa: ARG001
-            self._event_save_pending = False
-            self._event_save_cancel = None
-            await self.async_flush_events(hass)
-
-        # Keep the cancel handle so unload can stop this firing against a
-        # runtime that is already being torn down (and flush it itself).
-        self._event_save_cancel = async_call_later(hass, SAVE_DEBOUNCE_SECONDS, _flush)
-
-    async def async_flush_events(self, hass: HomeAssistant) -> None:
-        """Persist the event ring now (the debounce timer's target; the
-        unload stop-flush calls it directly)."""
-        if self.event_store is None:
-            return
-        await self._async_guarded_save(
-            hass, self.event_store.save, list(self.event_rows), "the events ring"
-        )
-
-    def cancel_event_save(self) -> None:
-        """Stop any pending debounce flush (called on entry unload)."""
-        if self._event_save_cancel is not None:
-            self._event_save_cancel()
-            self._event_save_cancel = None
-        self._event_save_pending = False
-
-    def schedule_recording_save(self, hass: HomeAssistant) -> None:
-        """Persist the recording session soon, collapsed.
-
-        A demonstration is a burst of presses; the same debounce the event
-        ring uses keeps each press from spawning its own untracked save
-        task, and the unload flush (async_unload_entry) is the stop-flush,
-        so nothing outstanding dies with the loop.
-        """
-        if self._recording_save_pending:
-            return
-        self._recording_save_pending = True
-        from homeassistant.helpers.event import (  # function-local: purity guard
-            async_call_later,
-        )
-
-        async def _flush(now: datetime) -> None:  # noqa: ARG001
-            self._recording_save_pending = False
-            self._recording_save_cancel = None
-            await self.async_persist_recording(hass)
-
-        self._recording_save_cancel = async_call_later(hass, SAVE_DEBOUNCE_SECONDS, _flush)
-
-    def cancel_recording_save(self) -> None:
-        """Stop any pending recording-debounce flush (called on unload)."""
-        if self._recording_save_cancel is not None:
-            self._recording_save_cancel()
-            self._recording_save_cancel = None
-        self._recording_save_pending = False
-
-    def schedule_hits_save(self, hass: HomeAssistant) -> None:
-        """Persist the hit counts soon, collapsed.
-
-         Review #4 F8: every automation_triggered used to read-modify-write
-         the whole native_automations.yaml (and the old engine's behaviours
-        .yaml before it) — a chatty presence automation turned the registry
-         file into a churn magnet. Counts bump in memory immediately; the
-         write joins the debounce, and unload (or this timer) lands it.
-        """
-        if self._hits_save_pending:
-            return
-        self._hits_save_pending = True
-        from homeassistant.helpers.event import (  # function-local: purity guard
-            async_call_later,
-        )
-
-        async def _flush(now: datetime) -> None:  # noqa: ARG001
-            self._hits_save_pending = False
-            self._hits_save_cancel = None
-            await self.async_persist_native(hass)
-
-        self._hits_save_cancel = async_call_later(hass, SAVE_DEBOUNCE_SECONDS, _flush)
-
-    def cancel_hits_save(self) -> None:
-        """Stop any pending hits-debounce flush (called on unload)."""
-        if self._hits_save_cancel is not None:
-            self._hits_save_cancel()
-            self._hits_save_cancel = None
-        self._hits_save_pending = False
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:  # noqa: ARG001
@@ -868,246 +428,6 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
     hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
 
 
-# -- observation → feed, ring and recording ----------------------------------
-
-
-def _event_handler(
-    hass: HomeAssistant,
-    runtime: Phil9000Runtime,
-):  # noqa: ANN202
-    """Translate state_changed events into the feed and the recording session."""
-    from homeassistant.core import callback  # function-local: purity guard
-
-    @callback
-    def handle_event(event: Event) -> None:
-        if runtime.stopped:
-            return  # unload window: HA has not unsubscribed us yet (see async_unload_entry)
-        new_state = event.data.get("new_state")
-        entity_id = event.data["entity_id"]
-        if new_state is None:  # entity removed
-            return
-        if entity_id.startswith("event."):
-            # Event entities do mirror their last event type as state, but
-            # repeat firings of the same type write no state row at all:
-            # the "event"-bus listener owns that domain (see
-            # _event_bus_handler), so handling state rows here would both
-            # double and thin the press history.
-            return
-        old_state = event.data.get("old_state")
-        if old_state is not None and old_state.state == new_state.state:
-            # Attribute-only change: it would flood the activity feed
-            # (chatty sensors update attributes constantly).
-            return
-        observation = Observation(
-            entity_id=entity_id,
-            new_state=new_state.state,
-            old_state=old_state.state if old_state else None,
-            timestamp=new_state.last_changed,
-        )
-        observed = runtime.subscriptions.matches(entity_id, runtime.is_noise)
-        mode = runtime.recording.mode
-        if not observed and mode != "action":
-            return  # unobserved: not in the feed, nothing to capture
-        if observed:
-            _publish_activity(runtime, observation)
-            if mode is not None:
-                _capture_recording(hass, runtime, mode, observation)
-        else:
-            # Action capture on an unobserved entity: a deliberate change to a
-            # device the user chose to replay later. Capture only.
-            _capture_recording(hass, runtime, "action", observation)
-
-    return handle_event
-
-
-def _ingest_press(
-    hass: HomeAssistant,
-    runtime: Phil9000Runtime,
-    entity_id: str,
-    event_name: str,
-    when: datetime,
-) -> None:
-    """Feed one press (event entity or legacy device trigger) into everything.
-
-    Ring buffer (history), live feed and recording capture, with
-    ``new_state = event type`` (single/double/toggle/…).
-    """
-    observation = Observation(
-        entity_id=entity_id,
-        new_state=event_name,
-        old_state=None,  # an event has no previous state
-        timestamp=when,
-    )
-    row = {
-        "entity_id": entity_id,
-        "at": observation.timestamp.isoformat(),
-        "old_state": None,
-        "new_state": event_name,
-        "event": True,
-    }
-    runtime.event_rows.append(row)
-    del runtime.event_rows[:-EVENT_RING_LIMIT]
-    runtime.schedule_event_save(hass)
-    _push_activity_row(runtime, row)
-    if runtime.recording.mode is not None:
-        # Presses are always real activity: skip the state-transition
-        # noise rules (there is no previous state to compare against).
-        _capture_recording(hass, runtime, runtime.recording.mode, observation, skip_noise=True)
-
-
-async def _handle_trigger_press(
-    hass: HomeAssistant, runtime: Phil9000Runtime, entity_id: str, event_name: str
-) -> None:
-    """Feed one device-trigger press (legacy remotes) into everything.
-
-    The third ingest path, beside the state-changed and "event" bus
-    listeners — so it carries the same unload-window guard (review #8 F1):
-    HA may fire an attached trigger while we are tearing down, and an
-    unguarded press would re-capture into the popped runtime and re-arm
-    the event-save debounce against it.
-    """
-    if runtime.stopped:
-        return  # unload window: same reason as the two bus listeners
-    from homeassistant.util import dt as dt_util  # function-local: purity guard
-
-    if not runtime.subscriptions.matches(entity_id, runtime.is_noise):
-        return
-    _ingest_press(hass, runtime, entity_id, event_name, dt_util.utcnow())
-
-
-def _event_bus_handler(
-    hass: HomeAssistant,
-    runtime: Phil9000Runtime,
-):  # noqa: ANN202
-    """Translate event-entity firings (buttons, remotes) into feed rows.
-
-    HA's event-entity contract fires a bus event of type "event" carrying
-    ``{entity_id, event_type}`` — the press never touches the state machine,
-    so this listener is the only way PHIL9000 can see it.
-    """
-    from homeassistant.core import callback  # function-local: purity guard
-
-    @callback
-    def handle_event(event: Event) -> None:
-        if runtime.stopped:
-            return  # unload window: HA has not unsubscribed us yet (see async_unload_entry)
-        if event.event_type != "event":
-            return  # everything else on the bus is not an event-entity firing
-        data = event.data or {}
-        entity_id = data.get("entity_id")
-        event_name = data.get("event_type")
-        if not isinstance(entity_id, str) or not isinstance(event_name, str) or not event_name:
-            return
-        if not runtime.subscriptions.matches(entity_id, runtime.is_noise):
-            return
-        _ingest_press(hass, runtime, entity_id, event_name, event.time_fired)
-
-    return handle_event
-
-
-def _hit_counter_handler(hass: HomeAssistant, runtime: Phil9000Runtime):  # noqa: ANN202
-    """Count Home Assistant runs of automations PHIL9000 created.
-
-    HA fires ``automation_triggered`` (data: name + entity_id) every time an
-    automation runs, but exposes no counter on it. The automation entity's
-    registry unique_id is the config item id — which for PHIL9000 automations
-    is exactly the registry row id — so the mapping back is direct. Counts
-    persist immediately (household automations fire at human frequency; a
-    write per hit is cheap) and survive refinements, which rebuild the row
-    carrying the counter over.
-    """
-    from homeassistant.helpers import entity_registry as er  # function-local: purity guard
-
-    async def handle_triggered(event: Event) -> None:
-        if runtime.stopped:
-            return  # unload window: HA has not unsubscribed us yet (see async_unload_entry)
-        entity_id = (event.data or {}).get("entity_id")
-        if not isinstance(entity_id, str) or not entity_id.startswith("automation."):
-            return
-        registry_entry = er.async_get(hass).async_get(entity_id)
-        item_id = registry_entry.unique_id if registry_entry is not None else None
-        if not item_id:
-            return
-        record = next((r for r in runtime.native_automations if r.id == item_id), None)
-        if record is None:
-            return  # an HA automation PHIL9000 did not create
-        record.hits += 1
-        # In memory immediately, on disk debounced (see schedule_hits_save):
-        # the panel reads runtime rows, not the file, and the registry
-        # lookup above is a dict read, not IO — the write was the cost.
-        runtime.schedule_hits_save(hass)
-
-    return handle_triggered
-
-
-def _push_activity_row(runtime: Phil9000Runtime, row: dict) -> None:
-    """Push one feed row to live activity subscribers (best effort)."""
-    for subscriber in list(runtime.activity_subscribers):
-        try:
-            subscriber(row)
-        except Exception:  # noqa: BLE001 — a stale connection must not break observing
-            _LOGGER.debug("PHIL9000 activity subscriber failed", exc_info=True)
-
-
-def _publish_activity(runtime: Phil9000Runtime, observation: Observation) -> None:
-    """Push a live feed row to the panel's activity subscribers (best effort)."""
-    if not runtime.activity_subscribers:
-        return
-    if is_feed_noise({"old_state": observation.old_state, "new_state": observation.new_state}):
-        return  # availability bookkeeping or no known previous state
-    _push_activity_row(
-        runtime,
-        {
-            "entity_id": observation.entity_id,
-            "at": observation.timestamp.isoformat(),
-            "old_state": observation.old_state,
-            "new_state": observation.new_state,
-        },
-    )
-
-
-def _capture_recording(
-    hass: HomeAssistant,
-    runtime: Phil9000Runtime,
-    kind: str,
-    observation: Observation,
-    *,
-    skip_noise: bool = False,
-) -> None:
-    """Append a live state change (or event firing) to the recording session.
-
-    Saved immediately with the push: a crash mid-demonstration must not
-    lose what the user deliberately showed it.
-    """
-    if kind == "action" and not is_actionable_capture(observation.entity_id):
-        # Sensing-only domains (temperature, motion, doors, presence) and the
-        # press stream are never a demonstrated action — nothing replays them,
-        # and while the user demonstrates real devices they would bury the
-        # capture list in noise (live report: action recording "filled with
-        # sensor data"). Trigger capture is untouched: sensing is what
-        # triggers are made of.
-        return
-    if not skip_noise and is_feed_noise(
-        {"old_state": observation.old_state, "new_state": observation.new_state}
-    ):
-        # Availability bookkeeping — and HA's startup restore of every known
-        # entity (a restored switch writing "off", a first-seen entity's
-        # "None -> state") — is never a demonstration: with recording armed
-        # across a restart, these walls would bury the real captures.
-        return
-    runtime.recording.capture(
-        kind,
-        observation.entity_id,
-        observation.old_state,
-        observation.new_state,
-        observation.timestamp,
-    )
-    runtime.push_recording()
-    # Debounced, like the event ring: an untracked fire-and-forget task can
-    # be dropped by shutdown; the unload flush is the guaranteed stop-write.
-    runtime.schedule_recording_save(hass)
-
-
 # -- confirm / dismiss services -------------------------------------------
 
 
@@ -1201,10 +521,3 @@ async def _async_nightly_analysis(
         await analysis.async_run_analysis(hass, entry, runtime, trigger="nightly")
     except analysis.AnalysisUnavailableError as err:
         _LOGGER.warning("Scheduled PHIL9000 analysis skipped: %s", err)
-
-
-# -- persistence ------------------------------------------------------------
-
-
-async def _async_save(hass: HomeAssistant, runtime: Phil9000Runtime) -> None:
-    await runtime.async_persist_behaviours(hass)

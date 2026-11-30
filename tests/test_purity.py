@@ -18,6 +18,8 @@ PKG = Path(__file__).resolve().parent.parent / "custom_components" / "phil9000"
 # HA-facing surface and is deliberately excluded.
 PURE_MODULES = [
     "__init__.py",
+    "events.py",
+    "runtime.py",
     "const.py",
     "models.py",
     "yaml_store.py",
