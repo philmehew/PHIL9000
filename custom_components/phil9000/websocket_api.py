@@ -2,7 +2,11 @@
 
 Commands are registered once per HA run from the integration's async_setup;
 handlers resolve the current runtime from hass.data on every message, so
-config-entry reloads are transparent to connected clients.
+config-entry reloads are transparent to connected clients. Since refactor
+2.3 the recording and native-automation families live in ``ws_recording``
+and ``ws_native``; the shared preamble helpers (``_require``,
+``_entry_or_error``, ``_send_native_gate_error``) stay here and the family
+modules register themselves from ``async_setup``.
 """
 
 from __future__ import annotations
@@ -15,7 +19,6 @@ from . import analysis
 from .activity import DEFAULT_LIMIT, eligible_ring_rows, merge_event_history
 from .analyser import DEFAULT_LOOKBACK_DAYS
 from .authoring import AUTHORED_FALLBACK
-from .automation_validate import build_allowed_entities, ha_service_exists
 from .automation_writer import (
     automation_state,
 )
@@ -25,7 +28,6 @@ from .const import (
     CONF_ENTITIES,
     CONF_EXCLUDE_ENTITIES,
     CONFIG_DIR,
-    DESCRIPTION_LIMIT,
     DOMAIN,
     NAME_LIMIT,
     NO_ACTIONS_NOTE,
@@ -33,18 +35,11 @@ from .const import (
     NOTES_LIMIT,
     OBSERVABLE_DOMAINS,
     OPTION_ANALYSIS_DAYS,
-    RECORDED_ROUTINE_FALLBACK,
-    SUMMARY_FALLBACK_LIMIT,
     domain_label_parts,
-    truncate_description,
-    truncate_name,
 )
 from .learned import LearnedCreateError
 from .models import Behaviour, BehaviourStatus
 from .recording import (
-    BEHAVIOUR_ID_PREFIX,
-    direct_native_automation,
-    suggest_native_name,
     summarise_automation,
 )
 from .subscriptions import is_valid_entity_id
@@ -191,6 +186,36 @@ def _entry_or_error(hass: HomeAssistant, connection: ActiveConnection, msg: dict
     return entry
 
 
+def _require(
+    hass: HomeAssistant,
+    connection: ActiveConnection,
+    msg: dict[str, Any],
+    *,
+    admin: bool = False,
+) -> Phil9000Runtime | None:
+    """The runtime for this message, or None after sending the right error.
+
+    ``admin`` gates commands that amend settings: confirmed behaviours
+    run service calls with the integration's authority, so only admin
+    users may define or trigger them. Shared with the ws_recording and
+    ws_native families (refactor 2.3), hence module level with a
+    function-local HA import.
+    """
+    from homeassistant.components.websocket_api import (  # function-local: purity guard
+        ERR_NOT_FOUND,
+        ERR_UNAUTHORIZED,
+    )
+
+    runtime = current_runtime(hass)
+    if runtime is None:
+        connection.send_error(msg["id"], ERR_NOT_FOUND, NOT_LOADED)
+        return None
+    if admin and (connection.user is None or not connection.user.is_admin):
+        connection.send_error(msg["id"], ERR_UNAUTHORIZED, "PHIL9000 requires an admin user")
+        return None
+    return runtime
+
+
 async def _async_apply_entry_data(hass: HomeAssistant, entry: Any, data: dict[str, Any]) -> None:  # noqa: ANN001 — ConfigEntry (HA type, purity guard)
     """Persist changed entry data and apply it before the caller answers.
 
@@ -208,30 +233,6 @@ def async_setup(hass: HomeAssistant) -> None:
     from homeassistant.components import (  # function-local: purity guard
         websocket_api,
     )
-
-    def _require(
-        hass: HomeAssistant,
-        connection: ActiveConnection,
-        msg: dict[str, Any],
-        *,
-        admin: bool = False,
-    ) -> Phil9000Runtime | None:
-        """The runtime for this message, or None after sending the right error.
-
-        ``admin`` gates commands that amend settings: confirmed behaviours
-        run service calls with the integration's authority, so only admin
-        users may define or trigger them.
-        """
-        runtime = current_runtime(hass)
-        if runtime is None:
-            connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, NOT_LOADED)
-            return None
-        if admin and (connection.user is None or not connection.user.is_admin):
-            connection.send_error(
-                msg["id"], websocket_api.ERR_UNAUTHORIZED, "PHIL9000 requires an admin user"
-            )
-            return None
-        return runtime
 
     @websocket_api.websocket_command({"type": "phil9000/behaviours"})
     @websocket_api.async_response
@@ -634,530 +635,6 @@ def async_setup(hass: HomeAssistant) -> None:
         await _async_apply_entry_data(hass, entry, data)
         connection.send_result(msg["id"], {"domains": sorted(wanted)})
 
-    # -- recording (teach a rule by demonstration) --------------------------
-
-    @websocket_api.websocket_command({"type": "phil9000/record_status"})
-    @websocket_api.async_response
-    async def handle_record_status(
-        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
-    ) -> None:
-        if (runtime := _require(hass, connection, msg)) is None:
-            return
-        # Re-evaluate per status: agent integrations can appear (or vanish)
-        # after PHIL9000 set up; the flow offered by the panel follows.
-        if (entry := _entry_or_error(hass, connection, msg)) is None:
-            return
-        runtime.llm_available = analysis.llm_route_available(hass, entry)
-        connection.send_result(msg["id"], runtime.recording_snapshot())
-
-    @websocket_api.websocket_command(
-        {
-            "type": "phil9000/record_mode",
-            vol.Required("mode"): vol.In(["trigger", "action", "off"]),
-        }
-    )
-    @websocket_api.async_response
-    async def handle_record_mode(
-        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
-    ) -> None:
-        """Arm trigger/action capture, or stop it ("off")."""
-        if (runtime := _require(hass, connection, msg, admin=True)) is None:
-            return
-        async with runtime.recording_command():
-            runtime.recording.set_mode(msg["mode"])
-            connection.send_result(msg["id"], await runtime.async_commit_recording(hass))
-
-    @websocket_api.websocket_command(
-        {
-            "type": "phil9000/record_remove",
-            vol.Required("kind"): vol.In(["trigger", "action"]),
-            vol.Required("item_id"): str,
-        }
-    )
-    @websocket_api.async_response
-    async def handle_record_remove(
-        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
-    ) -> None:
-        """Drop an irrelevant capture (the panel's × on a recorded row)."""
-        if (runtime := _require(hass, connection, msg, admin=True)) is None:
-            return
-        async with runtime.recording_command():
-            if not runtime.recording.remove(msg["kind"], msg["item_id"]):
-                connection.send_error(
-                    msg["id"], websocket_api.ERR_NOT_FOUND, f"unknown item {msg['item_id']!r}"
-                )
-                return
-            connection.send_result(msg["id"], await runtime.async_commit_recording(hass))
-
-    @websocket_api.websocket_command(
-        {
-            "type": "phil9000/record_notes",
-            vol.Required("notes"): vol.All(str, vol.Length(max=NOTES_LIMIT)),
-        }
-    )
-    @websocket_api.async_response
-    async def handle_record_notes(
-        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
-    ) -> None:
-        """Supporting notes: context for the LLM proposal."""
-        if (runtime := _require(hass, connection, msg, admin=True)) is None:
-            return
-        async with runtime.recording_command():
-            runtime.recording.notes = msg["notes"].strip()
-            runtime.recording.touch()
-            connection.send_result(msg["id"], await runtime.async_commit_recording(hass))
-
-    @websocket_api.websocket_command(
-        {
-            "type": "phil9000/record_clear",
-            vol.Optional("kind"): vol.In(["trigger", "action"]),
-        }
-    )
-    @websocket_api.async_response
-    async def handle_record_clear(
-        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
-    ) -> None:
-        """Discard the recording session — or one capture bucket when kind is given."""
-        if (runtime := _require(hass, connection, msg, admin=True)) is None:
-            return
-        async with runtime.recording_command():
-            if "kind" in msg:
-                runtime.recording.clear_kind(msg["kind"])  # panel clear-all
-            else:
-                # A discarded demonstration takes its pending proposal back out
-                # of the behaviour list — unless the user already confirmed it.
-                proposal_id = runtime.recording.proposal_id
-                runtime.recording.clear()
-                pending = runtime.behaviours.get(proposal_id or "")
-                if pending is not None and pending.status is BehaviourStatus.CANDIDATE:
-                    runtime.behaviours.pop(proposal_id or "", None)
-                    await runtime.async_persist_behaviours(hass)
-            connection.send_result(msg["id"], await runtime.async_commit_recording(hass))
-
-    async def _async_proposal(
-        hass: HomeAssistant,
-        connection: ActiveConnection,
-        msg: dict[str, Any],
-        *,
-        message: str | None,
-    ) -> None:
-        """Shared body for propose/refine: one LLM turn over the demonstration."""
-        if (runtime := _require(hass, connection, msg, admin=True)) is None:
-            return
-        if (entry := _entry_or_error(hass, connection, msg)) is None:
-            return
-        try:
-            proposal = await analysis.async_run_recording_pass(
-                hass, entry, runtime, message=message
-            )
-        except analysis.AnalysisUnavailableError as err:
-            connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
-            return
-        runtime.push_recording()
-        connection.send_result(msg["id"], {"proposal": proposal})
-
-    @websocket_api.websocket_command({"type": "phil9000/record_propose"})
-    @websocket_api.async_response
-    async def handle_record_propose(
-        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
-    ) -> None:
-        await _async_proposal(hass, connection, msg, message=None)
-
-    @websocket_api.websocket_command(
-        {
-            "type": "phil9000/record_refine",
-            vol.Required("message"): vol.All(str, vol.Length(min=1, max=DESCRIPTION_LIMIT)),
-        }
-    )
-    @websocket_api.async_response
-    async def handle_record_refine(
-        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
-    ) -> None:
-        await _async_proposal(hass, connection, msg, message=msg["message"])
-
-    @websocket_api.websocket_command(
-        {
-            "type": "phil9000/record_save",
-            vol.Optional("direct", default=False): bool,
-            # A name typed by the user on the card beats the model's alias
-            # and the derived suggestion in every path.
-            vol.Optional("name"): vol.All(str, vol.Length(min=1, max=NAME_LIMIT)),
-        }
-    )
-    @websocket_api.async_response
-    async def handle_record_save(
-        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
-    ) -> None:
-        """The gate: create the NATIVE Home Assistant automation from the staging.
-
-        The staged proposal (or the mechanical direct build) is validated again
-        against the household whitelist, then applied through HA's own
-        machinery (validate → write automations.yaml → targeted reload). The
-        registry row stores the id, description and the demo evidence; the
-        session clears exactly as it did for old confirmations.
-        """
-        if (runtime := _require(hass, connection, msg, admin=True)) is None:
-            return
-        import uuid
-        from datetime import UTC, datetime
-
-        from .automation_validate import validate_native_automation
-        from .automation_writer import (
-            async_get_item,
-            async_lookup_entity_id,
-        )
-
-        async with runtime.recording_command():
-            session = runtime.recording
-            if msg["direct"]:
-                try:
-                    config = direct_native_automation(session)
-                except ValueError as err:
-                    connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
-                    return
-                name = suggest_native_name(config) or RECORDED_ROUTINE_FALLBACK
-                description = (
-                    "; ".join(summarise_automation(config))[:SUMMARY_FALLBACK_LIMIT]
-                    or (f"Recorded: {session.notes.strip()}"[:SUMMARY_FALLBACK_LIMIT])
-                )
-                automation_id = f"{BEHAVIOUR_ID_PREFIX}{uuid.uuid4().hex[:12]}"
-            elif session.proposal and session.proposal.get("native"):
-                config = dict(session.proposal.get("config") or {})
-                name = truncate_name(str(session.proposal.get("name") or RECORDED_ROUTINE_FALLBACK))
-                if session.proposal.get("name_defaulted") or (
-                    # Sessions staged before the marker existed fall back to the
-                    # old name-based default (review #8 F5). A staged proposal
-                    # WITH the marker is honoured exactly: a user who genuinely
-                    # named their routine "Recorded routine" keeps it — the
-                    # placeholder string alone no longer renames anything.
-                    "name_defaulted" not in session.proposal and name == RECORDED_ROUTINE_FALLBACK
-                ):
-                    # Nobody chose a name (or a model that omitted the alias):
-                    # derive it from the automation.
-                    name = suggest_native_name(config) or name
-                description = truncate_description(
-                    str(session.proposal.get("description") or "").strip()
-                    or "; ".join(summarise_automation(config))[:SUMMARY_FALLBACK_LIMIT]
-                )
-                automation_id = str(session.proposal.get("automation_id") or "")
-                if not automation_id:
-                    connection.send_error(
-                        msg["id"], websocket_api.ERR_NOT_SUPPORTED, "the staged proposal has no id"
-                    )
-                    return
-            else:
-                connection.send_error(
-                    msg["id"],
-                    websocket_api.ERR_NOT_SUPPORTED,
-                    "no proposal to create — press Propose automation first",
-                )
-                return
-            user_name = truncate_name(str(msg.get("name") or ""))
-            if user_name:
-                name = user_name
-
-            allowed = build_allowed_entities(
-                runtime.observed_entities(hass),
-                (capture.entity_id for capture in session.triggers),
-                (capture.entity_id for capture in session.actions),
-            )
-            existing = (
-                None
-                if msg["direct"]
-                else next((r for r in runtime.native_automations if r.id == automation_id), None)
-            )
-            if existing is None and not msg["direct"] and not session.triggers:
-                # A pure refine edits an existing row and its session holds no
-                # captures; if the row was deleted meanwhile (another tab),
-                # there is no demo to carry over. Minting an empty one would
-                # silently strip the provenance and hide the automation from
-                # the nightly's reserved trigger keys (review #8 F2) — refuse
-                # instead. A fresh proposal always has its demonstrated
-                # triggers (the propose gate requires one), so this fires
-                # when a revision's target is gone OR when the user cleared
-                # the trigger bucket after staging (review #8 residual) —
-                # either way there is no evidence to create from, so one
-                # message states both facts and the same remedy.
-                connection.send_error(
-                    msg["id"],
-                    websocket_api.ERR_NOT_FOUND,
-                    "the staged proposal has no demonstrated trigger and its "
-                    "automation no longer exists to revise — discard it and "
-                    "record a new demonstration",
-                )
-                return
-            if existing is not None:
-                # A revision of an existing automation: its entities were taught
-                # once already, so they stay legitimate even though the demo
-                # session that created them is long spent.
-                current = await async_get_item(hass, automation_id)
-                allowed = build_allowed_entities(
-                    allowed,
-                    existing.demo_dict.get("entities") or (),
-                    config=current,
-                )
-            report = validate_native_automation(
-                config,
-                allowed_entities=allowed,
-                service_exists=ha_service_exists(hass),
-            )
-            if not report.ok:
-                connection.send_error(
-                    msg["id"],
-                    websocket_api.ERR_NOT_SUPPORTED,
-                    "the staged automation was refused: " + "; ".join(report.errors[:3]),
-                )
-                return
-            # The write + registry-row tail is shared with the learned path
-            # (async_commit_automation): the P9000 alias, HA's config collection,
-            # the registry row carrying provenance through a revision.
-            if existing is not None:
-                demo = existing.demo  # the original teaching evidence survives
-            else:
-                demo = {
-                    "triggers": [t.to_dict() for t in session.triggers],
-                    "actions": [a.to_dict() for a in session.actions],
-                    "notes": session.notes.strip(),
-                    "entities": sorted(
-                        {t.entity_id for t in session.triggers}
-                        | {a.entity_id for a in session.actions}
-                    ),
-                }
-            from .learned import async_commit_automation
-
-            try:
-                await async_commit_automation(
-                    hass,
-                    runtime,
-                    automation_id=automation_id,
-                    name=name,
-                    description=description,
-                    config=report.config,
-                    demo=demo,
-                    created_at=(
-                        existing.created_at
-                        if existing is not None
-                        else datetime.now(UTC).isoformat()
-                    ),
-                    hits=existing.hits if existing is not None else 0,
-                    # A revision keeps its provenance (D15): a learned automation
-                    # refined and re-created stays learned — and on its tab.
-                    source=existing.source if existing is not None else "recorded",
-                )
-            except Exception as err:  # noqa: BLE001 — surface HA's refusal as panel error
-                connection.send_error(
-                    msg["id"],
-                    websocket_api.ERR_NOT_SUPPORTED,
-                    f"Home Assistant could not apply the automation: {err}",
-                )
-                return
-            runtime.recording.clear()
-            await runtime.async_commit_recording(hass)
-            _LOGGER.info("Created native automation %r (%s)", name, automation_id)
-            connection.send_result(
-                msg["id"],
-                {
-                    "behaviour_id": automation_id,
-                    "entity_id": async_lookup_entity_id(hass, automation_id),
-                },
-            )
-
-    @websocket_api.websocket_command({"type": "phil9000/native_delete", "automation_id": str})
-    @websocket_api.async_response
-    async def handle_native_delete(
-        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
-    ) -> None:
-        """Delete the native automation in HA and drop the registry row."""
-        if (runtime := _require(hass, connection, msg, admin=True)) is None:
-            return
-        from .automation_writer import async_delete_automation
-
-        deleted_in_ha = await async_delete_automation(hass, msg["automation_id"])
-        await runtime.async_remove_native(hass, msg["automation_id"])
-        connection.send_result(msg["id"], {"deleted_in_ha": deleted_in_ha})
-
-    @websocket_api.websocket_command(
-        {
-            "type": "phil9000/native_set_enabled",
-            vol.Required("automation_id"): str,
-            vol.Required("enabled"): bool,
-        }
-    )
-    @websocket_api.async_response
-    async def handle_native_set_enabled(
-        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
-    ) -> None:
-        """Pause/resume one created automation, in Home Assistant.
-
-        Uses HA's own automation.turn_on/turn_off (the same switches the HA
-        UI flips), so the automation and its traces survive untouched — unlike
-        Delete this is fully reversible from either side.
-        """
-        if (runtime := _require(hass, connection, msg, admin=True)) is None:
-            return
-        from homeassistant.exceptions import (  # function-local: purity guard
-            HomeAssistantError,
-        )
-
-        from .automation_writer import (
-            async_lookup_entity_id,
-            automation_state,
-        )
-
-        if not any(r.id == msg["automation_id"] for r in runtime.native_automations):
-            connection.send_error(
-                msg["id"], websocket_api.ERR_NOT_FOUND, "PHIL9000 has no such automation"
-            )
-            return
-        entity_id = async_lookup_entity_id(hass, msg["automation_id"])
-        if entity_id is None or not hass.services.has_service("automation", "turn_off"):
-            connection.send_error(
-                msg["id"],
-                websocket_api.ERR_NOT_FOUND,
-                "the automation is not available in Home Assistant",
-            )
-            return
-        try:
-            await hass.services.async_call(
-                "automation",
-                "turn_on" if msg["enabled"] else "turn_off",
-                {"entity_id": entity_id},
-                blocking=True,
-            )
-        except HomeAssistantError as err:
-            connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
-            return
-        connection.send_result(
-            msg["id"], {"entity_id": entity_id, **automation_state(hass, msg["automation_id"])}
-        )
-
-    @websocket_api.websocket_command(
-        {
-            "type": "phil9000/learned_create",
-            vol.Required(ATTR_BEHAVIOUR_ID): str,
-            # A name typed by the user on the card beats the pattern's name.
-            vol.Optional("name"): vol.All(str, vol.Length(min=1, max=NAME_LIMIT)),
-        }
-    )
-    @websocket_api.async_response
-    async def handle_learned_create(
-        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
-    ) -> None:
-        """The gate for a learned candidate: create its native automation (Phase 3).
-
-        Same chain as every other proposal — deterministic compile, the
-        household whitelist, HA's own validator, the writer — after which
-        Home Assistant runs it and the registry row (with the pattern kept
-        as evidence) replaces the engine row. Shared with the confirm
-        service through ``runtime.async_confirm_to_native``.
-        """
-        if (runtime := _require(hass, connection, msg, admin=True)) is None:
-            return
-        from .automation_writer import async_lookup_entity_id
-
-        name = truncate_name(str(msg.get("name") or "")) or None
-        try:
-            record = await runtime.async_confirm_to_native(hass, msg[ATTR_BEHAVIOUR_ID], name=name)
-        except (LearnedCreateError, ValueError) as err:
-            _send_native_gate_error(connection, msg["id"], err)
-            return
-        _LOGGER.info("Learned behaviour %r created natively", record.name)
-        connection.send_result(
-            msg["id"],
-            {
-                "behaviour_id": record.id,
-                "automation_id": record.id,
-                "entity_id": async_lookup_entity_id(hass, record.id),
-            },
-        )
-
-    @websocket_api.websocket_command(
-        {
-            "type": "phil9000/learned_author",
-            vol.Required(ATTR_BEHAVIOUR_ID): str,
-            # The per-proposal authoring choice: omit for the household default
-            # (the model when one is configured, the deterministic build
-            # otherwise); "deterministic" forces a build from the pattern.
-            vol.Optional("mode"): vol.In(["llm", "deterministic"]),
-        }
-    )
-    @websocket_api.async_response
-    async def handle_learned_author(
-        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
-    ) -> None:
-        """Author a learned candidate's proposal draft on demand (plan E4).
-
-        The learned counterpart of the recording flow's "✨ Propose automation":
-        it runs the shared authoring switch (LLM when a route is available, the
-        deterministic compile otherwise, with a loud deterministic fallback) and
-        stores the validated draft on the candidate, so the card previews and
-        Create builds exactly this. Nothing is written to Home Assistant here.
-        """
-        if (runtime := _require(hass, connection, msg, admin=True)) is None:
-            return
-        if (entry := _entry_or_error(hass, connection, msg)) is None:
-            return
-        behaviour = runtime.behaviours.get(msg[ATTR_BEHAVIOUR_ID])
-        if behaviour is None:
-            connection.send_error(
-                msg["id"],
-                websocket_api.ERR_NOT_FOUND,
-                f"no candidate {msg[ATTR_BEHAVIOUR_ID]} to draft",
-            )
-            return
-        try:
-            result = await analysis.async_author_learned(
-                hass, entry, runtime, behaviour, mode=msg.get("mode")
-            )
-        except (analysis.AuthoringError, analysis.AnalysisUnavailableError, ValueError) as err:
-            connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
-            return
-        _LOGGER.info("Learned candidate %r drafted by %s", behaviour.name, result["authored_by"])
-        connection.send_result(msg["id"], result)
-
-    @websocket_api.websocket_command(
-        {
-            "type": "phil9000/refine_behaviour",
-            vol.Required("behaviour_id"): str,
-            vol.Required("message"): vol.All(str, vol.Length(min=1, max=DESCRIPTION_LIMIT)),
-        }
-    )
-    @websocket_api.async_response
-    async def handle_refine_behaviour(
-        hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
-    ) -> None:
-        """Apply the user's wording to an already-created automation.
-
-        Native rows (the registry) refine against HA's stored config and
-        stage a revision the record_save gate applies to the same id.
-        Refactor 1.8 retired the legacy JSON refine pipeline: a legacy row
-        is converted (Confirm) or deleted, not refined.
-        """
-        if (runtime := _require(hass, connection, msg, admin=True)) is None:
-            return
-        if (entry := _entry_or_error(hass, connection, msg)) is None:
-            return
-        if not any(r.id == msg["behaviour_id"] for r in runtime.native_automations):
-            connection.send_error(
-                msg["id"],
-                websocket_api.ERR_NOT_FOUND,
-                "only created automations can be refined — a legacy row is "
-                "converted (Confirm) or deleted",
-            )
-            return
-        try:
-            staged = await analysis.async_run_native_refine(
-                hass, entry, runtime, msg["behaviour_id"], msg["message"]
-            )
-        except analysis.AnalysisUnavailableError as err:
-            connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
-            return
-        runtime.push_recording()
-        connection.send_result(
-            msg["id"],
-            {"automation_id": staged["automation_id"], "reply": staged["summary"]},
-        )
-
     @websocket_api.websocket_command({"type": "phil9000/subscribe_recording"})
     @websocket_api.async_response
     async def handle_subscribe_recording(
@@ -1184,19 +661,16 @@ def async_setup(hass: HomeAssistant) -> None:
         handle_unmute_entity,
         handle_set_observed,
         handle_set_domains,
-        handle_record_status,
-        handle_record_mode,
-        handle_record_remove,
-        handle_record_notes,
-        handle_record_clear,
-        handle_record_propose,
-        handle_record_refine,
-        handle_record_save,
-        handle_native_delete,
-        handle_native_set_enabled,
-        handle_learned_create,
-        handle_learned_author,
-        handle_refine_behaviour,
         handle_subscribe_recording,
     ):
         websocket_api.async_register_command(hass, handler)
+
+    # The family splits (refactor 2.3). Function-local on purpose: the family
+    # modules import the shared helpers (_require, _entry_or_error,
+    # _send_native_gate_error) from this module, so a module-level import
+    # here would be a cycle.
+    from .ws_native import async_register as _register_native
+    from .ws_recording import async_register as _register_recording
+
+    _register_native(hass)
+    _register_recording(hass)

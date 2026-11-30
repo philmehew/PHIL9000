@@ -40,6 +40,8 @@ PURE_MODULES = [
     "authoring.py",
     "support.py",
     "websocket_api.py",
+    "ws_native.py",
+    "ws_recording.py",
 ]
 
 MODULE_LEVEL_HA_IMPORT = re.compile(r"^(?:from|import)\s+homeassistant", re.MULTILINE)
