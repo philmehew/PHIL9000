@@ -569,8 +569,11 @@ def _summarise_trigger(trigger: dict[str, Any]) -> str:
         offset = f" at {trigger['offset']}" if trigger.get("offset") else ""
         return f"sun {trigger.get('event', '?')}{offset}"
     if platform == "numeric_state":
-        edge = "above" if trigger.get("above") else ("below" if trigger.get("below") else "")
-        value = trigger.get("above", trigger.get("below", "?"))
+        # 0 is a legitimate threshold and falsy (review #5 F4): test for
+        # presence, not truthiness, or "above: 0" renders edgeless.
+        above, below = trigger.get("above"), trigger.get("below")
+        edge = "above" if above is not None else ("below" if below is not None else "")
+        value = above if above is not None else (below if below is not None else "?")
         return f"when {entity} {edge} {value}".strip()
     if platform == "homeassistant":
         return f"Home Assistant {trigger.get('event', '?')}"
@@ -585,7 +588,9 @@ def _summarise_trigger(trigger: dict[str, Any]) -> str:
             base += f" (staying {json.dumps(for_state)})"
         return base
     if platform == "event":
-        fired = trigger.get("event_data", {}).get("type", to_state)
+        # "event_data:" with no value in YAML loads as None, not missing
+        # (review #5 F4) — or {} keeps the summary renderable.
+        fired = (trigger.get("event_data") or {}).get("type", to_state)
         return f"when {entity} fires {fired}" if fired else f"when {entity} fires"
     return f"custom trigger ({platform})"
 

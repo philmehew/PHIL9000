@@ -57,6 +57,35 @@ def test_summarise_lists_entities_days_and_states():
     assert "Fri 2026-11-20" in summary
 
 
+def test_summarise_orders_days_chronologically_not_alphabetically():
+    """Review #5 F3: day keys were "Fri 2026-11-27" — sorted() ordered the
+    week by weekday name (Fri < Mon < Sat < Sun < Thu < Tue < Wed), so a
+    window crossing a weekend scrambled the digest the prompt promised was
+    in order. Keys are now ISO dates, with "%a" as display only."""
+    events = {
+        OFFICE: [
+            (datetime(2026, 11, 27, hour=8, tzinfo=UTC), "on"),  # Fri
+            (datetime(2026, 11, 28, hour=8, tzinfo=UTC), "off"),  # Sat
+            (datetime(2026, 11, 30, hour=8, tzinfo=UTC), "on"),  # Mon
+        ]
+    }
+    line = summarise_history(events)
+    assert line.index("Fri 2026-11-27") < line.index("Sat 2026-11-28")
+    assert line.index("Sat 2026-11-28") < line.index("Mon 2026-11-30")
+
+    # The day-compressed constant-state path (refresh-spam markers) sorts
+    # by the same ISO keys — a week of markers renders in order too.
+    marker = {
+        "binary_sensor.marker": [
+            (datetime(y, m, d, hour=23, tzinfo=UTC), "nightly")
+            for (y, m, d) in [(2026, 11, 27), (2026, 11, 28), (2026, 11, 30)]
+        ]
+    }
+    compressed = summarise_history(marker)
+    assert compressed.index("Fri 2026-11-27") < compressed.index("Sat 2026-11-28")
+    assert compressed.index("Sat 2026-11-28") < compressed.index("Mon 2026-11-30")
+
+
 def test_summarise_caps_long_histories():
     events = {"sensor.x": [(datetime(2026, 1, 1, tzinfo=UTC), str(i)) for i in range(300)]}
     summary = summarise_history(events)

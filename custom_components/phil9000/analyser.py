@@ -253,9 +253,12 @@ def summarise_history(
         if constant and len(all_events) > MAX_EVENTS_PER_ENTITY:
             continue
         if constant:
+            # Key by ISO date: "Fri" < "Mon" < "Sat" sorts the week
+            # alphabetically, not chronologically (review #5 F3). The "%a"
+            # label is display-only, attached when the day is rendered.
             latest_by_day: dict[str, tuple[datetime, str]] = {}
             for moment, state in all_events:
-                latest_by_day[moment.astimezone(UTC).strftime("%a %Y-%m-%d")] = (moment, state)
+                latest_by_day[moment.astimezone(UTC).strftime("%Y-%m-%d")] = (moment, state)
             all_events = [latest_by_day[day] for day in sorted(latest_by_day)]
         prepared.append((entity_id, all_events))
 
@@ -264,13 +267,21 @@ def summarise_history(
         for entity_id, all_events in prepared:
             events = all_events[-cap:]
             truncated = len(all_events) - len(events)
+            # ISO date keys so sorted() is chronological (review #5 F3: the
+            # old "Mon 2026-11-30" keys sorted Fri<Mon<Sat and scrambled the
+            # week the prompt promised was "in order"); the weekday name is
+            # carried as a display label.
             by_day: dict[str, list[str]] = {}
+            weekday: dict[str, str] = {}
             for moment, state in events:
                 local = moment.astimezone(UTC)
-                by_day.setdefault(local.strftime("%a %Y-%m-%d"), []).append(
-                    f"{state}@{local.strftime('%H:%M')}"
-                )
-            day_parts = [f"{day} {', '.join(states)}" for day, states in sorted(by_day.items())]
+                day = local.strftime("%Y-%m-%d")
+                weekday[day] = local.strftime("%a")
+                by_day.setdefault(day, []).append(f"{state}@{local.strftime('%H:%M')}")
+            day_parts = [
+                f"{weekday[day]} {day} {', '.join(states)}"
+                for day, states in sorted(by_day.items())
+            ]
             if truncated > 0:
                 day_parts.insert(0, f"(+{truncated} earlier events)")
             out.append(f"{entity_id}: " + " | ".join(day_parts))

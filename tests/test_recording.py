@@ -446,6 +446,25 @@ def test_extract_automation_yaml_handles_fence_and_bare() -> None:
     assert extract_automation_yaml("") is None
 
 
+def test_summarise_automation_zero_threshold_and_null_event_data() -> None:
+    """Review #5 F4: truthiness bugs in the trigger summary — "above: 0" is
+    a real threshold but falsy, so the edge vanished; and an "event_data:"
+    key with no value loads as None, which crashed the render outright."""
+    lines = summarise_automation(
+        {
+            "triggers": [
+                {"platform": "numeric_state", "entity_id": "sensor.lux", "above": 0},
+                {"platform": "numeric_state", "entity_id": "sensor.temp", "below": 5},
+                {"platform": "event", "entity_id": "event.button", "event_data": None},
+            ],
+            "actions": [],
+        }
+    )
+    assert any("sensor.lux above 0" in line for line in lines)
+    assert any("sensor.temp below 5" in line for line in lines)
+    assert any("event.button fires" in line for line in lines)  # no crash, no type
+
+
 def test_summarise_automation_renders_choose_branches() -> None:
     from custom_components.phil9000.recording import summarise_automation
 
