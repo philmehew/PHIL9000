@@ -310,7 +310,10 @@ class RecordingSession:
                     continue
                 try:
                     bucket.append(RecordedItem.from_dict(item))
-                except (TypeError, ValueError):
+                except (KeyError, TypeError, ValueError):
+                    # KeyError too: from_dict reads the required keys directly,
+                    # and a hand-edited row missing one must skip, not raise
+                    # out of the load and fail the whole integration setup.
                     continue  # skip unreadable rows rather than lose the session
         return session
 

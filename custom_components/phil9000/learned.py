@@ -48,6 +48,24 @@ def prefix_alias(name: str) -> str:
     return name if name.startswith("P9000 - ") else f"P9000 - {name}"
 
 
+def allowed_entities_for(
+    hass: HomeAssistant, runtime: Phil9000Runtime, behaviour: Behaviour
+) -> set[str]:
+    """The one whitelist a pattern's automation is checked against.
+
+    Observed household entities, plus the pattern's own step entities — it
+    was learned from them, so they stay legitimate even when HA has not
+    republished their states since a restart — plus the user-defined action
+    targets, which are the user's doing rather than the model's. Every gate
+    (nightly authoring, on-demand Propose, Create) must use this ONE set,
+    or a candidate authors fine nightly and then refuses at Create.
+    """
+    allowed = set(runtime.observed_entities(hass))
+    allowed.update(step.entity_id for step in behaviour.steps)
+    allowed.update(action.entity_id for action in behaviour.actions if action.entity_id)
+    return allowed
+
+
 def build_behaviour_draft(
     behaviour: Behaviour,
     *,
@@ -72,7 +90,8 @@ def build_behaviour_draft(
     except ValueError as err:
         raise LearnedCreateError(str(err)) from err
     # User-defined action targets are trusted (not the LLM's doing); the
-    # pattern's own entities must be in the caller's allowed set.
+    # pattern's own entities must be in the caller's allowed set — pass
+    # allowed_entities_for() to get exactly the gate whitelist.
     allowed = set(allowed_entities)
     allowed.update(action.entity_id for action in behaviour.actions if action.entity_id)
     report = validate_native_automation(
@@ -111,6 +130,11 @@ def _draft_for_create(
             "(or Build from what I have) to author one; Create appears once a "
             "draft exists"
         )
+    # Strictly OBSERVED here, deliberately: this auto-conversion path compiles
+    # without a user reviewing a draft, so an entity that no longer exists at
+    # all (a deleted sensor) must refuse the row — unlike the draft/Create
+    # gates, which share allowed_entities_for() so a reviewed draft never
+    # dies at Create over an entity that has merely not republished yet.
     allowed = set(runtime.observed_entities(hass))
     return build_behaviour_draft(
         behaviour,
@@ -187,10 +211,7 @@ async def async_create_from_behaviour(
     ``recorded``, nightly candidates become ``learned``.
     """
     base = _draft_for_create(hass, runtime, behaviour)
-    allowed = set(runtime.observed_entities(hass))
-    # User-defined action targets are trusted (they are not the LLM's doing);
-    # the pattern's own entities must still be observed.
-    allowed.update(action.entity_id for action in behaviour.actions if action.entity_id)
+    allowed = allowed_entities_for(hass, runtime, behaviour)
     report = validate_native_automation(
         base,
         allowed_entities=allowed,

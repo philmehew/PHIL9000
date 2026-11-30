@@ -25,6 +25,17 @@ def test_newest_first_and_capped():
     ]
 
 
+def test_rows_without_entity_id_are_skipped() -> None:
+    """Review #4 F3 regression: a corrupt (hand-edited) ring row missing
+    entity_id raised KeyError inside the merge, killing the whole feed."""
+    rows = [
+        row(OFFICE, "2026-11-22T08:00:00+00:00", "on", "off"),
+        {"at": "2026-11-22T09:00:00+00:00", "new_state": "on"},  # no entity_id
+    ]
+    feed = dedupe_activity(rows)
+    assert [r["entity_id"] for r in feed] == [OFFICE]
+
+
 def test_attribute_only_rows_are_dropped():
     rows = [
         row(OFFICE, "2026-11-22T17:30:00+00:00", "off", "on"),

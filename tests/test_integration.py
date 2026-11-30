@@ -240,6 +240,60 @@ async def test_confirm_service_creates_native_automation(hass: HomeAssistant, tm
     assert native_rows(hass)[0].hits == 1
 
 
+async def test_create_gate_allows_pattern_entities_not_currently_observed(
+    hass: HomeAssistant, tmp_path
+) -> None:
+    """Review #4 F4 regression: the Create gate whitelisted observed ∪
+    actions only, while the nightly authoring gate also carries the
+    pattern's step entities. A candidate whose trigger entity had not
+    republished a state since a restart therefore authored fine nightly
+    and then refused at Create ("was never demonstrated or observed"). Both
+    user-facing gates now share learned.allowed_entities_for(). The startup
+    conversion gate, which compiles with no reviewed draft, deliberately
+    stays strict on observed-only (see test_broken_rows_stay_with_a_reason)."""
+    capture_calls(hass, ACTION_DOMAIN, ACTION_SERVICE)
+    capture_calls(hass, "notify", "send_message")
+    behaviour = Behaviour(
+        id="end_of_work_day",
+        name="End of work day",
+        description="Office off, then kitchen on shortly after.",
+        steps=[
+            BehaviourStep(OFFICE, "off"),
+            BehaviourStep(KITCHEN, "on", max_gap_seconds=300),
+        ],
+        status=BehaviourStatus.CANDIDATE,
+    )
+    behaviour.actions = [BehaviourAction(ACTION_DOMAIN, ACTION_SERVICE, ACTION_TARGET, {})]
+    from custom_components.phil9000 import learned
+
+    behaviour.draft = learned.build_behaviour_draft(
+        behaviour,
+        allowed_entities={OFFICE, KITCHEN},
+        service_exists=lambda domain, service: True,
+    )
+    native_env(hass, tmp_path)
+    assert await async_setup_component(hass, "automation", {"automation": []})
+    await hass.async_block_till_done()
+    seed_behaviours(hass, behaviour)
+    await setup_entry(hass)
+    # OFFICE deliberately gets NO state: learned from it, but it has not
+    # republished since the restart. The kitchen and the action target have.
+    set_state(hass, KITCHEN, "off")
+    set_state(hass, ACTION_TARGET, "off")
+    await hass.async_block_till_done()
+
+    await hass.services.async_call(
+        DOMAIN,
+        SERVICE_CONFIRM_BEHAVIOUR,
+        {ATTR_BEHAVIOUR_ID: "end_of_work_day"},
+        blocking=True,
+    )
+    rows = native_rows(hass)
+    assert len(rows) == 1
+    assert rows[0].id == "end_of_work_day"
+    assert automation_state(hass, "end_of_work_day")["missing"] is False
+
+
 async def test_dismiss_service_marks_row_and_stops_nothing_else(hass: HomeAssistant) -> None:
     notifies = capture_calls(hass, "notify", "send_message")
     behaviour = end_of_work_day(status=BehaviourStatus.CANDIDATE)

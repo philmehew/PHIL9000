@@ -44,6 +44,7 @@ from .const import (
     OPTION_ANALYSIS_DAYS,
     OPTION_CUSTOM_PROMPT,
 )
+from .learned import allowed_entities_for as learned_allowed_entities_for
 from .models import Behaviour, BehaviourStatus
 from .notifier import async_notify
 from .proposal import pattern_evidence_from_recording_demo
@@ -1176,12 +1177,7 @@ async def async_author_learned(
     author recorded); Create builds exactly what is previewed here. Nothing is
     written to Home Assistant at this stage.
     """
-    allowed = set(runtime.observed_entities(hass))
-    # The pattern was learned from these entities, so they are legitimate even
-    # if HA has not republished their states since a restart; an entity the
-    # model invents beyond these stays refused by the validator.
-    allowed.update(step.entity_id for step in behaviour.steps)
-    allowed.update(action.entity_id for action in behaviour.actions if action.entity_id)
+    allowed = learned_allowed_entities_for(hass, runtime, behaviour)
     async with llm_pass(
         hass,
         runtime,

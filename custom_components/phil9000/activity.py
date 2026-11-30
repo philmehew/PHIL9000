@@ -124,9 +124,12 @@ def dedupe_activity(rows: list[dict[str, Any]], limit: int = DEFAULT_LIMIT) -> l
     for row in rows:
         if not row.get("at") or row.get("state_changed") is False:
             continue
+        entity_id = row.get("entity_id")
+        if not isinstance(entity_id, str):
+            continue  # a corrupt (hand-edited) ring row must not KeyError the feed
         if not row.get("event") and is_feed_noise(row):
             continue
-        by_entity.setdefault(row["entity_id"], []).append(row)
+        by_entity.setdefault(entity_id, []).append(row)
 
     survivors: list[dict[str, Any]] = []
     for entity_rows in by_entity.values():

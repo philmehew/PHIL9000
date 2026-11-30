@@ -262,6 +262,28 @@ def test_round_trip_preserves_the_session() -> None:
     assert restored.started_at == session.started_at
 
 
+def test_from_dict_skips_rows_missing_required_keys() -> None:
+    """Review #4 F3 regression: a row passing the entity_id/at guard but
+    missing a key from_dict reads DIRECTLY (``to_state``) raised KeyError —
+    outside the (TypeError, ValueError) catch, out of the whole store load,
+    so one hand-edited line took down the integration at startup instead of
+    losing one capture. Unreadable rows must skip."""
+    restored = RecordingSession.from_dict(
+        {
+            "triggers": [
+                {"entity_id": MOTION, "at": "2026-11-29T17:00:00+00:00"},  # no to_state
+                {"entity_id": MOTION, "to_state": "on", "at": "2026-11-29T17:05:00+00:00"},
+            ],
+            "actions": [
+                {"entity_id": "light.kitchen", "to_state": "on", "at": "nonsense"},
+            ],
+        }
+    )
+    assert [i.entity_id for i in restored.triggers] == [MOTION]
+    assert restored.triggers[0].to_state == "on"
+    assert restored.actions == []
+
+
 def test_from_dict_is_lenient() -> None:
     restored = RecordingSession.from_dict(
         {
