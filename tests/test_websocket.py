@@ -1075,19 +1075,21 @@ async def test_refine_behaviour_command(
     assert runtime.recording.proposal is None
     assert await async_get_item(hass, automation_id) == applied  # the discard changed nothing
 
-    # Unknown and legacy ids refuse with the evidence.
+    # Unknown and legacy ids refuse: refine is registry-only since refactor
+    # 1.8 retired the legacy JSON pipeline (red-probe: pre-1.8 these came
+    # back as "no behaviour … to refine" / "only recorded automations…").
     out = await _send(
         client,
         13,
         {"type": "phil9000/refine_behaviour", "behaviour_id": "rec-missing", "message": "x"},
     )
-    assert out["success"] is False and "no behaviour" in out["error"]["message"]
+    assert out["success"] is False and "converted (Confirm) or deleted" in out["error"]["message"]
     out = await _send(
         client,
         14,
         {"type": "phil9000/refine_behaviour", "behaviour_id": "end_of_work_day", "message": "x"},
     )
-    assert out["success"] is False and "only recorded automations" in out["error"]["message"]
+    assert out["success"] is False and "converted (Confirm) or deleted" in out["error"]["message"]
 
 
 async def test_learned_refine_and_create_keeps_provenance(

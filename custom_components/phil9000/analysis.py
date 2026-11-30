@@ -56,12 +56,9 @@ from .notifier import async_notify
 from .proposal import pattern_evidence_from_recording_demo
 from .recording import (
     BEHAVIOUR_ID_PREFIX,
-    build_behaviour_refine_prompt,
     build_native_recording_prompt,
     build_native_refine_prompt,
     extract_automation_yaml,
-    parse_automation_reply,
-    refine_session_from_behaviour,
     suggest_native_name,
     summarise_automation,
 )
@@ -1392,98 +1389,3 @@ async def async_run_native_refine(
             "(the automation runs unchanged until Create)"
         )
         return staged
-
-
-async def async_run_behaviour_refine(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    runtime: Phil9000Runtime,
-    behaviour_id: str,
-    message: str,
-    agent_call: AgentCall | None = None,
-) -> str:
-    """Stage the user's wording as a pending revision of a created automation.
-
-    Confirming a recording clears the session, so the behaviour's own
-    definition is both the context (shown to the model) and the guardrail
-    (the reply's steps may only use its step entities). The revision is NOT
-    applied to the live automation — a confirmed automation only changes
-    when the user confirms, so the revised definition is parked on the
-    recording session (``proposal`` + ``proposal_id`` pointing at the
-    behaviour), where the recording card shows it: Create automation
-    applies it, Discard throws it away. Identity, status, occurrences and
-    the user's rename survive the apply. Returns the model's reply line.
-    """
-    if not ai_enabled(entry):
-        raise AnalysisUnavailableError(
-            "AI is disabled in PHIL9000's settings — enable it to use Refine"
-        )
-    message = message.strip()
-    if not message:
-        raise AnalysisUnavailableError("type what to change first")
-    behaviour = runtime.engine.behaviours.get(behaviour_id)
-    if behaviour is None:
-        raise AnalysisUnavailableError(f"no behaviour {behaviour_id} to refine")
-    if not behaviour_id.startswith(BEHAVIOUR_ID_PREFIX):
-        raise AnalysisUnavailableError(
-            "only recorded automations can be refined this way — nightly "
-            "candidates are refined through their analysis runs"
-        )
-    session = runtime.recording
-    if session.holds_work(behaviour_id):
-        raise AnalysisUnavailableError(
-            "the recording card already holds work — create or discard it first"
-        )
-    # Structural baseline, re-checked under the command lock at staging.
-    seen = session.changes
-    async with llm_pass(
-        hass,
-        runtime,
-        error_prefix="Refine failed",
-        started=f"Refining recorded automation “{behaviour.name}” ({behaviour_id})",
-    ) as run:
-        prompt = build_behaviour_refine_prompt(behaviour, message)
-        agent_id = entry.options.get(OPTION_AGENT_ID)
-        log_run(
-            runtime,
-            "info",
-            f"Sending the change request ({len(prompt)} chars) to "
-            f"{agent_id or 'the default conversation agent'} — a refine can "
-            "take a minute or two",
-        )
-        call = agent_call or async_call_agent
-        reply = await _call_agent_with_json_repair(runtime, hass, agent_id, prompt, call)
-        result = parse_automation_reply(reply, refine_session_from_behaviour(behaviour))
-        if result is None:
-            head = _reply_head(reply)
-            raise AnalysisUnavailableError(
-                f"the agent reply was not JSON (starts: “{head}”) — check the agent's "
-                "model and max-tokens settings"
-            )
-        for what, why in result.dropped:
-            log_run(runtime, "info", f"Refine: dropped {what}: {why}")
-        for warning in result.warnings:
-            log_run(runtime, "info", f"Refine: {warning}")
-        if result.proposal is None:
-            raise AnalysisUnavailableError(
-                "the refined automation kept none of the existing steps — try rewording the request"
-            )
-        # Park on the session — the live automation is never touched here:
-        # only Create automation (record_save) applies the revision.
-        async with runtime.recording_command():
-            if session.changes != seen:
-                raise AnalysisUnavailableError(
-                    "the recording changed while the model was thinking — nothing was "
-                    "staged; try again"
-                )
-            session.proposal = result.proposal
-            session.proposal_id = behaviour_id
-            session.touch()
-            await runtime.async_persist_recording(hass)  # under the lock: F2
-        reply_line = str(result.proposal.get("reply") or "").strip()
-        run.finish(
-            f"Refine staged for Create in {run.elapsed:.0f}s "
-            "(the automation runs unchanged until Create)"
-            + (f" — “{reply_line}”" if reply_line else "")
-        )
-        return reply_line

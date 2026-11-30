@@ -20,7 +20,6 @@ from custom_components.phil9000.analyser import LLM_JSON_OUTPUT_RULE
 from custom_components.phil9000.analysis import (
     AnalysisUnavailableError,
     async_run_analysis,
-    async_run_behaviour_refine,
     async_run_recording_pass,
 )
 from custom_components.phil9000.const import (
@@ -34,7 +33,6 @@ from custom_components.phil9000.const import (
 )
 from custom_components.phil9000.models import (
     Behaviour,
-    BehaviourAction,
     BehaviourStatus,
     BehaviourStep,
     NativeAutomationRecord,
@@ -993,36 +991,35 @@ async def test_recording_propose_two_bad_replies_fail_with_evidence(
 # -- refining created recorded automations ---------------------------------------
 
 
-def _seed_confirmed_recording(runtime, behaviour_id: str = "rec-refine01") -> str:
-    """Add a confirmed recorded automation straight to the engine."""
-    behaviour = Behaviour(
-        id=behaviour_id,
-        name="Front Room TV Pause Light",
-        description="Light follows the TV.",
-        steps=[
-            BehaviourStep(entity_id=OFFICE, to_state="on", max_gap_seconds=300),
-            BehaviourStep(entity_id=KITCHEN, to_state="off", max_gap_seconds=600),
-        ],
-        actions=[BehaviourAction(domain="switch", service="turn_on", entity_id="switch.desk")],
-        weekdays={1, 2, 3, 4, 5},
-        confidence=1.0,
-        status=BehaviourStatus.CONFIRMED,
-        cooldown_seconds=3600,
-    )
-    runtime.engine.add_behaviour(behaviour)
-    return behaviour_id
+async def test_native_refine_persists_under_the_command_lock(
+    hass: HomeAssistant, monkeypatch
+) -> None:
+    """Review #5 F2 coverage ported to the native pass (refactor 1.8 deleted
+    the legacy refine this test was written against): the staging persist
+    must run INSIDE runtime.recording_command() — a panel command must not
+    slip in and mutate the session while the executor serialises it (torn
+    snapshot)."""
+    import custom_components.phil9000.automation_writer as writer
+    from custom_components.phil9000.analysis import async_run_native_refine
 
-
-async def test_refine_persists_under_the_command_lock(hass: HomeAssistant, monkeypatch) -> None:
-    """Review #5 F2: both refines persisted the session AFTER releasing
-    runtime.recording_command() — a panel command could slip in there and
-    mutate the session while the executor was serialising it (torn
-    snapshot). Persisting now happens inside the command lock, exactly
-    where the panel commits do it."""
     entry = await setup_entry(hass)
     runtime = hass.data[DOMAIN][entry.entry_id]
     runtime.recording.clear()
-    behaviour_id = _seed_confirmed_recording(runtime, "rec-lock01")
+    capture_calls(hass, "switch", "turn_on")
+    await runtime.async_upsert_native(
+        hass,
+        NativeAutomationRecord(
+            id="nat-lock01",
+            name="TV pause light",
+            source="recorded",
+            demo={"entities": [OFFICE, "switch.desk"]},
+        ),
+    )
+
+    async def _fake_get_item(_hass: object, item_id: str) -> dict:
+        return {"id": item_id, "triggers": [], "actions": []}
+
+    monkeypatch.setattr(writer, "async_get_item", _fake_get_item)
 
     saved_with_cmd_lock: list[bool] = []
     real_save = runtime.recording_store.save
@@ -1034,104 +1031,12 @@ async def test_refine_persists_under_the_command_lock(hass: HomeAssistant, monke
 
     monkeypatch.setattr(runtime.recording_store, "save", watched_save)
 
-    agent = FakeAgent(
-        json.dumps(
-            {
-                "name": "Front Room TV Pause Light",
-                "description": "Light follows the TV on Fridays.",
-                "steps": [
-                    {"entity_id": OFFICE, "to_state": "on", "max_gap_seconds": 900},
-                    {"entity_id": KITCHEN, "to_state": "off", "max_gap_seconds": 600},
-                ],
-                "actions": [
-                    {"domain": "switch", "service": "turn_off", "entity_id": "switch.desk"}
-                ],
-                "weekdays": [5],
-                "cooldown_seconds": 600,
-                "reply": "Fridays only now.",
-            }
-        )
-    )
-    await async_run_behaviour_refine(
-        hass, entry, runtime, behaviour_id, "Fridays only", agent_call=agent
+    agent = FakeAgent(NATIVE_YAML)
+    await async_run_native_refine(
+        hass, entry, runtime, "nat-lock01", "make it dimmer", agent_call=agent
     )
     assert saved_with_cmd_lock  # the staging persist fired
     assert all(saved_with_cmd_lock)  # …and every time, under the command lock
-
-
-async def test_refine_existing_recorded_automation(hass: HomeAssistant) -> None:
-    """Refine sends the behaviour's own definition and STAGES the revision:
-    the live automation is untouched until Create applies it."""
-    entry = await setup_entry(hass)
-    runtime = hass.data[DOMAIN][entry.entry_id]
-    runtime.recording.clear()  # shared config dir: start with an idle session
-    behaviour_id = _seed_confirmed_recording(runtime)
-
-    agent = FakeAgent(
-        json.dumps(
-            {
-                "name": "Front Room TV Pause Light",
-                "description": "Light follows the TV on workday evenings.",
-                "steps": [
-                    {"entity_id": OFFICE, "to_state": "on", "max_gap_seconds": 900},
-                    {"entity_id": KITCHEN, "to_state": "off", "max_gap_seconds": 600},
-                ],
-                "actions": [
-                    {"domain": "switch", "service": "turn_off", "entity_id": "switch.desk"}
-                ],
-                "weekdays": [5],
-                "cooldown_seconds": 600,
-                "reply": "Now Fridays only, and the desk switches off.",
-            }
-        )
-    )
-    reply = await async_run_behaviour_refine(
-        hass, entry, runtime, behaviour_id, "friday evenings, desk off instead", agent_call=agent
-    )
-    await hass.async_block_till_done()
-
-    assert reply == "Now Fridays only, and the desk switches off."
-    # Nothing applied: the live automation keeps running its definition.
-    live = runtime.engine.behaviours[behaviour_id]
-    assert live.status is BehaviourStatus.CONFIRMED
-    assert live.weekdays == {1, 2, 3, 4, 5}
-    assert live.steps[0].max_gap_seconds == 300
-    assert live.actions[0].service == "turn_on"
-    # …and the revision is parked on the session for the recording card.
-    assert runtime.recording.proposal_id == behaviour_id
-    assert runtime.recording.proposal is not None
-    assert runtime.recording.proposal["weekdays"] == [5]
-    assert runtime.recording.proposal["steps"][0]["max_gap_seconds"] == 900
-    assert runtime.recording.proposal["actions"][0]["service"] == "turn_off"
-    # The prompt carried the definition (not the gone demonstration).
-    assert "Light follows the TV." in agent.calls[0][1]
-    assert "friday evenings, desk off instead" in agent.calls[0][1]
-    messages = [e["message"] for e in runtime.analysis_log]
-    assert any(m.startswith("Refining recorded automation") for m in messages)
-    assert any("staged for Create" in m for m in messages)
-    # The terminal entry carries the post-event state: the panel's live
-    # status (the Analysis running banner) must not stick after a refine.
-    assert runtime.analysis_log[-1]["running"] is False
-
-
-async def test_refine_failure_clears_running_banner(hass: HomeAssistant) -> None:
-    """F4 regression: a refine that FAILS must still log a terminal entry with
-    running=False, or the panel's "Analysis running" banner sticks forever."""
-    entry = await setup_entry(hass)
-    runtime = hass.data[DOMAIN][entry.entry_id]
-    runtime.recording.clear()
-    behaviour_id = _seed_confirmed_recording(runtime)
-    runtime.analysis_log.clear()
-
-    agent = FakeAgent("this is not JSON at all — the agent misbehaved")
-    with pytest.raises(AnalysisUnavailableError):
-        await async_run_behaviour_refine(
-            hass, entry, runtime, behaviour_id, "make it fridays", agent_call=agent
-        )
-    assert runtime.analysis_running is False
-    assert runtime.analysis_log[-1]["level"] == "error"
-    # The bug: the error line used to be logged while running was still True.
-    assert runtime.analysis_log[-1]["running"] is False
 
 
 async def test_native_refine_failure_clears_running_banner(
@@ -1169,82 +1074,6 @@ async def test_native_refine_failure_clears_running_banner(
     assert runtime.analysis_running is False
     assert runtime.analysis_log[-1]["level"] == "error"
     assert runtime.analysis_log[-1]["running"] is False
-
-
-async def test_refine_wont_clobber_the_session(hass: HomeAssistant) -> None:
-    """Refining a second automation while the card holds work (a parked
-    revision) refuses — Create or Discard the first one first."""
-    entry = await setup_entry(hass)
-    runtime = hass.data[DOMAIN][entry.entry_id]
-    runtime.recording.clear()  # shared config dir: start with an idle session
-    first = _seed_confirmed_recording(runtime, "rec-first01")
-    second = _seed_confirmed_recording(runtime, "rec-second2")
-
-    agent = FakeAgent(
-        json.dumps(
-            {
-                "name": "Front Room TV Pause Light",
-                "description": "Light follows the TV.",
-                "steps": [{"entity_id": OFFICE, "to_state": "on", "max_gap_seconds": 300}],
-                "actions": [{"domain": "switch", "service": "turn_on", "entity_id": "switch.desk"}],
-                "weekdays": [1, 2, 3, 4, 5],
-                "cooldown_seconds": 3600,
-                "reply": "ok",
-            }
-        )
-    )
-    await async_run_behaviour_refine(hass, entry, runtime, first, "change it", agent_call=agent)
-    with pytest.raises(AnalysisUnavailableError, match="recording card already holds work"):
-        await async_run_behaviour_refine(
-            hass, entry, runtime, second, "change it", agent_call=agent
-        )
-    # Re-refining the SAME automation is allowed (it overwrites the parking).
-    await async_run_behaviour_refine(
-        hass, entry, runtime, first, "change it more", agent_call=agent
-    )
-
-
-async def test_refine_existing_recorded_automation_fails_safely(
-    hass: HomeAssistant,
-) -> None:
-    """Empty wording, unknown ids and non-recorded ids refuse before an agent
-    call; a stray-entity revision fails loudly instead of being applied."""
-    seed_behaviours(hass, end_of_work_day())
-    entry = await setup_entry(hass)
-    runtime = hass.data[DOMAIN][entry.entry_id]
-    runtime.recording.clear()  # shared config dir: start with an idle session
-    behaviour_id = _seed_confirmed_recording(runtime)
-    agent = FakeAgent()
-
-    with pytest.raises(AnalysisUnavailableError, match="type what to change"):
-        await async_run_behaviour_refine(
-            hass, entry, runtime, behaviour_id, "   ", agent_call=agent
-        )
-    with pytest.raises(AnalysisUnavailableError, match="no behaviour rec-missing"):
-        await async_run_behaviour_refine(
-            hass, entry, runtime, "rec-missing", "change it", agent_call=agent
-        )
-    # end_of_work_day is a hand-seeded (non rec-) behaviour.
-    with pytest.raises(AnalysisUnavailableError, match="only recorded automations"):
-        await async_run_behaviour_refine(
-            hass, entry, runtime, "end_of_work_day", "change it", agent_call=agent
-        )
-    # The reply must keep at least one existing step entity.
-    agent.reply = json.dumps(
-        {
-            "name": "Stray",
-            "steps": [{"entity_id": "media_player.stray", "to_state": "on"}],
-            "actions": [],
-        }
-    )
-    with pytest.raises(AnalysisUnavailableError, match="kept none of the existing steps"):
-        await async_run_behaviour_refine(
-            hass, entry, runtime, behaviour_id, "change it", agent_call=agent
-        )
-    # The guardrail refusals stayed local; only the final attempt reached the
-    # model, and its outcome failed loudly instead of being applied.
-    assert len(agent.calls) == 1
-    assert runtime.engine.behaviours[behaviour_id].actions[0].service == "turn_on"
 
 
 async def test_analysis_refuses_when_ai_is_disabled(hass: HomeAssistant) -> None:

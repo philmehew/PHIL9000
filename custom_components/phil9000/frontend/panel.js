@@ -850,7 +850,7 @@ class Phil9000Panel extends HTMLElement {
     this._refinedNote = null;
     this._renderBanner();
     try {
-      const res = await this._hass.connection.sendMessagePromise({
+      await this._hass.connection.sendMessagePromise({
         type: "phil9000/refine_behaviour",
         behaviour_id: id,
         message,
@@ -859,13 +859,11 @@ class Phil9000Panel extends HTMLElement {
       this._refiningId = null;
       // The revision is staged on the recording card, not applied: the
       // automation keeps running its current definition until Create.
-      // Native refines answer with summary lines (an array); legacy ones
-      // with the model's reply string.
+      // (Refactor 1.8: refine is native-only, so the reply is always the
+      // summary-lines array — the legacy reply-string branch is gone.)
       this._refinedNote = {
         id,
-        text: Array.isArray(res.reply)
-          ? "Revised — not applied yet. Press Create automation in the recording card above to apply it."
-          : `Revised — not applied yet: “${res.reply || "…"}”. Press Create automation in the recording card above to apply it.`,
+        text: "Revised — not applied yet. Press Create automation in the recording card above to apply it.",
       };
       await this._loadRecording();
       await this._refresh();
@@ -1669,20 +1667,6 @@ class Phil9000Panel extends HTMLElement {
     }
 
     const locked = this._busy || this._readOnly;
-    // Refine is a recorded-automation flow: pressing its button reveals the
-    // instruction box; Send applies the model's revision in place, keeping
-    // the automation's identity, status and the user's rename.
-    if (b.id.startsWith("rec-") && this._refiningId === b.id) {
-      const draft = this._behRefineDrafts[b.id] ?? "";
-      parts.push(`<div class="refine-row">
-        <input class="beh-refine-input" value="${esc(draft)}" ${locked ? "disabled" : ""}
-          placeholder="tell me what to change — e.g. only weekdays, also dim the lamp…" />
-        <button data-act="beh-refine-send" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}
-          title="Send the change request to the model">Send</button>
-      </div>`);
-    }
-    if (this._refinedNote && this._refinedNote.id === b.id)
-      parts.push(`<div class="lines">“${esc(this._refinedNote.text)}”</div>`);
     const buttons = [];
     if (this._renaming === b.id) {
       buttons.push(`<button data-act="save-name" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}>Save name</button>`);
@@ -1690,8 +1674,6 @@ class Phil9000Panel extends HTMLElement {
     } else {
       buttons.push(`<button class="secondary" data-act="rename" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}>Rename</button>`);
     }
-    if (b.id.startsWith("rec-"))
-      buttons.push(`<button class="secondary" data-act="beh-refine" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}>Refine</button>`);
     if (b.status === "candidate") {
       // The learned proposal step (plan E4): author the automation on demand,
       // with the same LLM / deterministic choice a recorded proposal gets. ✨

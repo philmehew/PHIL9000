@@ -3,25 +3,15 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime
 
 import pytest
 
 from custom_components.phil9000 import recording
-from custom_components.phil9000.analyser import LLM_JSON_OUTPUT_RULE
-from custom_components.phil9000.models import (
-    Behaviour,
-    BehaviourAction,
-    BehaviourStatus,
-    BehaviourStep,
-)
 from custom_components.phil9000.proposal import pattern_evidence_from_recording_demo
 from custom_components.phil9000.recording import (
     RecordingSession,
-    build_behaviour_refine_prompt,
     is_actionable_capture,
-    parse_automation_reply,
-    refine_session_from_behaviour,
     state_to_action,
     suggest_native_name,
     summarise_automation,
@@ -345,70 +335,6 @@ def test_clear_discards_everything() -> None:
     assert session.started_at is None
 
 
-# -- prompts ----------------------------------------------------------------
-
-
-def _created_recording() -> Behaviour:
-    """A CONFIRMED automation the user created from a demonstration."""
-    return Behaviour(
-        id="rec-abc123",
-        name="Front Room TV Pause Light",
-        description="Turn the big light on when the TV pauses.",
-        steps=[
-            BehaviourStep(entity_id="media_player.tv", to_state="paused", max_gap_seconds=300),
-            BehaviourStep(entity_id="media_player.tv", to_state="playing", max_gap_seconds=600),
-        ],
-        actions=[BehaviourAction(domain="light", service="turn_on", entity_id="light.big")],
-        weekdays={6, 7},
-        time_start=time(19, 0),
-        confidence=1.0,
-        status=BehaviourStatus.CONFIRMED,
-        cooldown_seconds=3600,
-    )
-
-
-def test_behaviour_refine_prompt_shows_definition_and_request() -> None:
-    """Refining a created automation: the model sees the behaviour itself."""
-    prompt = build_behaviour_refine_prompt(_created_recording(), "also dim the lamp")
-    assert prompt.startswith(LLM_JSON_OUTPUT_RULE)
-    assert '"media_player.tv"' in prompt
-    assert '"to_state": "paused"' in prompt
-    assert '"service": "turn_on"' in prompt  # the existing actions are context too
-    assert "also dim the lamp" in prompt
-
-
-def test_refine_session_guardrails_follow_the_behaviour() -> None:
-    """The behaviour's own steps/actions play the demonstration's role."""
-    session = refine_session_from_behaviour(_created_recording())
-    good = parse_automation_reply(
-        json.dumps(
-            {
-                "name": "Front Room TV Pause Light",
-                "steps": [
-                    {"entity_id": "media_player.tv", "to_state": "paused", "max_gap_seconds": 300}
-                ],
-                "actions": [{"domain": "light", "service": "turn_off", "entity_id": "light.big"}],
-            }
-        ),
-        session,
-    )
-    assert good is not None and good.proposal is not None
-    # An entity the automation never had is refused for steps…
-    stray = parse_automation_reply(
-        json.dumps(
-            {
-                "name": "X",
-                "steps": [
-                    {"entity_id": "media_player.stray", "to_state": "on", "max_gap_seconds": 300}
-                ],
-                "actions": [],
-            }
-        ),
-        session,
-    )
-    assert stray is not None and stray.proposal is None
-
-
 # -- native (HA automation) helpers ----------------------------------------------
 
 
@@ -540,192 +466,6 @@ def test_direct_native_build_pairs_a_toggle_demo() -> None:
     assert config["triggers"][0]["id"] == "t1"
 
 
-# -- reply parsing -------------------------------------------------------------
-
-
-def _reply(**overrides) -> str:  # noqa: ANN001
-    payload = {
-        "name": "Desk work start",
-        "description": "Motion and power at the bench mean Phil starts work.",
-        "steps": [
-            {"entity_id": MOTION, "to_state": "on"},
-            {"entity_id": "sensor.workbench_power", "to_state": "high", "max_gap_seconds": 240},
-        ],
-        "actions": [
-            {"domain": "switch", "service": "turn_on", "entity_id": DESK, "data": {}},
-        ],
-        "reply": "Turns the desk on when you start work.",
-    }
-    payload.update(overrides)
-    return f"```json\n{json.dumps(payload)}\n```"
-
-
-def test_parse_valid_reply_normalises_the_proposal() -> None:
-    result = parse_automation_reply(_reply(), _session())
-    assert result is not None and result.proposal is not None
-    proposal = result.proposal
-    assert proposal["name"] == "Desk work start"
-    assert [s["entity_id"] for s in proposal["steps"]] == [MOTION, "sensor.workbench_power"]
-    assert proposal["steps"][0]["max_gap_seconds"] == 300  # default filled
-    assert proposal["cooldown_seconds"] == 3600
-    assert proposal["actions"][0]["service"] == "turn_on"
-    assert result.dropped == []
-
-
-def test_parse_rejects_non_json() -> None:
-    assert parse_automation_reply("The user seems to start work.", _session()) is None
-
-
-def test_hallucinated_step_entity_is_dropped_with_reason() -> None:
-    reply = _reply(
-        steps=[
-            {"entity_id": MOTION, "to_state": "on"},
-            {"entity_id": "light.chandelier", "to_state": "on"},
-        ]
-    )
-    result = parse_automation_reply(reply, _session())
-    assert result is not None and result.proposal is not None
-    assert [s["entity_id"] for s in result.proposal["steps"]] == [MOTION]
-    assert any("light.chandelier" in what and "not recorded" in why for what, why in result.dropped)
-
-
-def test_proposal_with_no_usable_steps_is_rejected() -> None:
-    result = parse_automation_reply(
-        _reply(steps=[{"entity_id": "light.x", "to_state": "on"}]), _session()
-    )
-    assert result is not None
-    assert result.proposal is None  # nothing detectable survives
-    assert any(what == "<whole proposal>" for what, _ in result.dropped)
-
-
-def test_step_state_mismatch_is_a_warning_not_a_drop() -> None:
-    result = parse_automation_reply(
-        _reply(steps=[{"entity_id": MOTION, "to_state": "off"}]), _session()
-    )
-    assert result is not None and result.proposal is not None
-    assert result.proposal["steps"][0]["to_state"] == "off"
-    assert any("differs from the recorded state" in warning for warning in result.warnings)
-
-
-def test_clamped_values_surface_as_warnings() -> None:
-    """The guardrails clamp silent-ish: a refine that asks for a 10-second
-    cooldown stores 30 — the log must say so, or the model's reply lies."""
-    result = parse_automation_reply(
-        _reply(
-            steps=[{"entity_id": MOTION, "to_state": "on", "max_gap_seconds": 2}],
-            cooldown_seconds=10,
-        ),
-        _session(),
-    )
-    assert result is not None and result.proposal is not None
-    assert result.proposal["cooldown_seconds"] == 30
-    assert result.proposal["steps"][0]["max_gap_seconds"] == 5
-    assert any(
-        "cooldown_seconds 10" in warning and "kept 30" in warning for warning in result.warnings
-    )
-    assert any(f"step {MOTION}" in warning and "kept 5" in warning for warning in result.warnings)
-    # In-range values stay silent.
-    clean = parse_automation_reply(
-        _reply(steps=[{"entity_id": MOTION, "to_state": "on"}], cooldown_seconds=3600),
-        _session(),
-    )
-    assert clean is not None and clean.proposal is not None
-    assert clean.warnings == []
-
-
-def test_reply_is_grounded_in_the_stored_definition() -> None:
-    """The reply travels as the word of record (recording card, notes, log
-    quotes): it must detail the automation AS STORED — the model's "I set
-    the cooldown to 10 seconds" is a claim about the request, which the
-    guardrails corrected to 30."""
-    result = parse_automation_reply(
-        _reply(
-            steps=[{"entity_id": MOTION, "to_state": "on", "max_gap_seconds": 2}],
-            cooldown_seconds=10,
-            reply="I have updated the cooldown period to 10 seconds.",
-        ),
-        _session(),
-    )
-    assert result is not None and result.proposal is not None
-    grounded = result.proposal["reply"]
-    assert grounded.startswith("I have updated the cooldown period to 10 seconds. [actual:")
-    assert "cooldown_seconds 10" in grounded and "kept 30" in grounded
-    assert "max_gap_seconds 2" in grounded and "kept 5" in grounded
-    # A refused extra entity lands in the grounding too — the reply may not
-    # claim it.
-    refused = parse_automation_reply(
-        _reply(
-            steps=[
-                {"entity_id": MOTION, "to_state": "on"},
-                {"entity_id": "light.x", "to_state": "on"},
-            ],
-            reply="I added the chandelier step.",
-        ),
-        _session(),
-    )
-    assert refused is not None and refused.proposal is not None
-    assert "light.x" in refused.proposal["reply"] and "dropped" in refused.proposal["reply"]
-    assert refused.proposal["reply"].startswith("I added the chandelier step.")
-    # A clean reply passes through untouched.
-    clean = parse_automation_reply(_reply(), _session())
-    assert clean is not None and clean.proposal is not None
-    assert clean.proposal["reply"].startswith("Turns the desk on")
-    assert "[actual:" not in clean.proposal["reply"]
-
-
-def test_action_validation() -> None:
-    result = parse_automation_reply(
-        _reply(
-            actions=[
-                {"domain": "light", "service": "turn_on", "entity_id": "just-a-name", "data": {}},
-                {"domain": "Light", "service": "turn_on"},
-                {"domain": "lock", "service": "lock", "entity_id": "lock.front", "data": {}},
-                {"domain": "light", "service": "turn_on", "entity_id": LAMP, "data": "nope"},
-            ]
-        ),
-        _session(),
-    )
-    assert result is not None
-    assert result is not None and result.proposal is not None
-    actions = result.proposal["actions"]
-    # "Light" is normalised to light.turn_on (entity optional); the malformed
-    # entity id and the string `data` are dropped.
-    assert [f"{a['domain']}.{a['service']}" for a in actions] == ["light.turn_on", "lock.lock"]
-    assert len(result.dropped) == 2
-    # a notes-driven action on an unrecorded entity is kept with a warning
-    result = parse_automation_reply(
-        _reply(actions=[{"domain": "lock", "service": "lock", "entity_id": "lock.front"}]),
-        _session(),
-    )
-    assert result is not None and result.proposal is not None
-    assert len(result.proposal["actions"]) == 1
-    assert any("lock.front" in warning for warning in result.warnings)
-
-
-def test_time_window_both_or_neither_and_gaps_clamped() -> None:
-    result = parse_automation_reply(
-        _reply(time_start="21:30", time_end="nonsense", weekdays=[0, 1, 8, 5, 3]),
-        _session(),
-    )
-    assert result is not None and result.proposal is not None
-    proposal = result.proposal
-    assert proposal["time_start"] is None and proposal["time_end"] is None
-    assert proposal["weekdays"] == [1, 3, 5]
-    result = parse_automation_reply(
-        _reply(steps=[{"entity_id": MOTION, "to_state": "on", "max_gap_seconds": 10**9}]),
-        _session(),
-    )
-    assert result is not None and result.proposal is not None
-    assert result.proposal["steps"][0]["max_gap_seconds"] == 86400
-
-
-def test_full_time_window_is_kept_as_hhmm() -> None:
-    result = parse_automation_reply(_reply(time_start="21:30:15", time_end="06:00"), _session())
-    assert result is not None and result.proposal is not None
-    assert result.proposal["time_start"] == "21:30"
-    assert result.proposal["time_end"] == "06:00"
-
-
 # -- creating the behaviour ------------------------------------------------
 
 
@@ -776,22 +516,6 @@ PRESS = "input_button.movie_mode"
 PRESS_AT = "2026-11-25T18:00:00+00:00"
 
 
-def _press_session() -> RecordingSession:
-    """A demonstration driven by a helper button: its state is the press time."""
-    session = RecordingSession()
-    session.set_mode("trigger")
-    session.capture(
-        "trigger",
-        PRESS,
-        "2026-11-25T17:00:00+00:00",
-        PRESS_AT,
-        datetime(2026, 11, 25, 18, 0, tzinfo=UTC),
-    )
-    session.set_mode("action")
-    session.capture("action", DESK, "off", "on", datetime(2026, 11, 25, 18, 0, 20, tzinfo=UTC))
-    return session
-
-
 def test_timestamp_to_state_looks_like_a_timestamp() -> None:
     from custom_components.phil9000.recording import _looks_like_timestamp
 
@@ -799,26 +523,6 @@ def test_timestamp_to_state_looks_like_a_timestamp() -> None:
     assert not _looks_like_timestamp("on")
     assert not _looks_like_timestamp("22.5")
     assert not _looks_like_timestamp("")
-
-
-def test_parser_accepts_explicit_any_change_step() -> None:
-    result = parse_automation_reply(
-        _reply(steps=[{"entity_id": PRESS, "to_state": "*"}]), _press_session()
-    )
-    assert result is not None and result.proposal is not None
-    assert result.proposal["steps"][0]["to_state"] == "*"
-    assert result.warnings == []  # explicit any-change is exactly right
-
-
-def test_parser_forces_press_timestamps_to_any_change() -> None:
-    # A model echoing the captured timestamp could never match a future press.
-    session = _press_session()  # recorded trigger state is PRESS_AT (a timestamp)
-    result = parse_automation_reply(
-        _reply(steps=[{"entity_id": PRESS, "to_state": PRESS_AT}]), session
-    )
-    assert result is not None and result.proposal is not None
-    assert result.proposal["steps"][0]["to_state"] == "*"
-    assert any("any-change" in w for w in result.warnings)
 
 
 def test_press_timestamp_becomes_any_change_in_evidence() -> None:
@@ -863,16 +567,6 @@ def test_press_steps_stay_exact_not_wildcards() -> None:
     assert demo is not None
     assert demo.triggers[0].entity_id == "event.bedside_button"
     assert demo.triggers[0].to_state == "toggle"
-
-
-def test_parser_keeps_exact_event_types() -> None:
-    result = parse_automation_reply(
-        _reply(steps=[{"entity_id": "event.bedside_button", "to_state": "toggle"}]),
-        _press_event_session(),
-    )
-    assert result is not None and result.proposal is not None
-    assert result.proposal["steps"][0]["to_state"] == "toggle"
-    assert result.warnings == []
 
 
 # -- action-capture domain rule (sensors are not demonstrations) ------------

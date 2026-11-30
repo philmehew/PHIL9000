@@ -1129,33 +1129,34 @@ def async_setup(hass: HomeAssistant) -> None:
         """Apply the user's wording to an already-created automation.
 
         Native rows (the registry) refine against HA's stored config and
-        stage a revision the record_save gate applies to the same id. Legacy
-        engine-behaviour rows (pre-migration leftovers) keep the dormant
-        engine path until they are deleted.
+        stage a revision the record_save gate applies to the same id.
+        Refactor 1.8 retired the legacy JSON refine pipeline: a legacy row
+        is converted (Confirm) or deleted, not refined.
         """
         if (runtime := _require(hass, connection, msg, admin=True)) is None:
             return
         if (entry := _entry_or_error(hass, connection, msg)) is None:
             return
-        is_native = any(r.id == msg["behaviour_id"] for r in runtime.native_automations)
+        if not any(r.id == msg["behaviour_id"] for r in runtime.native_automations):
+            connection.send_error(
+                msg["id"],
+                websocket_api.ERR_NOT_FOUND,
+                "only created automations can be refined — a legacy row is "
+                "converted (Confirm) or deleted",
+            )
+            return
         try:
-            if is_native:
-                staged = await analysis.async_run_native_refine(
-                    hass, entry, runtime, msg["behaviour_id"], msg["message"]
-                )
-                runtime.push_recording()
-                connection.send_result(
-                    msg["id"],
-                    {"automation_id": staged["automation_id"], "reply": staged["summary"]},
-                )
-                return
-            reply = await analysis.async_run_behaviour_refine(
+            staged = await analysis.async_run_native_refine(
                 hass, entry, runtime, msg["behaviour_id"], msg["message"]
             )
         except analysis.AnalysisUnavailableError as err:
             connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
             return
-        connection.send_result(msg["id"], {"behaviour_id": msg["behaviour_id"], "reply": reply})
+        runtime.push_recording()
+        connection.send_result(
+            msg["id"],
+            {"automation_id": staged["automation_id"], "reply": staged["summary"]},
+        )
 
     @websocket_api.websocket_command({"type": "phil9000/subscribe_recording"})
     @websocket_api.async_response
