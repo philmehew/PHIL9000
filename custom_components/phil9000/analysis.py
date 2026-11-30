@@ -754,7 +754,7 @@ async def _async_analysis_pass(
     if not any(events_by_entity.values()):
         raise AnalysisUnavailableError("no recorded history for the observed entities yet")
 
-    existing = list(runtime.engine.behaviours.values()) + _created_learned(runtime)
+    existing = list(runtime.behaviours.values()) + _created_learned(runtime)
     total_events = sum(len(rows) for rows in events_by_entity.values())
     live_entities = sum(1 for rows in events_by_entity.values() if rows)
     known = "behaviour" if len(existing) == 1 else "behaviours"
@@ -823,7 +823,7 @@ async def _async_analysis_pass(
     # Survivors get their occurrences/confidence set to the audited count (what
     # the card shows) and an under-covering time window rewritten to the cluster.
     stored_candidates = [
-        b for b in runtime.engine.behaviours.values() if b.status is BehaviourStatus.CANDIDATE
+        b for b in runtime.behaviours.values() if b.status is BehaviourStatus.CANDIDATE
     ]
     support_run = run_support_audit(
         fresh=result.new,
@@ -857,7 +857,7 @@ async def _async_analysis_pass(
         log_run(runtime, "info", f"Empty result — reply head: “{head}”")
     if result.refined or result.new or support_run.dismissed or support_run.changed:
         for behaviour in result.new:
-            runtime.engine.add_behaviour(behaviour)
+            runtime.behaviours[behaviour.id] = behaviour
         # Dismissals and audited occurrences are already mutated in place on the
         # engine's rows, so one save persists the whole updated store.
         await runtime.async_persist_behaviours(hass)

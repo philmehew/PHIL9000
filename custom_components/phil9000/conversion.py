@@ -66,7 +66,7 @@ def confirmed_rows(runtime: Phil9000Runtime) -> list[Behaviour]:
     """Engine rows the retired engine used to run — the conversion targets."""
     return [
         behaviour
-        for behaviour in runtime.engine.behaviours.values()
+        for behaviour in runtime.behaviours.values()
         if behaviour.status is BehaviourStatus.CONFIRMED
     ]
 

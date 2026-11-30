@@ -262,7 +262,7 @@ def async_setup(hass: HomeAssistant) -> None:
                         **behaviour.to_dict(),
                         **_preview(behaviour),
                     }
-                    for behaviour in runtime.engine.behaviours.values()
+                    for behaviour in runtime.behaviours.values()
                 ],
                 "native_automations": [
                     {
@@ -321,14 +321,14 @@ def async_setup(hass: HomeAssistant) -> None:
         """
         if (runtime := _require(hass, connection, msg, admin=True)) is None:
             return
-        if runtime.engine.behaviours.get(msg["behaviour_id"]) is None:
+        if runtime.behaviours.get(msg["behaviour_id"]) is None:
             connection.send_error(
                 msg["id"],
                 websocket_api.ERR_NOT_FOUND,
                 f"no behaviour {msg['behaviour_id']} to delete",
             )
             return
-        runtime.engine.remove_behaviour(msg["behaviour_id"])
+        runtime.behaviours.pop(msg["behaviour_id"], None)
         await runtime.async_persist_behaviours(hass)
         connection.send_result(msg["id"])
 
@@ -470,7 +470,7 @@ def async_setup(hass: HomeAssistant) -> None:
         """
         if (runtime := _require(hass, connection, msg, admin=True)) is None:
             return
-        behaviour = runtime.engine.behaviours.get(msg[ATTR_BEHAVIOUR_ID])
+        behaviour = runtime.behaviours.get(msg[ATTR_BEHAVIOUR_ID])
         if behaviour is None:
             connection.send_error(
                 msg["id"], websocket_api.ERR_NOT_FOUND, f"no behaviour {msg[ATTR_BEHAVIOUR_ID]}"
@@ -728,9 +728,9 @@ def async_setup(hass: HomeAssistant) -> None:
                 # of the behaviour list — unless the user already confirmed it.
                 proposal_id = runtime.recording.proposal_id
                 runtime.recording.clear()
-                pending = runtime.engine.behaviours.get(proposal_id or "")
+                pending = runtime.behaviours.get(proposal_id or "")
                 if pending is not None and pending.status is BehaviourStatus.CANDIDATE:
-                    runtime.engine.remove_behaviour(proposal_id or "")
+                    runtime.behaviours.pop(proposal_id or "", None)
                     await runtime.async_persist_behaviours(hass)
             connection.send_result(msg["id"], await runtime.async_commit_recording(hass))
 
@@ -1097,7 +1097,7 @@ def async_setup(hass: HomeAssistant) -> None:
             return
         if (entry := _entry_or_error(hass, connection, msg)) is None:
             return
-        behaviour = runtime.engine.behaviours.get(msg[ATTR_BEHAVIOUR_ID])
+        behaviour = runtime.behaviours.get(msg[ATTR_BEHAVIOUR_ID])
         if behaviour is None:
             connection.send_error(
                 msg["id"],

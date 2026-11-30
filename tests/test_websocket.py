@@ -723,7 +723,7 @@ async def test_mutating_commands_require_admin(
 
     # And nothing actually changed.
     runtime = hass.data[DOMAIN][entry.entry_id]
-    assert runtime.engine.behaviours["end_of_work_day"].status is BehaviourStatus.CONFIRMED
+    assert runtime.behaviours["end_of_work_day"].status is BehaviourStatus.CONFIRMED
     assert entry.data == {CONF_ENTITIES: [OFFICE, KITCHEN]}
     assert not entry.data.get(CONF_EXCLUDE_ENTITIES)
 
@@ -906,7 +906,7 @@ async def test_record_native_propose_and_create(
     runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
 
     def engine_behaviours() -> dict:
-        return runtime.engine.behaviours
+        return runtime.behaviours
 
     assert (await _send(client, 3, {"type": "phil9000/record_clear"}))["success"] is True
 
@@ -1282,7 +1282,7 @@ async def test_delete_behaviour_command(hass: HomeAssistant, hass_ws_client) -> 
     )
     assert out["success"] is True, out
     await hass.async_block_till_done()
-    assert runtime.engine.behaviours == {}
+    assert runtime.behaviours == {}
     assert list(reload_behaviours(hass)) == []
 
     # Deleting twice fails with the evidence, without touching anything.

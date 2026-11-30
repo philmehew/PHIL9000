@@ -870,7 +870,7 @@ async def test_recording_proposal_stages_a_native_automation(hass: HomeAssistant
     assert any(OFFICE in line for line in proposal["summary"])
     assert "triggers:" in proposal["yaml"]
     # HA will run it — nothing engine-side, no rec- rows pile up.
-    assert not [bid for bid in runtime.engine.behaviours if bid.startswith("rec-")]
+    assert not [bid for bid in runtime.behaviours if bid.startswith("rec-")]
 
     messages = [e["message"] for e in runtime.analysis_log]
     assert any(m.startswith("Sending the demonstration") for m in messages)
@@ -882,7 +882,7 @@ async def test_recording_proposal_stages_a_native_automation(hass: HomeAssistant
     await async_run_recording_pass(hass, entry, runtime, message="only weekdays", agent_call=agent)
     assert runtime.recording.proposal_id == proposal_id
     assert "only weekdays" in agent.calls[-1][1]  # the wording reached the model
-    assert not [bid for bid in runtime.engine.behaviours if bid.startswith("rec-")]
+    assert not [bid for bid in runtime.behaviours if bid.startswith("rec-")]
 
 
 async def test_staging_aborts_when_the_recording_changed_during_the_pass(
@@ -1184,7 +1184,7 @@ async def test_author_learned_without_a_model_is_deterministic(hass: HomeAssista
     runtime = hass.data[DOMAIN][entry.entry_id]
     assert runtime.llm_available is False
     behaviour = _learned_candidate()
-    runtime.engine.add_behaviour(behaviour)
+    runtime.behaviours[behaviour.id] = behaviour
 
     result = await analysis.async_author_learned(
         hass, entry, runtime, behaviour, agent_call=_ExplodingAgent()
@@ -1203,7 +1203,7 @@ async def test_author_learned_forces_deterministic_even_with_a_model(
     runtime = hass.data[DOMAIN][entry.entry_id]
     runtime.llm_available = True
     behaviour = _learned_candidate()
-    runtime.engine.add_behaviour(behaviour)
+    runtime.behaviours[behaviour.id] = behaviour
 
     result = await analysis.async_author_learned(
         hass,
@@ -1223,7 +1223,7 @@ async def test_author_learned_uses_the_model_when_available(hass: HomeAssistant)
     runtime = hass.data[DOMAIN][entry.entry_id]
     runtime.llm_available = True
     behaviour = _learned_candidate()
-    runtime.engine.add_behaviour(behaviour)
+    runtime.behaviours[behaviour.id] = behaviour
 
     model_yaml = (
         "triggers:\n  - platform: state\n    entity_id: " + OFFICE + '\n    to: "off"\n'
@@ -1250,7 +1250,7 @@ async def test_author_learned_model_refusal_falls_back_loudly(hass: HomeAssistan
     runtime = hass.data[DOMAIN][entry.entry_id]
     runtime.llm_available = True
     behaviour = _learned_candidate()
-    runtime.engine.add_behaviour(behaviour)
+    runtime.behaviours[behaviour.id] = behaviour
 
     bad_yaml = (
         'triggers:\n  - platform: state\n    entity_id: light.halll\n    to: "on"\n'
@@ -1281,7 +1281,7 @@ async def test_author_learned_tolerated_draft_is_the_normalised_config(
     # The one tolerated defect: no placeholder notification service.
     hass.services.async_remove("persistent_notification", "create")
     behaviour = _learned_candidate()
-    runtime.engine.add_behaviour(behaviour)
+    runtime.behaviours[behaviour.id] = behaviour
 
     model_yaml = (
         "id: model-picked-id\nalias: Model picked alias\nmode: single\n"

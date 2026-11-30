@@ -20,7 +20,6 @@ PURE_MODULES = [
     "__init__.py",
     "const.py",
     "models.py",
-    "engine.py",
     "yaml_store.py",
     "activity.py",
     "analyser.py",

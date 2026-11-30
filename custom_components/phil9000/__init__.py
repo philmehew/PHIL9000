@@ -8,8 +8,8 @@ boundary. This module is the thin adapter over the event bus, services and
 storage. Since Phase 4 it does *no* behaviour detection or execution: live
 events only feed the activity feed, the event ring and the teaching
 session. Automations PHIL9000 created run in Home Assistant itself; the
-engine object survives only as the container for candidate and dismissed
-rows (deleted in Phase 5).
+candidate and dismissed rows ride in a plain dict on the runtime
+(behaviours_by_id).
 """
 
 from __future__ import annotations
@@ -52,7 +52,6 @@ from .const import (
     UI_STATIC_FLAG,
     VERSION,
 )
-from .engine import BehaviourRegistry
 from .models import (
     Behaviour,
     BehaviourAction,
@@ -76,7 +75,6 @@ __all__ = [
     "BehaviourAction",
     "BehaviourStatus",
     "BehaviourStep",
-    "BehaviourRegistry",
     "Observation",
     "BehaviourStore",
 ]
@@ -95,9 +93,10 @@ class Phil9000Runtime:
     """Per-config-entry runtime state, stored in hass.data[DOMAIN]."""
 
     # The loaded rows (candidates + dismissed memory + any legacy row awaiting
-    # conversion). Phase 4 retired the detector; the live matcher now lives in
-    # ``support`` as a history checker, so this is a plain row container.
-    engine: BehaviourRegistry
+    # conversion), keyed by id. Phase 4 retired the detector; the live matcher
+    # now lives in ``support`` as a history checker, so this is a plain row
+    # container (BehaviourRegistry was folded away in refactor 1.6).
+    behaviours: dict[str, Behaviour]
     store: BehaviourStore
     subscriptions: Subscriptions
     is_noise: Callable[[str], bool]
@@ -213,7 +212,7 @@ class Phil9000Runtime:
             _LOGGER.warning("PHIL9000 could not persist %s", filename, exc_info=True)
 
     def require_behaviour(self, behaviour_id: str) -> Behaviour:
-        behaviour = self.engine.behaviours.get(behaviour_id)
+        behaviour = self.behaviours.get(behaviour_id)
         if behaviour is None:
             raise ValueError(f"unknown behaviour id {behaviour_id!r}")
         return behaviour
@@ -230,7 +229,7 @@ class Phil9000Runtime:
             await self._async_guarded_save(
                 hass,
                 self.store.save,
-                list(self.engine.behaviours.values()),
+                list(self.behaviours.values()),
                 "behaviours.yaml",
             )
 
@@ -397,7 +396,7 @@ class Phil9000Runtime:
         snapshot = self.recording.to_dict()
         snapshot["llm_available"] = self.llm_available
         proposal_id = self.recording.proposal_id or ""
-        target = self.engine.behaviours.get(proposal_id)
+        target = self.behaviours.get(proposal_id)
         if target is not None and target.status is not BehaviourStatus.CANDIDATE:
             snapshot["proposal_revises"] = target.name
         native = next((r for r in self.native_automations if r.id == proposal_id), None)
@@ -557,7 +556,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         raise ConfigEntryNotReady(f"{store.path} is invalid: {type(err).__name__}: {err}") from err
 
-    engine = BehaviourRegistry(behaviours)  # row container only: nothing feeds it
+    behaviours_by_id = {b.id: b for b in behaviours}  # plain row container
 
     # Whole-domain subscriptions need every state change, so we listen to all
     # entities and filter through the subscription model (cheap dict/set
@@ -607,7 +606,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             ) from result
     analysis_log_rows, recording_session, event_rows, native_rows = results
     runtime = Phil9000Runtime(
-        engine=engine,
+        behaviours=behaviours_by_id,
         store=store,
         subscriptions=subscriptions,
         is_noise=is_noise,

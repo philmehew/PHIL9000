@@ -261,7 +261,7 @@ async def async_create_from_behaviour(
         hits=0,
     )
     # The engine stops watching what Home Assistant now runs.
-    runtime.engine.remove_behaviour(behaviour.id)
+    runtime.behaviours.pop(behaviour.id, None)
     await runtime.async_persist_behaviours(hass)
     _LOGGER.info(
         "Created native automation %r (%s) from behaviour %s",

@@ -450,7 +450,7 @@ async def test_services_reject_non_admin_users(hass: HomeAssistant, hass_read_on
             )
 
     runtime = hass.data[DOMAIN][entry.entry_id]
-    assert runtime.engine.behaviours["end_of_work_day"].status is BehaviourStatus.CONFIRMED
+    assert runtime.behaviours["end_of_work_day"].status is BehaviourStatus.CONFIRMED
 
 
 # -- recording capture rules ---------------------------------------------------
