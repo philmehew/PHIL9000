@@ -211,7 +211,18 @@ class TestHandEditedRoots:
         assert AnalysisLogStore(path).load() == []
         assert RecordingStore(path).load() == RecordingSession()
 
-    def test_valueless_list_keys_read_as_empty(self, tmp_path: Path) -> None:
+    def test_binary_file_reads_as_empty_not_a_crash(self, tmp_path: Path) -> None:
+        # Review #6: a file saved as binary raises UnicodeDecodeError (a
+        # ValueError) while reading — the old (OSError, YAMLError) catch
+        # let it escape and sink setup.
+        for store_cls, name in (
+            (EventRingStore, "events_ring.yaml"),
+            (AnalysisLogStore, "analysis_log.yaml"),
+            (RecordingStore, "recording.yaml"),
+        ):
+            path = tmp_path / name
+            path.write_bytes(b"\xff\xfe\x00not utf-8 at all")
+            store_cls(path).load()  # must not raise
         events = tmp_path / "events.yaml"
         events.write_text("version: 1\nevents:\n", encoding="utf-8")  # null, not []
         assert EventRingStore(events).load() == []

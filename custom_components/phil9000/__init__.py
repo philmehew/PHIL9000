@@ -170,6 +170,9 @@ class Phil9000Runtime:
     # unload window. Handlers must not mutate state the unload has just
     # flushed or re-arm save debounces against a popped runtime.
     stopped: bool = False
+    # True ONLY while async_unload_entry's own stop-flush runs: a stopped
+    # runtime writes nothing else, ever (see _async_guarded_save).
+    unload_flushing: bool = False
     # Whether the household has an LLM route for proposals (configured
     # agent, or an agent integration present). Drives the panel's
     # simplified no-LLM record flow. Recomputed on setup, entry data
@@ -188,7 +191,16 @@ class Phil9000Runtime:
         Either way the caller survives — logged, never raised — because the
         same files are rewritten by the next mutation. Callers hold their
         store's lock around this.
+
+        Review #6: task.cancel() cannot recall a coroutine that already
+        passed its last await, and executor jobs outlive the entry — so a
+        save dispatched by a dying task could still land on top of what a
+        reloaded entry writes. A stopped runtime is write-frozen; only the
+        unload stop-flush itself (unload_flushing) gets through.
         """
+        if self.stopped and not self.unload_flushing:
+            _LOGGER.debug("PHIL9000 ignored a post-unload save of %s", filename)
+            return
         try:
             await hass.async_add_executor_job(save, rows)
         except Exception:  # noqa: BLE001 — persistence must not take the loop down
@@ -551,26 +563,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # loud ConfigEntryNotReady (retry, never start "empty" over the file)
     # as damaged behaviours.yaml above — previously a bad root there raised
     # raw AttributeError out of this constructor.
-    try:
-        (
-            analysis_log_rows,
-            recording_session,
-            event_rows,
-            native_rows,
-        ) = await asyncio.gather(
-            hass.async_add_executor_job(analysis_log_store.load),
-            hass.async_add_executor_job(recording_store.load),
-            hass.async_add_executor_job(event_store.load),
-            hass.async_add_executor_job(native_store.load),
-        )
-    except Exception as err:
-        _LOGGER.exception(
-            "PHIL9000 could not load %s — fix or restore the file, then retry",
-            native_store.path,
-        )
-        raise ConfigEntryNotReady(
-            f"{native_store.path} is invalid: {type(err).__name__}: {err}"
-        ) from err
+    load_stores: tuple[Any, ...] = (analysis_log_store, recording_store, event_store, native_store)
+    results: list[Any] = await asyncio.gather(
+        *(hass.async_add_executor_job(store.load) for store in load_stores),
+        return_exceptions=True,
+    )
+    # Report the store that ACTUALLY failed (review #6: the message used to
+    # name native_store.path whatever had broken). The lenient stores catch
+    # their own damage, so in practice only the native registry can fail —
+    # same loud ConfigEntryNotReady as damaged behaviours.yaml above.
+    for loaded_store, result in zip(load_stores, results, strict=True):
+        if isinstance(result, BaseException):
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+            # exc_info=result: the failure was captured, not raised, so the
+            # implicit current-exception would be empty.
+            _LOGGER.error(
+                "PHIL9000 could not load %s — fix or restore the file, then retry",
+                loaded_store.path,
+                exc_info=result,
+            )
+            raise ConfigEntryNotReady(
+                f"{loaded_store.path} is invalid: {type(result).__name__}: {result}"
+            ) from result
+    analysis_log_rows, recording_session, event_rows, native_rows = results
     runtime = Phil9000Runtime(
         engine=engine,
         store=store,
@@ -799,10 +815,17 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         runtime.cancel_event_save()
         runtime.cancel_recording_save()
         runtime.cancel_hits_save()
-        await runtime.async_flush_events(hass)
-        await runtime.async_persist_recording(hass)
-        await runtime.async_persist_native(hass)
-        await runtime.async_persist_behaviours(hass)
+        # The stop-flush is the one writer a stopped runtime still allows
+        # (_async_guarded_save); closing the flag afterwards write-freezes
+        # the popped runtime for good, late dispatches included (review #6).
+        runtime.unload_flushing = True
+        try:
+            await runtime.async_flush_events(hass)
+            await runtime.async_persist_recording(hass)
+            await runtime.async_persist_native(hass)
+            await runtime.async_persist_behaviours(hass)
+        finally:
+            runtime.unload_flushing = False
     return True
 
 

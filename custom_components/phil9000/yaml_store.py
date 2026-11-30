@@ -62,7 +62,9 @@ def _lenient_yaml_mapping(path: Path, label: str) -> dict[str, Any] | None:
     try:
         with path.open("r", encoding="utf-8") as fh:
             raw: Any = yaml.safe_load(fh) or {}
-    except (OSError, yaml.YAMLError):
+    except (OSError, ValueError, yaml.YAMLError):
+        # ValueError covers UnicodeDecodeError: a hand-saved binary file is
+        # damage like any other, not a setup crash (review #6).
         _LOGGER.warning("PHIL9000 ignoring unreadable %s %s", label, path)
         return None
     if not isinstance(raw, dict):

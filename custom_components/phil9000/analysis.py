@@ -673,7 +673,7 @@ def _created_learned(runtime: Phil9000Runtime) -> list[Behaviour]:
     """
     rows: list[Behaviour] = []
     for record in runtime.native_automations:
-        demo = record.demo
+        demo = record.demo or {}  # the sibling-guard rule, everywhere (review #6)
         if demo.get("kind") != "pattern" or not isinstance(demo.get("pattern"), dict):
             continue
         try:
@@ -1284,7 +1284,7 @@ async def async_run_native_refine(
     seen = session.changes
 
     allowed = set(runtime.observed_entities(hass))
-    allowed |= set(record.demo.get("entities") or ())
+    allowed |= set((record.demo or {}).get("entities") or ())
     allowed |= automation_entities(current)
 
     prompt = build_native_refine_prompt(current, message=message, allowed_entities=allowed)

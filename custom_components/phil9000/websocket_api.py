@@ -230,9 +230,11 @@ def async_setup(hass: HomeAssistant) -> None:
                         "hits": record.hits,
                         "source": record.source,
                         "feedback": record.feedback,
+                        # or {} per the sibling-guard rule (review #6):
+                        # demo is always a dict today, keep it required-safe.
                         "origin": (
-                            record.demo.get("occurrences_at_creation")
-                            if record.demo.get("kind") == "pattern"
+                            (record.demo or {}).get("occurrences_at_creation")
+                            if (record.demo or {}).get("kind") == "pattern"
                             else None
                         ),
                         **automation_state(hass, record.id),
@@ -1011,10 +1013,15 @@ def async_setup(hass: HomeAssistant) -> None:
         name = str(msg.get("name") or "").strip()[:NAME_LIMIT] or None
         try:
             record = await runtime.async_confirm_to_native(hass, msg[ATTR_BEHAVIOUR_ID], name=name)
-        except ValueError as err:
-            # LearnedCreateError (cannot compile / refused) and the
-            # unknown-id error both carry a presentable message.
+        except LearnedCreateError as err:
+            # A create-gate refusal (cannot compile / refused) is not a
+            # missing row — same split as handle_set_status (review #6:
+            # the F1 fix must not drift from its sibling handler).
             connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
+            return
+        except ValueError as err:
+            # require_behaviour's unknown-id error: not_found.
+            connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, str(err))
             return
         _LOGGER.info("Learned behaviour %r created natively", record.name)
         connection.send_result(

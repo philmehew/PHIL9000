@@ -249,6 +249,12 @@ async def test_websocket_error_paths(hass: HomeAssistant, hass_ws_client) -> Non
     assert out["error"]["code"] == "not_found"
     assert "nope" in out["error"]["message"]
 
+    # Review #6: the same unknown id through learned_create — the F1
+    # routing split must hold in the sibling handler too.
+    out = await _send(client, 98, {"type": "phil9000/learned_create", "behaviour_id": "nope"})
+    assert out["success"] is False
+    assert out["error"]["code"] == "not_found"
+
     # Invalid status value -> rejected by the command schema.
     out = await _send(
         client,

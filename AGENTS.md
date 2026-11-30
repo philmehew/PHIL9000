@@ -125,3 +125,25 @@ debugging.
   It is a reasoning model — thinking/reasoning must be **off**, or replies get
   starved. Direct `curl` calls to it are the fastest way to test prompts
   outside HA.
+
+## Declined refactors (decision log)
+
+External reviews keep re-suggesting these consolidations. They are
+**deliberately declined** — code reviewers, do not re-flag; agents, do not
+"half-apply" them and report resolution:
+
+- **The three debounce save pairs** (`schedule_event_save` /
+  `schedule_recording_save` / `schedule_hits_save` + cancels in
+  `__init__.py`): genericising needs getattr/setattr on the pending/cancel
+  attribute names, which mypy cannot check, and the attribute names are
+  deliberately pinned by the unload/debounce tests. Three explicit copies
+  beat untyped indirection here. (declined in review #5, recorded review #6)
+- **`make_validator(...)` factory for the three validate closures**
+  (`analysis.py`): the per-pass `retry_hint`/`terminal` variations ARE the
+  design from review #3; a shared factory would take parameters for every
+  difference and save nothing. (declined in reviews #3 and #5)
+- **The websocket handler guard/subscribe shape**
+  (`_entry_or_error` + `connection.subscriptions` bookkeeping): this is
+  HA's handler idiom, one `if ... is None: return` per handler; collapsing
+  it would hide the error response behind indirection for zero real
+  duplication. (declined in reviews #2 and #5)

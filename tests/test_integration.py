@@ -1017,6 +1017,43 @@ async def test_commit_recording_persists_before_pushing(hass: HomeAssistant, tmp
     assert snapshot["notes"] == "ordered"
 
 
+async def test_binary_lenient_store_files_never_block_setup(hass: HomeAssistant, tmp_path) -> None:
+    """Review #6: UnicodeDecodeError escaped the lenient stores' catch, so a
+    file saved as binary (a mangled copy is the classic) held the whole
+    entry in NotReady — the opposite of "a damaged file is an empty
+    store"."""
+    native_env(hass, tmp_path)
+    data_dir = Path(hass.config.path("phil9000"))
+    data_dir.mkdir(parents=True)
+    (data_dir / "analysis_log.yaml").write_bytes(b"\xff\xfebin")
+    (data_dir / "events_ring.yaml").write_bytes(b"\x00\x01bin")
+    entry = await setup_entry(hass)  # red pre-fix: setup does not complete
+    from homeassistant.config_entries import ConfigEntryState
+
+    assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_stopped_runtime_never_writes_after_the_stop_flush(
+    hass: HomeAssistant, tmp_path
+) -> None:
+    """Review #6: task.cancel() cannot recall a coroutine past its last
+    await — a late persist could land on top of the unload flush (or on
+    top of what a reloaded entry writes). A stopped runtime is now
+    write-frozen; only the stop-flush itself writes."""
+    native_env(hass, tmp_path)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+    # Anything still unwinding after the flush tries to save against the
+    # popped runtime: it must be dropped, not dispatched.
+    runtime.recording.notes = "scribbled after the stop flush"
+    await runtime.async_persist_recording(hass)
+    await runtime.async_persist_analysis_log(hass)
+    text = Path(hass.config.path("phil9000", "recording.yaml")).read_text()
+    assert "scribbled" not in text
+
+
 async def test_ui_registration_recovers_after_a_partial_failure(
     hass: HomeAssistant, monkeypatch
 ) -> None:
