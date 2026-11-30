@@ -31,6 +31,7 @@ from .const import (
     NOT_LOADED,
     OBSERVABLE_DOMAINS,
     OPTION_ANALYSIS_DAYS,
+    RECORDED_ROUTINE_FALLBACK,
     SUMMARY_FALLBACK_LIMIT,
     domain_label_parts,
     truncate_description,
@@ -814,7 +815,7 @@ def async_setup(hass: HomeAssistant) -> None:
                 except ValueError as err:
                     connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
                     return
-                name = suggest_native_name(config) or "Recorded routine"
+                name = suggest_native_name(config) or RECORDED_ROUTINE_FALLBACK
                 description = (
                     "; ".join(summarise_automation(config))[:300]
                     or (f"Recorded: {session.notes.strip()}"[:300])
@@ -822,10 +823,17 @@ def async_setup(hass: HomeAssistant) -> None:
                 automation_id = f"{BEHAVIOUR_ID_PREFIX}{uuid.uuid4().hex[:12]}"
             elif session.proposal and session.proposal.get("native"):
                 config = dict(session.proposal.get("config") or {})
-                name = truncate_name(str(session.proposal.get("name") or "Recorded routine"))
-                if name == "Recorded routine":
-                    # Rows staged before meaningful naming existed (or a model
-                    # that omitted the alias): derive it from the automation.
+                name = truncate_name(str(session.proposal.get("name") or RECORDED_ROUTINE_FALLBACK))
+                if session.proposal.get("name_defaulted") or (
+                    # Sessions staged before the marker existed fall back to the
+                    # old name-based default (review #8 F5). A staged proposal
+                    # WITH the marker is honoured exactly: a user who genuinely
+                    # named their routine "Recorded routine" keeps it — the
+                    # placeholder string alone no longer renames anything.
+                    "name_defaulted" not in session.proposal and name == RECORDED_ROUTINE_FALLBACK
+                ):
+                    # Nobody chose a name (or a model that omitted the alias):
+                    # derive it from the automation.
                     name = suggest_native_name(config) or name
                 description = truncate_description(
                     str(session.proposal.get("description") or "").strip()
@@ -858,6 +866,22 @@ def async_setup(hass: HomeAssistant) -> None:
                 if msg["direct"]
                 else next((r for r in runtime.native_automations if r.id == automation_id), None)
             )
+            if existing is None and not msg["direct"] and not session.triggers:
+                # A pure refine edits an existing row and its session holds no
+                # captures; if the row was deleted meanwhile (another tab),
+                # there is no demo to carry over. Minting an empty one would
+                # silently strip the provenance and hide the automation from
+                # the nightly's reserved trigger keys (review #8 F2) — refuse
+                # instead. A fresh proposal always has its demonstrated
+                # triggers (the propose gate requires one), so this fires only
+                # when a revision's target is gone.
+                connection.send_error(
+                    msg["id"],
+                    websocket_api.ERR_NOT_FOUND,
+                    "the automation this revision edits no longer exists — "
+                    "discard it and record a new demonstration",
+                )
+                return
             if existing is not None:
                 # A revision of an existing automation: its entities were taught
                 # once already, so they stay legitimate even though the demo

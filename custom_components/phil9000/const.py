@@ -209,6 +209,12 @@ PLACEHOLDER_SERVICE = "persistent_notification.create"
 # truncate_* helpers — named so it is never a naked number in review).
 SUMMARY_FALLBACK_LIMIT = 300
 
+# The placeholder name for a recorded proposal whose model chose none. It is
+# never compared as a sentinel once staged: the staged proposal carries an
+# explicit name_defaulted marker, so a user genuinely naming their routine
+# "Recorded routine" keeps it through Create (review #8 F5).
+RECORDED_ROUTINE_FALLBACK = "Recorded routine"
+
 # When the nightly analysis runs (household-local time).
 NIGHTLY_HOUR = 3
 NIGHTLY_MINUTE = 30

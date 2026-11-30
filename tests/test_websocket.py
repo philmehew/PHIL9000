@@ -1161,6 +1161,76 @@ async def test_learned_refine_and_create_keeps_provenance(
     assert listed["source"] == "learned"
 
 
+async def test_record_save_refuses_when_the_refined_row_is_gone(
+    hass: HomeAssistant, hass_ws_client, tmp_path, monkeypatch
+) -> None:
+    """Review #8 F2: a staged refine edits a registry row it never re-checks
+    at Create. If the row was deleted meanwhile (another tab), the old code
+    minted a NEW automation with an empty demo — the session of a pure
+    refine holds no captures, so provenance and teaching evidence vanished
+    silently and the nightly's reserved trigger keys stopped recognising
+    the row."""
+    from homeassistant.setup import async_setup_component
+
+    from custom_components.phil9000.automation_writer import async_get_item
+
+    behaviour = end_of_work_day(status=BehaviourStatus.CANDIDATE)
+    from custom_components.phil9000 import learned
+
+    behaviour.draft = learned.build_behaviour_draft(
+        behaviour,
+        allowed_entities={OFFICE, KITCHEN, "switch.desk"},
+        service_exists=lambda domain, service: True,
+    )
+    native_env(hass, tmp_path)
+    assert await async_setup_component(hass, "automation", {"automation": []})
+    await hass.async_block_till_done()
+    capture_calls(hass, "persistent_notification", "create")
+    capture_calls(hass, "switch", "turn_on")
+    agent = _FakeRecordAgent(NATIVE_REPLY)
+    monkeypatch.setattr(analysis, "async_call_agent", agent)
+    seed_behaviours(hass, behaviour)
+    hass.states.async_set(OFFICE, "on")
+    hass.states.async_set(KITCHEN, "off")
+    hass.states.async_set("switch.desk", "off")
+    await setup_entry(hass, data={CONF_ENTITIES: [OFFICE, KITCHEN, "switch.desk"]})
+    client = await hass_ws_client(hass)
+
+    out = await _send(
+        client, 1, {"type": "phil9000/learned_create", "behaviour_id": "end_of_work_day"}
+    )
+    assert out["success"] is True, out
+    runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
+
+    agent.reply = NATIVE_REPLY + (
+        f'conditions:\n  - condition: state\n    entity_id: {OFFICE}\n    state: "on"\n'
+    )
+    out = await _send(
+        client,
+        2,
+        {
+            "type": "phil9000/refine_behaviour",
+            "behaviour_id": "end_of_work_day",
+            "message": "only while occupied",
+        },
+    )
+    assert out["success"] is True, out
+    # Another tab deletes the automation after the revision was staged.
+    out = await _send(
+        client, 3, {"type": "phil9000/native_delete", "automation_id": "end_of_work_day"}
+    )
+    assert out["success"] is True, out
+
+    out = await _send(client, 4, {"type": "phil9000/record_save"})
+    assert out["success"] is False, out
+    assert "no longer exists" in out["error"]["message"]
+    # Nothing was created — no empty-demo row, no HA config entry — and the
+    # staged revision is untouched so the user can discard it explicitly.
+    assert runtime.native_automations == []
+    assert await async_get_item(hass, "end_of_work_day") is None
+    assert runtime.recording.proposal is not None
+
+
 async def test_delete_behaviour_command(hass: HomeAssistant, hass_ws_client) -> None:
     """A real delete: engine + store, gone — no Dismiss/Reopen gymnastics."""
     seed_behaviours(hass, end_of_work_day())
@@ -1355,6 +1425,85 @@ async def test_record_save_user_name_wins(
     with open(hass.config.path("automations.yaml"), encoding="utf-8") as fh:
         ours = next(i for i in yaml_mod.safe_load(fh) if i["id"] == out["result"]["behaviour_id"])
     assert ours["alias"] == "P9000 - My routine"
+
+
+async def test_record_save_keeps_a_user_chosen_recorded_routine_name(
+    hass: HomeAssistant, hass_ws_client, tmp_path, monkeypatch
+) -> None:
+    """Review #8 F5: "Recorded routine" used to be a sentinel — Create
+    re-derived the name whenever the staged name equalled it, so a user who
+    genuinely named their routine that got silently renamed. Staging now
+    marks defaulted names with name_defaulted; the string itself no longer
+    triggers a rename."""
+    import yaml as yaml_mod
+    from homeassistant.setup import async_setup_component
+
+    seed_behaviours(hass)
+    _native_env(hass, tmp_path)
+    assert await async_setup_component(hass, "automation", {"automation": []})
+    await hass.async_block_till_done()
+    await setup_entry(hass, data={CONF_ENTITIES: [OFFICE, "switch.desk"]})
+    capture_calls(hass, "switch", "turn_on")
+    client = await hass_ws_client(hass)
+
+    # A model honouring "call it Recorded routine" puts it in the alias.
+    agent = _FakeRecordAgent(
+        "alias: Recorded routine\n"
+        f"triggers:\n  - platform: state\n    entity_id: {OFFICE}\n"
+        '    to: "on"\n'
+        "actions:\n  - action: switch.turn_on\n    target:\n      entity_id: switch.desk\n"
+    )
+    monkeypatch.setattr(analysis, "async_call_agent", agent)
+    assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True
+    await _recording_with_native_proposal(hass, client, 2, agent.reply)
+    runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
+    # An alias is a choice: the marker says the name was NOT defaulted.
+    assert runtime.recording.proposal["name"] == "Recorded routine"
+    assert runtime.recording.proposal["name_defaulted"] is False
+
+    out = await _send(client, 20, {"type": "phil9000/record_save"})
+    assert out["success"] is True, out
+    with open(hass.config.path("automations.yaml"), encoding="utf-8") as fh:
+        ours = next(i for i in yaml_mod.safe_load(fh) if i["id"] == out["result"]["behaviour_id"])
+    assert ours["alias"] == "P9000 - Recorded routine"  # red pre-fix: renamed away
+
+
+async def test_record_save_legacy_proposal_still_derives_the_placeholder(
+    hass: HomeAssistant, hass_ws_client, tmp_path, monkeypatch
+) -> None:
+    """Review #8 F5 pin: a proposal staged BEFORE name_defaulted existed
+    keeps the old fallback-by-name behaviour — the placeholder row still
+    gets a derived name rather than being created as "Recorded routine"."""
+    import yaml as yaml_mod
+    from homeassistant.setup import async_setup_component
+
+    seed_behaviours(hass)
+    _native_env(hass, tmp_path)
+    assert await async_setup_component(hass, "automation", {"automation": []})
+    await hass.async_block_till_done()
+    await setup_entry(hass, data={CONF_ENTITIES: [OFFICE, "switch.desk"]})
+    capture_calls(hass, "switch", "turn_on")
+    client = await hass_ws_client(hass)
+
+    agent = _FakeRecordAgent(
+        "alias: Model name\n"
+        f"triggers:\n  - platform: state\n    entity_id: {OFFICE}\n"
+        '    to: "on"\n'
+        "actions:\n  - action: switch.turn_on\n    target:\n      entity_id: switch.desk\n"
+    )
+    monkeypatch.setattr(analysis, "async_call_agent", agent)
+    assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True
+    await _recording_with_native_proposal(hass, client, 2, agent.reply)
+    runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
+    # Rewind the staged dict to the pre-marker shape carrying the placeholder.
+    runtime.recording.proposal.pop("name_defaulted")
+    runtime.recording.proposal["name"] = "Recorded routine"
+
+    out = await _send(client, 20, {"type": "phil9000/record_save"})
+    assert out["success"] is True, out
+    with open(hass.config.path("automations.yaml"), encoding="utf-8") as fh:
+        ours = next(i for i in yaml_mod.safe_load(fh) if i["id"] == out["result"]["behaviour_id"])
+    assert ours["alias"] != "P9000 - Recorded routine"  # derived, as before
 
 
 # -- the event ring in the activity feed ---------------------------------------

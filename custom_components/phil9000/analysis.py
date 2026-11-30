@@ -43,6 +43,7 @@ from .const import (
     OPTION_AI_ENABLED,
     OPTION_ANALYSIS_DAYS,
     OPTION_CUSTOM_PROMPT,
+    RECORDED_ROUTINE_FALLBACK,
     REPLY_HEAD_LIMIT,
     truncate_description,
     truncate_name,
@@ -124,16 +125,28 @@ def _reply_head(reply: str) -> str:
 
 
 def _staged_native_proposal(
-    *, automation_id: str, name: str, description: str, config: dict[str, Any]
+    *,
+    automation_id: str,
+    name: str,
+    description: str,
+    config: dict[str, Any],
+    name_defaulted: bool = False,
 ) -> dict[str, Any]:
     """One proposal dict for every route that parks a native automation on
     the recording session (proposal pass, native refine): the same keys,
     the same caps and the same YAML rendering, so a card cannot see one
-    route's shape and another's."""
+    route's shape and another's.
+
+    ``name_defaulted`` marks a name nobody chose (no model alias, nothing
+    seeded from a prior stage). Create may derive a better name for those;
+    an explicitly chosen name is never re-derived, even when it happens to
+    read like the placeholder (review #8 F5).
+    """
     return {
         "native": True,
         "automation_id": automation_id,
         "name": truncate_name(name),
+        "name_defaulted": name_defaulted,
         "description": truncate_description(description),
         "config": config,
         "summary": summarise_automation(config),
@@ -1021,9 +1034,13 @@ async def async_run_recording_pass(
             ),
         )
 
-        name = str(raw.get("alias", "")).strip() or (
-            name or suggest_native_name(config) or "Recorded routine"
-        )
+        alias = str(raw.get("alias", "")).strip()
+        # A model alias is a choice, even when it reads like the placeholder;
+        # only a name nobody chose and nothing seeded leaves name_defaulted
+        # set, and Create derives from that marker, not from the string
+        # (review #8 F5).
+        name_defaulted = not alias and not name
+        name = alias or name or suggest_native_name(config) or RECORDED_ROUTINE_FALLBACK
         description = str(raw.get("description", "")).strip() or description
         proposal_id = (
             automation_id
@@ -1032,7 +1049,11 @@ async def async_run_recording_pass(
         )
         summary = summarise_automation(config)
         staged = _staged_native_proposal(
-            automation_id=proposal_id, name=name, description=description, config=config
+            automation_id=proposal_id,
+            name=name,
+            description=description,
+            config=config,
+            name_defaulted=name_defaulted,
         )
         async with runtime.recording_command():
             if session.changes != seen:
@@ -1338,12 +1359,15 @@ async def async_run_native_refine(
         )
 
         # Park on the session — the live automation is never touched here:
-        # only Create automation (record_save) applies the revision.
+        # only Create automation (record_save) applies the revision. The row
+        # already carries its name; only one still wearing the placeholder
+        # may have a better one derived at Create (review #8 F5).
         staged = _staged_native_proposal(
             automation_id=automation_id,
             name=record.name,
             description=record.description,
             config=config,
+            name_defaulted=record.name == RECORDED_ROUTINE_FALLBACK,
         )
         async with runtime.recording_command():
             if session.changes != seen:

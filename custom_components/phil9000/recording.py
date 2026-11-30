@@ -27,7 +27,13 @@ from typing import Any
 import yaml
 
 from .analyser import LLM_JSON_OUTPUT_RULE, extract_reply_json
-from .const import DEFAULT_STEP_GAP_SECONDS, REPLY_LIMIT, truncate_description, truncate_name
+from .const import (
+    DEFAULT_STEP_GAP_SECONDS,
+    RECORDED_ROUTINE_FALLBACK,
+    REPLY_LIMIT,
+    truncate_description,
+    truncate_name,
+)
 from .models import (
     Behaviour,
     BehaviourAction,
@@ -1019,7 +1025,7 @@ def parse_automation_reply(text: str, session: RecordingSession) -> ProposalResu
         pass  # missing/invalid: the default applies, nothing asked-for is lost
 
     result.proposal = {
-        "name": truncate_name(str(payload.get("name", "")).strip() or "Recorded routine"),
+        "name": truncate_name(str(payload.get("name", "")).strip() or RECORDED_ROUTINE_FALLBACK),
         "description": truncate_description(str(payload.get("description", ""))),
         "steps": steps,
         "weekdays": sorted(weekdays),
