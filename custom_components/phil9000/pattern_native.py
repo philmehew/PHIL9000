@@ -29,9 +29,10 @@ Encoding (fidelity notes included):
   applies them to the FIRST step; the condition evaluates at trigger (last
   step) time — sequences are minutes long, windows hours, so the edge cases
   differ only at the window boundary.
-- ``cooldown_seconds`` has no HA equivalent: ``mode: single`` with
-  ``max_exceeded: silent`` prevents overlapping runs; a re-pattern within the
-  old cooldown can fire again once the run has finished. Accepted.
+- Re-trigger overlap is prevented by ``mode: single`` with ``max_exceeded:
+  silent``. The retired engine's ``cooldown_seconds`` (refactor 1.4) had no
+  HA equivalent: a re-pattern can fire again once a run has finished.
+  Accepted.
 - A candidate with no actions gets a ``persistent_notification.create`` so
   creating is always safe and visibly proves the pattern fires; the user
   Refines the automation to real actions afterwards.

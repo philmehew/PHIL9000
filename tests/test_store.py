@@ -41,7 +41,6 @@ def make_behaviour() -> Behaviour:
         confidence=0.4,
         occurrences=2,
         status=BehaviourStatus.CANDIDATE,
-        cooldown_seconds=7200,
     )
 
 

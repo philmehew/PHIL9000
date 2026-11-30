@@ -437,7 +437,6 @@ def test_refinement_updates_candidate_definition():
     # User-owned fields survive untouched.
     assert candidate.status is BehaviourStatus.CANDIDATE
     assert candidate.occurrences == 3
-    assert candidate.cooldown_seconds == 3600
 
 
 def test_confirmed_and_dismissed_are_hard_fixed():

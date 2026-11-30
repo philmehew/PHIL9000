@@ -367,7 +367,7 @@ def _apply_update(target: Behaviour, revised: Behaviour) -> None:
     """Copy the refined definition onto an existing candidate.
 
     The target keeps its identity and everything the user owns: id, status,
-    actions, occurrences, confidence, cooldown — and the name once the user
+    actions, occurrences, confidence — and the name once the user
     has renamed it.
     """
     target.steps = revised.steps

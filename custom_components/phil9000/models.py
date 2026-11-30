@@ -13,7 +13,7 @@ from datetime import UTC, datetime, time
 from enum import StrEnum
 from typing import Any
 
-from .const import DEFAULT_COOLDOWN_SECONDS, DEFAULT_STEP_GAP_SECONDS
+from .const import DEFAULT_STEP_GAP_SECONDS
 
 
 def ensure_utc(value: datetime) -> datetime:
@@ -195,7 +195,6 @@ class Behaviour:
         confidence: 0.0–1.0, grows as occurrences are observed. Never
             auto-promotes to CONFIRMED — only the user confirms.
         occurrences: how many times the step sequence has been observed.
-        cooldown_seconds: minimum time between detections of this behaviour.
     """
 
     id: str
@@ -209,7 +208,6 @@ class Behaviour:
     confidence: float = 0.0
     occurrences: int = 0
     status: BehaviourStatus = BehaviourStatus.CANDIDATE
-    cooldown_seconds: int = DEFAULT_COOLDOWN_SECONDS
     # Set when the user renames the behaviour in the panel: LLM refinements
     # must then leave the name alone.
     custom_name: bool = False
@@ -260,7 +258,6 @@ class Behaviour:
             "confidence": round(self.confidence, 3),
             "occurrences": self.occurrences,
             "status": self.status.value,
-            "cooldown_seconds": self.cooldown_seconds,
             "custom_name": self.custom_name,
             "created_at": self.created_at,
             "draft": self.draft,
@@ -288,7 +285,6 @@ class Behaviour:
             confidence=float(data.get("confidence", 0.0)),
             occurrences=int(data.get("occurrences", 0)),
             status=BehaviourStatus(data.get("status", BehaviourStatus.CANDIDATE.value)),
-            cooldown_seconds=int(data.get("cooldown_seconds", DEFAULT_COOLDOWN_SECONDS)),
             custom_name=bool(data.get("custom_name", False)),
             created_at=str(data["created_at"]) if data.get("created_at") else None,
             draft=(copy.deepcopy(data["draft"]) if isinstance(data.get("draft"), dict) else None),

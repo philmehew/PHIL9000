@@ -858,7 +858,6 @@ RECORD_REPLY = json.dumps(
         "weekdays": [1, 2, 3, 4, 5],
         "time_start": "08:00",
         "time_end": "11:00",
-        "cooldown_seconds": 3600,
         "actions": [
             {"domain": "switch", "service": "turn_on", "entity_id": "switch.desk", "data": {}}
         ],

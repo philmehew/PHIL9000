@@ -172,11 +172,6 @@ def weekday_name(day: object) -> str | None:
 # dataclass default, the analysis reply parser and the prompt all read it.
 DEFAULT_STEP_GAP_SECONDS = 300
 
-# Default re-trigger guard for proposals and stored behaviours; the same
-# extraction shape DEFAULT_STEP_GAP_SECONDS got (review #8 F10) — the 3600
-# literal used to sit at four sites across three modules.
-DEFAULT_COOLDOWN_SECONDS = 3600
-
 # Shared length caps: display names, descriptions and quoted model replies
 # are truncated to the same widths wherever they are stored or shown.
 NAME_LIMIT = 120
