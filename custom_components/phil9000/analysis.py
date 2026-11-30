@@ -27,6 +27,7 @@ from .agent import (
 )
 from .analyser import parse_analysis_reply
 from .analysis_log import llm_pass, log_run
+from .automation_presentation import summarise_automation
 from .automation_validate import (
     ha_service_exists,
     report_tolerates_placeholder,
@@ -40,9 +41,6 @@ from .history import ACTIVITY_LOOKBACK_HOURS, HistoryProvider, async_fetch_activ
 from .learned import allowed_entities_for as learned_allowed_entities_for
 from .models import Behaviour
 from .passes import async_run_analysis, async_run_native_refine, async_run_recording_pass
-from .recording import (
-    summarise_automation,
-)
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry

@@ -31,6 +31,8 @@ PURE_MODULES = [
     "errors.py",
     "history.py",
     "passes.py",
+    "automation_presentation.py",
+    "prompts.py",
     "recording.py",
     "notifier.py",
     "subscriptions.py",

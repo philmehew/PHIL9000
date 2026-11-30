@@ -35,6 +35,7 @@ from .analyser import (
     summarise_history,
 )
 from .analysis_log import llm_pass, log_run
+from .automation_presentation import suggest_native_name, summarise_automation
 from .automation_validate import (
     build_allowed_entities,
     ha_service_exists,
@@ -55,14 +56,9 @@ from .errors import AnalysisUnavailableError
 from .history import HistoryProvider, _expand_specs, async_collect_history
 from .models import Behaviour, BehaviourStatus
 from .notifier import async_notify
+from .prompts import build_native_recording_prompt, build_native_refine_prompt
 from .proposal import pattern_evidence_from_recording_demo
-from .recording import (
-    BEHAVIOUR_ID_PREFIX,
-    build_native_recording_prompt,
-    build_native_refine_prompt,
-    suggest_native_name,
-    summarise_automation,
-)
+from .recording import BEHAVIOUR_ID_PREFIX
 from .support import AGING_DISMISS_RUNS
 from .support import audit as run_support_audit
 from .support import created_feedback as run_created_feedback

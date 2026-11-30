@@ -26,9 +26,7 @@ from .const import (
     REPLY_HEAD_LIMIT,
 )
 from .errors import AnalysisUnavailableError
-from .recording import (
-    extract_automation_yaml,
-)
+from .prompts import extract_automation_yaml
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry

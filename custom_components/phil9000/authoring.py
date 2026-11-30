@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from .const import WEEKDAY_NAMES
 from .models import Behaviour
-from .recording import LLM_YAML_OUTPUT_RULE
+from .prompts import LLM_YAML_OUTPUT_RULE
 
 # ``authored_by`` values carried on a draft (see ``Behaviour.draft_authored_by``).
 AUTHORED_LLM = "llm"

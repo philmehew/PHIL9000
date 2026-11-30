@@ -8,13 +8,15 @@ from datetime import UTC, datetime
 import pytest
 
 from custom_components.phil9000 import recording
+from custom_components.phil9000.automation_presentation import (
+    suggest_native_name,
+    summarise_automation,
+)
 from custom_components.phil9000.proposal import pattern_evidence_from_recording_demo
 from custom_components.phil9000.recording import (
     RecordingSession,
     is_actionable_capture,
     state_to_action,
-    suggest_native_name,
-    summarise_automation,
 )
 
 MOTION = "binary_sensor.office_motion"
@@ -339,7 +341,7 @@ def test_clear_discards_everything() -> None:
 
 
 def test_native_prompt_carries_whitelist_suggested_calls_and_choose_example() -> None:
-    from custom_components.phil9000.recording import build_native_recording_prompt
+    from custom_components.phil9000.prompts import build_native_recording_prompt
 
     prompt = build_native_recording_prompt(_session(), allowed_entities={MOTION, DESK})
     assert prompt.startswith("CRITICAL OUTPUT RULE")
@@ -350,7 +352,7 @@ def test_native_prompt_carries_whitelist_suggested_calls_and_choose_example() ->
 
 
 def test_extract_automation_yaml_handles_fence_and_bare() -> None:
-    from custom_components.phil9000.recording import extract_automation_yaml
+    from custom_components.phil9000.prompts import extract_automation_yaml
 
     fenced = extract_automation_yaml(
         "```yaml\ntriggers:\n  - platform: state\n"
@@ -385,7 +387,7 @@ def test_summarise_automation_zero_threshold_and_null_event_data() -> None:
 
 
 def test_summarise_automation_renders_choose_branches() -> None:
-    from custom_components.phil9000.recording import summarise_automation
+    from custom_components.phil9000.automation_presentation import summarise_automation
 
     config = {
         "triggers": [

@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from .analyser import behaviour_signature
+from .automation_presentation import summarise_automation
 from .automation_validate import (
     build_allowed_entities,
     ha_service_exists,
@@ -30,7 +31,7 @@ from .automation_validate import (
 from .const import truncate_description, truncate_name
 from .models import Behaviour, BehaviourStatus, NativeAutomationRecord
 from .pattern_native import compile_behaviour
-from .recording import BEHAVIOUR_ID_PREFIX, summarise_automation
+from .recording import BEHAVIOUR_ID_PREFIX
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant

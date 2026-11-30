@@ -11,7 +11,7 @@ from custom_components.phil9000.authoring import (
     decide_authoring_mode,
 )
 from custom_components.phil9000.models import Behaviour, BehaviourAction, BehaviourStep
-from custom_components.phil9000.recording import LLM_YAML_OUTPUT_RULE
+from custom_components.phil9000.prompts import LLM_YAML_OUTPUT_RULE
 
 OFFICE = "binary_sensor.office_presence"
 KITCHEN = "binary_sensor.kitchen_presence"

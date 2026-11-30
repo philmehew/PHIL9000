@@ -13,6 +13,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from . import analysis
+from .automation_presentation import suggest_native_name, summarise_automation
 from .automation_validate import build_allowed_entities, ha_service_exists
 from .const import (
     DESCRIPTION_LIMIT,
@@ -24,12 +25,7 @@ from .const import (
     truncate_name,
 )
 from .models import BehaviourStatus
-from .recording import (
-    BEHAVIOUR_ID_PREFIX,
-    direct_native_automation,
-    suggest_native_name,
-    summarise_automation,
-)
+from .recording import BEHAVIOUR_ID_PREFIX, direct_native_automation
 from .websocket_api import (
     _entry_or_error,
     _require,

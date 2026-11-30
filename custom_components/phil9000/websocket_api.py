@@ -19,6 +19,7 @@ from . import analysis
 from .activity import DEFAULT_LIMIT, eligible_ring_rows, merge_event_history
 from .analyser import DEFAULT_LOOKBACK_DAYS
 from .authoring import AUTHORED_FALLBACK
+from .automation_presentation import summarise_automation
 from .automation_writer import (
     automation_state,
 )
@@ -39,9 +40,6 @@ from .const import (
 )
 from .learned import LearnedCreateError
 from .models import Behaviour, BehaviourStatus
-from .recording import (
-    summarise_automation,
-)
 from .subscriptions import is_valid_entity_id
 
 if TYPE_CHECKING:
