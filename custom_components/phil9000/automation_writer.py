@@ -15,12 +15,14 @@ loop.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from .const import DOMAIN
 from .yaml_store import atomic_yaml_dump
 
 if TYPE_CHECKING:
@@ -69,6 +71,24 @@ def _write_items(path: Path, items: list[dict[str, Any]]) -> None:
     atomic_yaml_dump(path, items)
 
 
+def _writer_lock(hass: HomeAssistant) -> asyncio.Lock:
+    """One read-modify-write lock per Home Assistant instance.
+
+    Every create/delete/rollback here reads automations.yaml, edits the
+    list and writes it back. Two concurrent writers (a panel Create racing
+    the nightly, or the hit-counter-free path racing a delete) interleave:
+    whoever READS last can WRITE first, silently losing the other's item.
+    Lives in hass.data so the lock belongs to (and dies with) its own
+    event loop — a module-level asyncio.Lock binds the first loop it sees,
+    and a lock outliving its loop is a test-harness footgun.
+    """
+    lock: asyncio.Lock | None = hass.data.get(f"{DOMAIN}_writer_lock")
+    if lock is None:
+        lock = asyncio.Lock()
+        hass.data[f"{DOMAIN}_writer_lock"] = lock
+    return lock
+
+
 def _remove_item_sync(path: Path, item_id: str) -> None:
     kept = [i for i in _read_items(path) if str(i.get("id")) != item_id]
     _write_items(path, kept)
@@ -107,13 +127,14 @@ async def async_set_automation(hass: HomeAssistant, item: dict[str, Any]) -> str
     item_id = str(item["id"])
     await async_validate_item(hass, item)
     path = _automations_path(hass)
-    items = [
-        i
-        for i in await hass.async_add_executor_job(_read_items, path)
-        if str(i.get("id")) != item_id
-    ]
-    items.append(item)
-    await hass.async_add_executor_job(_write_items, path, items)
+    async with _writer_lock(hass):
+        items = [
+            i
+            for i in await hass.async_add_executor_job(_read_items, path)
+            if str(i.get("id")) != item_id
+        ]
+        items.append(item)
+        await hass.async_add_executor_job(_write_items, path, items)
     try:
         await _async_reload(hass, item_id)
     except Exception as err:  # noqa: BLE001 — roll the file back, never leave a dead entry
@@ -123,7 +144,8 @@ async def async_set_automation(hass: HomeAssistant, item: dict[str, Any]) -> str
         # ReloadServiceHelper leaves its in-flight flag set when a reload handler
         # raises, so a retry would deadlock every later caller. HA's next full
         # reload simply will not see the item.
-        await hass.async_add_executor_job(_remove_item_sync, path, item_id)
+        async with _writer_lock(hass):
+            await hass.async_add_executor_job(_remove_item_sync, path, item_id)
         raise AutomationBuildError(
             f"Home Assistant could not reload the automation "
             f"({type(err).__name__}: {err}) — the item was rolled back"
@@ -135,8 +157,18 @@ async def async_set_automation(hass: HomeAssistant, item: dict[str, Any]) -> str
         # like): roll the item back out so automations.yaml never holds a dead
         # PHIL9000 entry, then reload again to drop any stale entity (safe here —
         # the previous reload completed, so the helper is not stuck).
-        await hass.async_add_executor_job(_remove_item_sync, path, item_id)
-        await _async_reload(hass, item_id)
+        async with _writer_lock(hass):
+            await hass.async_add_executor_job(_remove_item_sync, path, item_id)
+        try:
+            await _async_reload(hass, item_id)
+        except Exception:  # noqa: BLE001 — review #5 F6: the item IS rolled
+            # back; a reload that trips on the way to saying so must not
+            # replace AutomationBuildError with its own exception.
+            _LOGGER.warning(
+                "PHIL9000 rolled back automation %s but its cleanup reload failed",
+                item_id,
+                exc_info=True,
+            )
         raise AutomationBuildError(
             f"Home Assistant could not build the automation (entity "
             f"{'missing' if state is None else state.state}) — the item was "
@@ -152,11 +184,12 @@ async def async_delete_automation(hass: HomeAssistant, item_id: str) -> bool:
     is gone from automations.yaml either way.
     """
     path = _automations_path(hass)
-    items = await hass.async_add_executor_job(_read_items, path)
-    kept = [i for i in items if str(i.get("id")) != item_id]
-    if len(kept) == len(items):
-        return False
-    await hass.async_add_executor_job(_write_items, path, kept)
+    async with _writer_lock(hass):
+        items = await hass.async_add_executor_job(_read_items, path)
+        kept = [i for i in items if str(i.get("id")) != item_id]
+        if len(kept) == len(items):
+            return False
+        await hass.async_add_executor_job(_write_items, path, kept)
     await _async_reload(hass, item_id)
     return True
 

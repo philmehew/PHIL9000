@@ -11,6 +11,7 @@ and disappears live within the running HA.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -111,6 +112,55 @@ async def test_writer_creates_updates_and_deletes_live(live_automation_hass) -> 
     # HA's standard behaviour for deleted registry entities.
     state = hass.states.get(entity_id)
     assert state is None or state.state == "unavailable"
+
+
+async def test_concurrent_creates_cannot_lose_items(  # noqa: F821
+    live_automation_hass, monkeypatch
+) -> None:
+    """Review #5 F6: create/delete read automations.yaml, edit the list and
+    write it back. Two writers running concurrently interleaved — whoever
+    READ last could WRITE first, silently dropping the other's automation.
+    The file read-modify-write is now serialised per Home Assistant."""
+    import threading
+
+    from custom_components.phil9000 import automation_writer
+
+    hass = live_automation_hass
+    gate = threading.Event()
+    writes: list[list[str]] = []
+    real_write = automation_writer._write_items
+
+    def watched_write(path, items):  # noqa: ANN001, ANN202
+        writes.append([str(i.get("id")) for i in items])
+        if len(writes) == 1:
+            gate.wait(5)  # the first writer stalls between read and write
+        real_write(path, items)
+
+    monkeypatch.setattr(automation_writer, "_write_items", watched_write)
+
+    first, second = _item(alias="Race one"), _item(alias="Race two")
+    first["id"], second["id"] = "rec-race-one", "rec-race-two"
+    # release the stalled writer once it is mid-write
+    releaser = asyncio.create_task(_release_gate_when(writes, gate))
+    ids = await asyncio.gather(
+        asyncio.create_task(async_set_automation(hass, first)),
+        asyncio.create_task(async_set_automation(hass, second)),
+    )
+    await releaser
+    assert ids == ["rec-race-one", "rec-race-two"]
+    # Without the writer lock the stalled first write lands LAST, from a
+    # pre-second-create snapshot — "rec-race-two" silently vanishes.
+    assert await async_get_item(hass, "rec-race-one") is not None
+    assert await async_get_item(hass, "rec-race-two") is not None
+
+
+async def _release_gate_when(writes: list[list[str]], gate: Any) -> None:
+    for _ in range(200):
+        if len(writes) >= 1:
+            gate.set()
+            return
+        await asyncio.sleep(0.02)
+    gate.set()
 
 
 async def test_writer_refuses_configs_ha_rejects(live_automation_hass) -> None:  # noqa: F821
