@@ -30,7 +30,8 @@ from .analyser import (
     summarise_history,
 )
 from .automation_validate import (
-    automation_entities,
+    build_allowed_entities,
+    ha_service_exists,
     report_tolerates_placeholder,
     validate_native_automation,
 )
@@ -955,14 +956,15 @@ async def async_run_recording_pass(
                 "record an action (or add notes describing one) before asking for a proposal"
             )
 
-    allowed = set(runtime.observed_entities(hass))
     # The demonstration's own entities are always in the whitelist: they were
     # observed to record them (and the panel can propose right after a state
     # machine restart, before HA republishes every state).
-    allowed.update(item.entity_id for item in session.triggers)
-    allowed.update(item.entity_id for item in session.actions)
-    if anchor is not None:
-        allowed.update(automation_entities(anchor))
+    allowed = build_allowed_entities(
+        runtime.observed_entities(hass),
+        (item.entity_id for item in session.triggers),
+        (item.entity_id for item in session.actions),
+        config=anchor,
+    )
     prompt = (
         build_native_refine_prompt(anchor, message=str(message), allowed_entities=allowed)
         if anchor is not None
@@ -1001,7 +1003,7 @@ async def async_run_recording_pass(
             report = validate_native_automation(
                 config,
                 allowed_entities=allowed,
-                service_exists=lambda domain, service: hass.services.has_service(domain, service),
+                service_exists=ha_service_exists(hass),
             )
             for warning in report.warnings:
                 log_run(runtime, "info", f"Recording proposal: {warning}")
@@ -1183,7 +1185,7 @@ async def _draft_via_switch(
             return learned.build_behaviour_draft(
                 behaviour,
                 allowed_entities=allowed,
-                service_exists=lambda domain, service: hass.services.has_service(domain, service),
+                service_exists=ha_service_exists(hass),
             )
         except learned.LearnedCreateError as err:
             raise AuthoringError(str(err)) from err
@@ -1302,9 +1304,11 @@ async def async_run_native_refine(
     # Structural baseline, re-checked under the command lock at staging.
     seen = session.changes
 
-    allowed = set(runtime.observed_entities(hass))
-    allowed |= set(record.demo_dict.get("entities") or ())
-    allowed |= automation_entities(current)
+    allowed = build_allowed_entities(
+        runtime.observed_entities(hass),
+        record.demo_dict.get("entities") or (),
+        config=current,
+    )
 
     prompt = build_native_refine_prompt(current, message=message, allowed_entities=allowed)
     agent_id = entry.options.get(OPTION_AGENT_ID)
@@ -1328,7 +1332,7 @@ async def async_run_native_refine(
             report = validate_native_automation(
                 config,
                 allowed_entities=allowed,
-                service_exists=lambda domain, service: hass.services.has_service(domain, service),
+                service_exists=ha_service_exists(hass),
             )
             for warning in report.warnings:
                 log_run(runtime, "info", f"Refine: {warning}")

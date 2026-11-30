@@ -16,6 +16,7 @@ callable, so tests run without a running HA.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -213,6 +214,46 @@ def automation_entities(config: dict[str, Any]) -> set[str]:
 
     visit(config)
     return found
+
+
+def build_allowed_entities(
+    observed: Iterable[str],
+    *taught: Iterable[str],
+    config: dict[str, Any] | None = None,
+) -> set[str]:
+    """The ONE whitelist every proposal/create gate is checked against.
+
+    Observed household entities ∪ every taught source (the demonstration's
+    captures, a record's demo entities, a pattern's steps and action
+    targets) ∪ the entities ``config`` itself references (an anchor being
+    edited or a live item being revised — an edit is legitimate precisely
+    against what already exists).
+
+    Review #8 F6: this rule was hand-built at four sites (recording
+    propose, record_save, native refine, learned) and had already drifted
+    subtly between them. The gates differ only in WHICH taught sources they
+    pass, never in the rule. If a gate appears to need a different rule,
+    add a parameter here — do not fork this function.
+    """
+    allowed = set(observed)
+    for source in taught:
+        allowed |= set(source)
+    if config is not None:
+        allowed |= automation_entities(config)
+    return allowed
+
+
+def ha_service_exists(hass: Any) -> Any:  # Callable[[str, str], bool]
+    """The one adapter for the service-exists seam (review #8 F7).
+
+    ``validate_native_automation`` takes the question "does HA offer this
+    service" as a callable so tests run without a live HA; in production
+    every site must answer it with ``hass.services.has_service``. That
+    binding lives here — six call sites hand-rolled the same lambda and
+    one used the bare method, exactly the copy-paste drift rule #7 warns
+    about.
+    """
+    return hass.services.has_service
 
 
 def validate_native_automation(

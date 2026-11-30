@@ -21,7 +21,12 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from .analyser import behaviour_signature
-from .automation_validate import report_tolerates_placeholder, validate_native_automation
+from .automation_validate import (
+    build_allowed_entities,
+    ha_service_exists,
+    report_tolerates_placeholder,
+    validate_native_automation,
+)
 from .const import truncate_description, truncate_name
 from .models import Behaviour, BehaviourStatus, NativeAutomationRecord
 from .pattern_native import compile_behaviour
@@ -59,12 +64,15 @@ def allowed_entities_for(
     republished their states since a restart — plus the user-defined action
     targets, which are the user's doing rather than the model's. Every gate
     (nightly authoring, on-demand Propose, Create) must use this ONE set,
-    or a candidate authors fine nightly and then refuses at Create.
+    or a candidate authors fine nightly and then refuses at Create. The
+    union rule itself is build_allowed_entities (review #8 F6): every other
+    origin builds its whitelist through it the same way.
     """
-    allowed = set(runtime.observed_entities(hass))
-    allowed.update(step.entity_id for step in behaviour.steps)
-    allowed.update(action.entity_id for action in behaviour.actions if action.entity_id)
-    return allowed
+    return build_allowed_entities(
+        runtime.observed_entities(hass),
+        (step.entity_id for step in behaviour.steps),
+        (action.entity_id for action in behaviour.actions if action.entity_id),
+    )
 
 
 def build_behaviour_draft(
@@ -140,7 +148,7 @@ def _draft_for_create(
     return build_behaviour_draft(
         behaviour,
         allowed_entities=allowed,
-        service_exists=lambda domain, service: hass.services.has_service(domain, service),
+        service_exists=ha_service_exists(hass),
     )
 
 
@@ -216,7 +224,7 @@ async def async_create_from_behaviour(
     report = validate_native_automation(
         base,
         allowed_entities=allowed,
-        service_exists=lambda domain, service: hass.services.has_service(domain, service),
+        service_exists=ha_service_exists(hass),
     )
     if not report.ok:
         raise LearnedCreateError(

@@ -14,7 +14,7 @@ from . import analysis
 from .activity import DEFAULT_LIMIT, merge_event_history
 from .analyser import DEFAULT_LOOKBACK_DAYS
 from .authoring import AUTHORED_FALLBACK
-from .automation_validate import automation_entities
+from .automation_validate import build_allowed_entities, ha_service_exists
 from .automation_writer import (
     automation_state,
 )
@@ -856,11 +856,11 @@ def async_setup(hass: HomeAssistant) -> None:
             if user_name:
                 name = user_name
 
-            allowed = set(runtime.observed_entities(hass))
-            for capture in session.triggers:
-                allowed.add(capture.entity_id)
-            for capture in session.actions:
-                allowed.add(capture.entity_id)
+            allowed = build_allowed_entities(
+                runtime.observed_entities(hass),
+                (capture.entity_id for capture in session.triggers),
+                (capture.entity_id for capture in session.actions),
+            )
             existing = (
                 None
                 if msg["direct"]
@@ -887,13 +887,15 @@ def async_setup(hass: HomeAssistant) -> None:
                 # once already, so they stay legitimate even though the demo
                 # session that created them is long spent.
                 current = await async_get_item(hass, automation_id)
-                if current is not None:
-                    allowed |= automation_entities(current)
-                allowed |= set(existing.demo_dict.get("entities") or ())
+                allowed = build_allowed_entities(
+                    allowed,
+                    existing.demo_dict.get("entities") or (),
+                    config=current,
+                )
             report = validate_native_automation(
                 config,
                 allowed_entities=allowed,
-                service_exists=hass.services.has_service,
+                service_exists=ha_service_exists(hass),
             )
             if not report.ok:
                 connection.send_error(

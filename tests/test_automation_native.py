@@ -19,6 +19,7 @@ from homeassistant.setup import async_setup_component
 
 from custom_components.phil9000.automation_validate import (
     NativeValidation,
+    build_allowed_entities,
     report_tolerates_placeholder,
     validate_native_automation,
 )
@@ -402,6 +403,33 @@ def test_validator_keeps_explicit_restart_and_single_trigger_single() -> None:
         service_exists=lambda d, s: (d, s) == ("light", "turn_on"),
     )
     assert lone.ok and lone.config["mode"] == "single"
+
+
+def test_build_allowed_entities_unions_observed_taught_and_config() -> None:
+    """Review #8 F6: ONE rule, four origins. Observed ∪ taught sources ∪
+    config entities; a generator source is consumed, an empty source adds
+    nothing, and config=None contributes nothing."""
+    config = {
+        "triggers": [{"platform": "state", "entity_id": "binary_sensor.office_presence"}],
+        "actions": [{"action": "switch.turn_on", "target": {"entity_id": "switch.desk"}}],
+    }
+    allowed = build_allowed_entities(
+        ["light.kitchen"],
+        (entity for entity in ["sensor.demo_once"]),
+        ["binary_sensor.kitchen_presence"],
+        (),
+        config=config,
+    )
+    assert allowed == {
+        "light.kitchen",
+        "sensor.demo_once",
+        "binary_sensor.kitchen_presence",
+        "binary_sensor.office_presence",
+        "switch.desk",
+    }
+    # config=None is the create gate's shape: the config being validated is
+    # NEVER trusted into the whitelist (that would defeat the gate).
+    assert build_allowed_entities(["a.b"], ["c.d"]) == {"a.b", "c.d"}
 
 
 def test_validator_refuses_hallucinated_entities() -> None:
