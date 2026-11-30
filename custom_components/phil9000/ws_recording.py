@@ -268,9 +268,7 @@ def async_register(hass: HomeAssistant) -> None:
                 name = user_name
 
             allowed = build_allowed_entities(
-                runtime.observed_entities(hass),
-                (capture.entity_id for capture in session.triggers),
-                (capture.entity_id for capture in session.actions),
+                runtime.observed_entities(hass), session.taught_entities
             )
             existing = (
                 None

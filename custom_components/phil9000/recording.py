@@ -164,6 +164,18 @@ class RecordingSession:
     # not bump.
     changes: int = 0
 
+    @property
+    def taught_entities(self) -> tuple[str, ...]:
+        """Every entity the demonstration taught, triggers then actions.
+
+        The one extraction the two recording gates (Propose pass, Create
+        gate) used to spell out separately (refactor 3.6); the whitelist
+        rule itself stays in build_allowed_entities.
+        """
+        return tuple(item.entity_id for item in self.triggers) + tuple(
+            item.entity_id for item in self.actions
+        )
+
     def touch(self) -> None:
         """Record that the session changed (invalidates in-flight passes)."""
         self.changes += 1

@@ -507,10 +507,7 @@ async def async_run_recording_pass(
     # observed to record them (and the panel can propose right after a state
     # machine restart, before HA republishes every state).
     allowed = build_allowed_entities(
-        runtime.observed_entities(hass),
-        (item.entity_id for item in session.triggers),
-        (item.entity_id for item in session.actions),
-        config=anchor,
+        runtime.observed_entities(hass), session.taught_entities, config=anchor
     )
     prompt = (
         build_native_refine_prompt(anchor, message=str(message), allowed_entities=allowed)
