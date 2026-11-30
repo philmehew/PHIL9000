@@ -340,9 +340,10 @@ async def _async_analysis_pass(
     # misconfiguration, so fail the run with the evidence instead.
     if not reply.strip():
         raise AnalysisUnavailableError(
-            "conversation agent returned an empty reply — check the agent's "
-            "model and max-tokens settings (a reasoning model can spend its "
-            "whole output budget on hidden thinking and leave no content)"
+            "conversation agent returned an empty reply — "
+            + AGENT_TUNING_HINT
+            + " (a reasoning model can spend its whole output budget on "
+            "hidden thinking and leave no content)"
         )
     if extract_reply_json(reply) is None:
         head = _reply_head(reply)
