@@ -1,0 +1,295 @@
+"""Device-trigger presses into the ingest pipeline (split from test_integration).
+
+MQTT/Z2M remotes without event entities: the attached-trigger watch, the
+unload-window guard and the press-is-not-an-action rule. Feed/subscription
+and teardown regressions live in the sibling files (refactor 2.5).
+
+These use pytest-homeassistant-custom-component (dev-only).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+
+import pytest
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+
+from custom_components.phil9000.const import (
+    CONF_ENTITIES,
+    DOMAIN,
+)
+from tests.helpers import (
+    setup_entry,
+)
+
+
+@pytest.fixture(autouse=True)
+def auto_enable_custom(enable_custom_integrations):  # noqa: ANN001, ARG001
+    """Enable custom_components loading for every test in this module."""
+
+
+# -- legacy device-trigger presses (MQTT/Z2M remotes without event entities) --
+
+
+async def _make_remote(hass: HomeAssistant) -> str:
+    """A device of a not-loaded integration, named like the real thing."""
+    from homeassistant.helpers import device_registry as dr
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    mqtt_entry = MockConfigEntry(domain="mqtt", entry_id="mqtt_entry")
+    mqtt_entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    device = registry.async_get_or_create(
+        config_entry_id="mqtt_entry", identifiers={("mqtt", "remote1")}
+    )
+    registry.async_update_device(device.id, name_by_user="Front Room Remote")
+    return device.id
+
+
+async def test_legacy_trigger_presses_reach_the_pipeline(hass: HomeAssistant, monkeypatch) -> None:
+    """The attach-at-startup path: a fired trigger lands in ring, feed, engine."""
+    import custom_components.phil9000.device_triggers as press_watcher
+
+    device_id = await _make_remote(hass)
+    attached: dict = {}
+
+    async def fake_get(hass_, automation_type, device_ids=None):  # noqa: ANN001, ARG001
+        return {
+            device_id: [
+                {
+                    "platform": "device",
+                    "domain": "mqtt",
+                    "device_id": device_id,
+                    "type": "action",
+                    "subtype": "toggle",
+                }
+            ]
+        }
+
+    async def fake_attach(hass_, config, action, trigger_info):  # noqa: ANN001, ARG001
+        attached["fire"] = action
+        return lambda: attached.pop("fire", None)
+
+    monkeypatch.setattr(press_watcher.device_automation, "async_get_device_automations", fake_get)
+    monkeypatch.setattr(press_watcher.device_trigger_platform, "async_attach_trigger", fake_attach)
+
+    await setup_entry(hass, data={CONF_ENTITIES: ["event"]})
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.event_rows.clear()  # the phpc config dir is shared between tests
+
+    assert "fire" in attached, "the remote's action trigger should have been attached"
+    feed: list[dict] = []
+    runtime.activity_subscribers.append(feed.append)
+
+    await attached["fire"]()
+    await hass.async_block_till_done()
+
+    assert [r["entity_id"] for r in runtime.event_rows] == ["event.front_room_remote_action"]
+    assert feed[0]["new_state"] == "toggle"
+    assert feed[0]["event"] is True
+
+
+async def test_device_trigger_press_dropped_during_the_unload_window(
+    hass: HomeAssistant,
+) -> None:
+    """Review #8 F1: the device-trigger press path missed the stopped guard
+    its two bus siblings have — a press arriving after async_unload_entry
+    set the flag re-captured into the popped runtime and re-armed the
+    event-save debounce against it."""
+    from custom_components.phil9000 import _handle_trigger_press
+
+    await setup_entry(hass, data={CONF_ENTITIES: ["event"]})
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.event_rows.clear()  # the phpc config dir is shared between tests
+
+    # Positive control: while the runtime is live, the press lands.
+    await _handle_trigger_press(hass, runtime, "event.front_room_remote_action", "toggle")
+    assert len(runtime.event_rows) == 1
+
+    runtime.stopped = True  # what async_unload_entry does before anything else
+    await _handle_trigger_press(hass, runtime, "event.front_room_remote_action", "hold")
+    assert len(runtime.event_rows) == 1  # dropped: no capture into the popped runtime
+
+
+async def test_press_watch_rescan_cannot_reattach_after_stop(
+    hass: HomeAssistant, monkeypatch
+) -> None:
+    """Review #8 F1: _rescan scheduled _attach through an untracked task, so
+    a rescan armed before unload could re-attach triggers AFTER stop() had
+    detached — leaving live press listeners on a torn-down runtime."""
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    import custom_components.phil9000.device_triggers as press_watcher
+
+    gate = asyncio.Event()
+    log: list[str] = []
+
+    async def fake_attach(hass_, on_press):  # noqa: ANN001, ARG001
+        number = 1 + sum(1 for entry_name in log if entry_name.startswith("attach"))
+        if number == 2:
+            await gate.wait()  # this scan is still mid-await when stop() runs
+        log.append(f"attach{number}")
+        return lambda: log.append(f"detach{number}")
+
+    async def on_press(entity_id: str, event_type: str) -> None:  # noqa: ARG001
+        return None
+
+    monkeypatch.setattr(press_watcher, "async_attach_presses", fake_attach)
+
+    stop = await press_watcher.async_start_press_watch(hass, on_press)
+    assert log == ["attach1"]
+
+    # Arm the debounced rescan and let its untracked task start and block.
+    hass.bus.async_fire("device_registry_updated")
+    await hass.async_block_till_done()
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=30))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    stop()  # the unload path: detaches everything attached so far
+    assert log == ["attach1", "detach1"]
+
+    gate.set()  # the in-flight scan finishes — it must undo itself
+    await hass.async_block_till_done()
+    assert log == ["attach1", "detach1", "attach2", "detach2"]
+
+
+async def test_trigger_presses_skipped_for_native_event_devices(
+    hass: HomeAssistant, monkeypatch
+) -> None:
+    """A device with real event entities is owned by the bus listener."""
+
+    import custom_components.phil9000.device_triggers as press_watcher
+
+    device_id = await _make_remote(hass)
+    er.async_get(hass).async_get_or_create(
+        "event",
+        "mqtt",
+        "unique_action_1",
+        device_id=device_id,
+        suggested_object_id="front_room_remote_action",
+    )
+
+    async def fake_get(hass_, automation_type, device_ids=None):  # noqa: ANN001, ARG001
+        return {
+            device_id: [
+                {
+                    "platform": "device",
+                    "domain": "mqtt",
+                    "device_id": device_id,
+                    "type": "action",
+                    "subtype": "toggle",
+                }
+            ]
+        }
+
+    attach_calls: list = []
+
+    async def fake_attach(hass_, config, action, trigger_info):  # noqa: ANN001, ARG001
+        attach_calls.append(config)
+        return lambda: None
+
+    monkeypatch.setattr(press_watcher.device_automation, "async_get_device_automations", fake_get)
+    monkeypatch.setattr(press_watcher.device_trigger_platform, "async_attach_trigger", fake_attach)
+
+    await setup_entry(hass, data={CONF_ENTITIES: ["event"]})
+    assert attach_calls == []
+
+
+async def test_state_triggers_are_never_attached(hass: HomeAssistant, monkeypatch) -> None:
+    """turned_on/changed_states triggers would duplicate plain state changes."""
+    import custom_components.phil9000.device_triggers as press_watcher
+
+    device_id = await _make_remote(hass)
+
+    async def fake_get(hass_, automation_type, device_ids=None):  # noqa: ANN001, ARG001
+        return {
+            device_id: [
+                {
+                    "platform": "device",
+                    "domain": "mqtt",
+                    "device_id": device_id,
+                    "type": "changed_states",
+                    "subtype": "",
+                },
+                {
+                    # HA core's button domain: one per button.* entity,
+                    # fires on state restore — must never attach (v0.10.0
+                    # regression: 213 "buttons" and a startup press wave).
+                    "platform": "device",
+                    "domain": "button",
+                    "device_id": device_id,
+                    "entity_id": "button.front_room_remote_identify",
+                    "type": "pressed",
+                },
+                {
+                    "platform": "device",
+                    "domain": "mqtt",
+                    "device_id": device_id,
+                    "type": "action",
+                    "subtype": "press_middle",
+                },
+            ]
+        }
+
+    attached: list = []
+
+    async def fake_attach(hass_, config, action, trigger_info):  # noqa: ANN001, ARG001
+        attached.append(config)
+        return lambda: None
+
+    monkeypatch.setattr(press_watcher.device_automation, "async_get_device_automations", fake_get)
+    monkeypatch.setattr(press_watcher.device_trigger_platform, "async_attach_trigger", fake_attach)
+
+    await setup_entry(hass, data={CONF_ENTITIES: ["event"]})
+    assert [c["type"] for c in attached] == ["action"]
+
+
+async def test_press_is_not_a_demonstrated_action(hass: HomeAssistant, monkeypatch) -> None:
+    """Armed for actions, a button firing must not pollute the capture list."""
+    import custom_components.phil9000.device_triggers as press_watcher
+
+    device_id = await _make_remote(hass)
+    attached: dict = {}
+
+    async def fake_get(hass_, automation_type, device_ids=None):  # noqa: ANN001, ARG001
+        return {
+            device_id: [
+                {
+                    "platform": "device",
+                    "domain": "mqtt",
+                    "device_id": device_id,
+                    "type": "action",
+                    "subtype": "toggle",
+                }
+            ]
+        }
+
+    async def fake_attach(hass_, config, action, trigger_info):  # noqa: ANN001, ARG001
+        attached["fire"] = action
+        return lambda: None
+
+    monkeypatch.setattr(press_watcher.device_automation, "async_get_device_automations", fake_get)
+    monkeypatch.setattr(press_watcher.device_trigger_platform, "async_attach_trigger", fake_attach)
+
+    await setup_entry(hass, data={CONF_ENTITIES: ["event"]})
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+
+    # Trigger mode: the press belongs (this is the v0.9/v0.10 feature).
+    runtime.recording.set_mode("trigger")
+    await attached["fire"]()
+    await hass.async_block_till_done()
+    assert [i.entity_id for i in runtime.recording.triggers] == ["event.front_room_remote_action"]
+
+    # Action mode: a press is not something the automation could replay.
+    runtime.recording.set_mode("action")
+    await attached["fire"]()
+    await hass.async_block_till_done()
+    assert runtime.recording.actions == []
