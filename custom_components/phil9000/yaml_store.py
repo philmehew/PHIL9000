@@ -47,6 +47,35 @@ def atomic_yaml_dump(path: Path, payload: Any) -> None:
         raise
 
 
+def _lenient_yaml_mapping(path: Path, label: str) -> dict[str, Any] | None:
+    """Parse a lenient store file: any damage reads as None, never a raise.
+
+    "Damage" is unreadable, unparseable, AND a hand-edited non-mapping root
+    — a bare list of rows is the classic hand edit. Review #5 F5: the old
+    (OSError, yaml.YAMLError) catch let ``raw.get`` raise AttributeError on
+    a list root, and a value-less ``events:`` key made the row filter raise
+    TypeError — both escaped and sank setup, breaking the promise these
+    stores make (a damaged file is an empty store, never a setup failure).
+    """
+    if not path.exists():
+        return None
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            raw: Any = yaml.safe_load(fh) or {}
+    except (OSError, yaml.YAMLError):
+        _LOGGER.warning("PHIL9000 ignoring unreadable %s %s", label, path)
+        return None
+    if not isinstance(raw, dict):
+        _LOGGER.warning(
+            "PHIL9000 ignoring damaged %s %s: root is a %s, not a mapping",
+            label,
+            path,
+            type(raw).__name__,
+        )
+        return None
+    return raw
+
+
 class BehaviourStore:
     """Loads and saves a list of Behaviours from a single YAML file."""
 
@@ -60,6 +89,8 @@ class BehaviourStore:
             return []
         with self.path.open("r", encoding="utf-8") as fh:
             raw: Any = yaml.safe_load(fh) or {}
+        if not isinstance(raw, dict):
+            raise ValueError(f"root must be a mapping, got {type(raw).__name__}")
         entries = raw.get("behaviours", [])
         behaviours: list[Behaviour] = []
         seen_ids: set[str] = set()
@@ -99,13 +130,8 @@ class RecordingStore:
         self.path = Path(path)
 
     def load(self) -> RecordingSession:
-        if not self.path.exists():
-            return RecordingSession()
-        try:
-            with self.path.open("r", encoding="utf-8") as fh:
-                raw: Any = yaml.safe_load(fh) or {}
-        except (OSError, yaml.YAMLError):
-            _LOGGER.warning("PHIL9000 ignoring unreadable recording file %s", self.path)
+        raw = _lenient_yaml_mapping(self.path, "recording file")
+        if raw is None:
             return RecordingSession()
         recording = raw.get("recording")
         return RecordingSession.from_dict(recording if isinstance(recording, dict) else {})
@@ -126,16 +152,13 @@ class EventRingStore:
         self.path = Path(path)
 
     def load(self) -> list[dict[str, Any]]:
-        if not self.path.exists():
+        raw = _lenient_yaml_mapping(self.path, "events ring")
+        if raw is None:
             return []
-        try:
-            with self.path.open("r", encoding="utf-8") as fh:
-                raw: Any = yaml.safe_load(fh) or {}
-            events = raw.get("events", [])
-            return [e for e in events if isinstance(e, dict) and e.get("at") and e.get("entity_id")]
-        except (OSError, yaml.YAMLError):
-            _LOGGER.warning("PHIL9000 ignoring unreadable events ring %s", self.path)
+        events = raw.get("events")
+        if not isinstance(events, list):  # missing, or a value-less "events:"
             return []
+        return [e for e in events if isinstance(e, dict) and e.get("at") and e.get("entity_id")]
 
     def save(self, rows: list[dict[str, Any]]) -> None:
         payload = {"version": _SCHEMA_VERSION, "events": rows}
@@ -153,16 +176,13 @@ class AnalysisLogStore:
         self.path = Path(path)
 
     def load(self) -> list[dict[str, Any]]:
-        if not self.path.exists():
+        raw = _lenient_yaml_mapping(self.path, "analysis log")
+        if raw is None:
             return []
-        try:
-            with self.path.open("r", encoding="utf-8") as fh:
-                raw: Any = yaml.safe_load(fh) or {}
-            entries = raw.get("runs", [])
-            return [e for e in entries if isinstance(e, dict) and e.get("at")]
-        except (OSError, yaml.YAMLError):
-            _LOGGER.warning("PHIL9000 ignoring unreadable analysis log %s", self.path)
+        entries = raw.get("runs")
+        if not isinstance(entries, list):  # missing, or a value-less "runs:"
             return []
+        return [e for e in entries if isinstance(e, dict) and e.get("at")]
 
     def save(self, entries: list[dict[str, Any]]) -> None:
         atomic_yaml_dump(self.path, {"runs": entries})
@@ -184,6 +204,8 @@ class NativeAutomationStore:
             return []
         with self.path.open("r", encoding="utf-8") as fh:
             raw: Any = yaml.safe_load(fh) or {}
+        if not isinstance(raw, dict):
+            raise ValueError(f"root must be a mapping, got {type(raw).__name__}")
         entries = raw.get("automations", [])
         records: list[NativeAutomationRecord] = []
         seen_ids: set[str] = set()

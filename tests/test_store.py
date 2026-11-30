@@ -14,7 +14,13 @@ from custom_components.phil9000.models import (
     PatternEvidence,
 )
 from custom_components.phil9000.seed import end_of_work_day
-from custom_components.phil9000.yaml_store import AnalysisLogStore, BehaviourStore
+from custom_components.phil9000.yaml_store import (
+    AnalysisLogStore,
+    BehaviourStore,
+    EventRingStore,
+    NativeAutomationStore,
+    RecordingStore,
+)
 
 
 def make_behaviour() -> Behaviour:
@@ -174,6 +180,44 @@ class TestYamlStore:
         path.write_text("version: 1\nbehaviours:\n  - name: no id\n", encoding="utf-8")
         with pytest.raises(KeyError):
             BehaviourStore(path).load()
+
+
+class TestHandEditedRoots:
+    """Review #5 F5: the lenient stores promised "a damaged file is an empty
+    store, never a setup failure", but only YAML syntax errors were caught:
+    a hand-edited non-mapping root (a bare list of rows is the classic) made
+    raw.get raise AttributeError, and a value-less "events:"/"runs:" key made
+    the row filter raise TypeError — both escaped and sank setup."""
+
+    def test_list_root_reads_as_empty_not_a_crash(self, tmp_path: Path) -> None:
+        from custom_components.phil9000.recording import RecordingSession
+
+        path = tmp_path / "rows.yaml"
+        path.write_text("- at: x\n  entity_id: light.y\n", encoding="utf-8")
+        assert EventRingStore(path).load() == []
+        assert AnalysisLogStore(path).load() == []
+        assert RecordingStore(path).load() == RecordingSession()
+
+    def test_valueless_list_keys_read_as_empty(self, tmp_path: Path) -> None:
+        events = tmp_path / "events.yaml"
+        events.write_text("version: 1\nevents:\n", encoding="utf-8")  # null, not []
+        assert EventRingStore(events).load() == []
+        runs = tmp_path / "analysis_log.yaml"
+        runs.write_text("runs:\n", encoding="utf-8")
+        assert AnalysisLogStore(runs).load() == []
+
+    def test_strict_stores_report_root_damage_loudly(self, tmp_path: Path) -> None:
+        # Behaviours and the native registry never start "empty" over damage
+        # (the next save would eat the file) — but they must SAY so: a
+        # ValueError about the root, not a raw AttributeError from raw.get.
+        path = tmp_path / "behaviours.yaml"
+        path.write_text("- id: x\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="root must be a mapping"):
+            BehaviourStore(path).load()
+        native = tmp_path / "native.yaml"
+        native.write_text("- id: x\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="root must be a mapping"):
+            NativeAutomationStore(native).load()
 
 
 class TestAnalysisLogStore:

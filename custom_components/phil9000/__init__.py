@@ -539,19 +539,44 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     recording_store = RecordingStore(hass.config.path(CONFIG_DIR, RECORDING_FILE))
     event_store = EventRingStore(hass.config.path(CONFIG_DIR, EVENT_RING_FILE))
     native_store = NativeAutomationStore(hass.config.path(CONFIG_DIR, NATIVE_AUTOMATIONS_FILE))
+    # The four persisted buffers load in parallel, one executor job each.
+    # The lenient three cannot raise; a damaged native registry is the same
+    # loud ConfigEntryNotReady (retry, never start "empty" over the file)
+    # as damaged behaviours.yaml above — previously a bad root there raised
+    # raw AttributeError out of this constructor.
+    try:
+        (
+            analysis_log_rows,
+            recording_session,
+            event_rows,
+            native_rows,
+        ) = await asyncio.gather(
+            hass.async_add_executor_job(analysis_log_store.load),
+            hass.async_add_executor_job(recording_store.load),
+            hass.async_add_executor_job(event_store.load),
+            hass.async_add_executor_job(native_store.load),
+        )
+    except Exception as err:
+        _LOGGER.exception(
+            "PHIL9000 could not load %s — fix or restore the file, then retry",
+            native_store.path,
+        )
+        raise ConfigEntryNotReady(
+            f"{native_store.path} is invalid: {type(err).__name__}: {err}"
+        ) from err
     runtime = Phil9000Runtime(
         engine=engine,
         store=store,
         subscriptions=subscriptions,
         is_noise=is_noise,
         options_snapshot=dict(entry.options),
-        analysis_log=await hass.async_add_executor_job(analysis_log_store.load),
+        analysis_log=analysis_log_rows,
         analysis_log_store=analysis_log_store,
-        recording=await hass.async_add_executor_job(recording_store.load),
+        recording=recording_session,
         recording_store=recording_store,
-        event_rows=await hass.async_add_executor_job(event_store.load),
+        event_rows=event_rows,
         event_store=event_store,
-        native_automations=await hass.async_add_executor_job(native_store.load),
+        native_automations=native_rows,
         native_store=native_store,
     )
     hass.data[DOMAIN][entry.entry_id] = runtime
