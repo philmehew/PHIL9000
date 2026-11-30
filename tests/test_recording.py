@@ -195,6 +195,40 @@ def test_conversation_capped() -> None:
     assert monkeypatch_marker.conversation[0]["role"] == "assistant"
 
 
+def test_holds_work_is_idle_or_exactly_the_current_proposal() -> None:
+    """F5 regression: both refine passes share one guard. Idle is refineable,
+    so is a session whose only content is THIS item's parked proposal
+    (re-refine); anything else is work the user must create or discard."""
+    session = RecordingSession()
+    assert session.holds_work("nat-1") is False
+
+    session.proposal = {"native": True, "automation_id": "nat-1"}
+    session.proposal_id = "nat-1"
+    assert session.holds_work("nat-1") is False  # re-refine of the same item
+    assert session.holds_work("nat-2") is True  # someone else's parked revision
+
+    # A restored legacy native proposal may carry its id only inside the dict.
+    session.proposal_id = None
+    assert session.holds_work("nat-1") is False
+    assert session.holds_work("nat-2") is True
+
+    # Unsaved capture work outranks even a matching proposal — and the old
+    # native check's dead trailing clause (a non-native proposal holding work
+    # regardless of id) is gone: same-id parking stays refineable.
+    session.proposal_id = "nat-1"
+    session.set_mode("trigger")
+    assert session.holds_work("nat-1") is True
+    session.set_mode(None)
+    session.capture("trigger", MOTION, "off", "on", datetime(2026, 11, 25, 18, 0, tzinfo=UTC))
+    assert session.holds_work("nat-1") is True
+    session.triggers.clear()
+    session.notes = "dim them"
+    assert session.holds_work("nat-1") is True
+    session.notes = ""
+    session.add_turn("user", "and quieter")
+    assert session.holds_work("nat-1") is True
+
+
 def test_round_trip_preserves_the_session() -> None:
     session = _session()
     session.proposal = {"name": "Work starts", "steps": [], "actions": []}

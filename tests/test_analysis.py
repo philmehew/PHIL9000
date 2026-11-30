@@ -1357,3 +1357,108 @@ async def test_author_learned_model_refusal_falls_back_loudly(hass: HomeAssistan
     assert OFFICE in result["yaml"]  # the deterministic compile, on the real trigger
     messages = [e["message"] for e in runtime.analysis_log]
     assert any("refused" in m and "pattern directly" in m for m in messages)
+
+
+async def test_author_learned_tolerated_draft_is_the_normalised_config(
+    hass: HomeAssistant,
+) -> None:
+    """F1 regression: when the only refusal is the absent placeholder
+    notification service, the tolerated draft must be the validator's
+    NORMALISED config — not the model's raw YAML, whose own id/alias would
+    survive into the draft (and override PHIL9000's in any commit built as
+    {"id":…, "alias":…, **config}) and whose un-fixed mode/weekdays would
+    preview something Create will not write."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.llm_available = True
+    # The one tolerated defect: no placeholder notification service.
+    hass.services.async_remove("persistent_notification", "create")
+    behaviour = _learned_candidate()
+    runtime.engine.add_behaviour(behaviour)
+
+    model_yaml = (
+        "id: model-picked-id\nalias: Model picked alias\nmode: single\n"
+        "triggers:\n  - platform: state\n    entity_id: " + OFFICE + '\n    to: "off"\n'
+        "  - platform: state\n    entity_id: " + KITCHEN + '\n    to: "on"\n'
+        "actions:\n  - action: persistent_notification.create\n    data:\n      message: hi\n"
+    )
+    result = await analysis.async_author_learned(
+        hass, entry, runtime, behaviour, agent_call=FakeAgent(model_yaml)
+    )
+    assert result["authored_by"] == "llm"
+    draft = behaviour.draft
+    assert draft is not None
+    assert "id" not in draft and "alias" not in draft  # PHIL9000's to set at Create
+    assert draft["mode"] == "queued"  # two triggers — the validator's fix
+
+
+class _FlakyAgent:
+    """Answers once, then the transport dies — every retry site must wrap it
+    into the shared friendly AnalysisUnavailableError (the websocket
+    handlers only catch that one; a raw error reaches the panel as an opaque
+    "Unknown error")."""
+
+    def __init__(self, first: str) -> None:
+        self.first = first
+        self.calls = 0
+
+    async def __call__(self, hass, agent_id, prompt):  # noqa: ANN001
+        self.calls += 1
+        if self.calls == 1:
+            return self.first
+        raise RuntimeError("connection reset")
+
+
+async def test_recording_refusal_retry_wraps_a_transport_failure(
+    hass: HomeAssistant,
+) -> None:
+    """F2 regression: the recording pass's refusal-repair retry must go
+    through _ask_agent like every other call."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+    capture_calls(hass, "switch", "turn_on")
+    at = datetime(2026, 11, 25, 18, 0, tzinfo=UTC)
+    runtime.recording.set_mode("trigger")
+    runtime.recording.capture("trigger", OFFICE, "off", "on", at)
+    runtime.recording.set_mode("action")
+    runtime.recording.capture("action", "switch.desk", "off", "on", at)
+
+    refused = NATIVE_YAML.replace(OFFICE, "light.halll")  # never demonstrated
+    agent = _FlakyAgent(refused)
+    with pytest.raises(AnalysisUnavailableError, match="agent call failed: connection reset"):
+        await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
+    assert agent.calls == 2
+
+
+async def test_native_refine_yaml_retry_wraps_a_transport_failure(
+    hass: HomeAssistant, monkeypatch
+) -> None:
+    """F2 regression for the shared _automation_yaml_reply retry: a transport
+    failure on the re-ask reads the same as everywhere else."""
+    import custom_components.phil9000.automation_writer as writer
+    from custom_components.phil9000.analysis import async_run_native_refine
+
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+    runtime.analysis_log.clear()
+    await runtime.async_upsert_native(
+        hass,
+        NativeAutomationRecord(
+            id="nat-refine2", name="TV pause light", source="recorded", demo={"entities": [OFFICE]}
+        ),
+    )
+
+    async def _fake_get_item(_hass: object, item_id: str) -> dict:
+        return {"id": item_id, "triggers": [], "actions": []}
+
+    monkeypatch.setattr(writer, "async_get_item", _fake_get_item)
+
+    agent = _FlakyAgent("prose again, no YAML anywhere")
+    with pytest.raises(AnalysisUnavailableError, match="agent call failed: connection reset"):
+        await async_run_native_refine(
+            hass, entry, runtime, "nat-refine2", "make it dimmer", agent_call=agent
+        )
+    assert agent.calls == 2
+    assert runtime.analysis_running is False

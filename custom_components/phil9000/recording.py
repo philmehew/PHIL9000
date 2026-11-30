@@ -225,6 +225,27 @@ class RecordingSession:
             or self.started_at
         )
 
+    def holds_work(self, current_id: str | None = None) -> bool:
+        """True unless the session is idle or holds only ``current_id``'s proposal.
+
+        Both refine passes stage onto the session, so they must refuse while
+        it holds unsaved captures or a proposal for *something else* — Create
+        or Discard first. A session whose only content is the proposal for
+        ``current_id`` is exactly a re-refine and is allowed. One method
+        guards both passes so their rules cannot drift apart.
+        """
+        if self.mode is not None or self.triggers or self.actions:
+            return True
+        if self.notes.strip() or self.conversation:
+            return True
+        if self.proposal is None:
+            return False
+        proposal_id = self.proposal_id
+        if proposal_id is None and isinstance(self.proposal, dict):
+            # A staged native revision carries its id inside the proposal.
+            proposal_id = self.proposal.get("automation_id")
+        return proposal_id != current_id
+
     # -- serialisation ------------------------------------------------------
 
     def to_dict(self) -> dict[str, Any]:

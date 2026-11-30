@@ -7,8 +7,8 @@ Status: **learned patterns are native automations** — the nightly analysis pro
 candidate patterns, and confirming one (or teaching one by demonstration) compiles
 or writes a real Home Assistant automation: Home Assistant runs it, with traces, an
 enable switch and a hit counter in PHIL9000's panel. Detection by the bundled engine
-retired in v0.17.0 — see `docs/native-automations-migration.md` for the architecture
-and `docs/learned-parity-phase-3-4.md` for how learned patterns reached parity.
+retired in v0.17.0 (the migration and design docs were kept during that work and are
+part of the git history from v0.17.0 and earlier).
 
 ## Layout
 
@@ -17,7 +17,7 @@ user's `config/`:
 
 - `custom_components/phil9000/` — the integration.
   - Pure core, **no Home Assistant imports** (guarded by `tests/test_purity.py`):
-    `models.py`, `detect.py`, `yaml_store.py`, `seed.py`, `const.py`.
+    `models.py`, `engine.py`, `yaml_store.py`, `seed.py`, `const.py`.
   - Thin HA adapter (HA imports are function-local): `__init__.py`, `config_flow.py`,
     `websocket_api.py`, `analysis.py` + `notifier.py` (recorder/agent plumbing for the
     analyser), `frontend/panel.js` (plain-JS sidebar panel), `manifest.json`,

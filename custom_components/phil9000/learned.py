@@ -81,7 +81,9 @@ def build_behaviour_draft(
         service_exists=service_exists,
     )
     if not report.ok and report_tolerates_placeholder(report):
-        return compiled.config
+        # The validator's normalised config, so the tolerated draft matches
+        # what the passing path (and the create gate) would produce.
+        return report.config
     if not report.ok:
         raise LearnedCreateError("; ".join(report.errors[:3]))
     return report.config
@@ -109,7 +111,7 @@ def _draft_for_create(
             "(or Build from what I have) to author one; Create appears once a "
             "draft exists"
         )
-    allowed = set(runtime.subscriptions.expand(hass.states.async_entity_ids(), runtime.is_noise))
+    allowed = set(runtime.observed_entities(hass))
     return build_behaviour_draft(
         behaviour,
         allowed_entities=allowed,
@@ -185,7 +187,7 @@ async def async_create_from_behaviour(
     ``recorded``, nightly candidates become ``learned``.
     """
     base = _draft_for_create(hass, runtime, behaviour)
-    allowed = set(runtime.subscriptions.expand(hass.states.async_entity_ids(), runtime.is_noise))
+    allowed = set(runtime.observed_entities(hass))
     # User-defined action targets are trusted (they are not the LLM's doing);
     # the pattern's own entities must still be observed.
     allowed.update(action.entity_id for action in behaviour.actions if action.entity_id)

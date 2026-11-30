@@ -4,8 +4,8 @@
 > architecture. The live runtime detection engine described here was retired in
 > v0.17.0 (the `phil9000_behaviour_detected` event with it); PHIL9000 now
 > realizes confirmed behaviours as **native Home Assistant automations**, so
-> Home Assistant runs them deterministically. See
-> `docs/unified-proposal-pipeline.md` for the current design.
+> Home Assistant runs them deterministically. The unified proposal-pipeline
+> design documents from that work are preserved in the git history.
 
 ## Goal of the MVP
 

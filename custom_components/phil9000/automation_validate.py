@@ -316,7 +316,18 @@ def _check_node(
             if not isinstance(entity, str):
                 continue
             entity = entity.strip()
-            if is_valid_entity_id(entity) and entity not in allowed_entities:
+            if not is_valid_entity_id(entity):
+                # A template-valued target ("{{ trigger.entity_id }}", a
+                # rendered input_text) names its entity only when Home
+                # Assistant renders it, so it could never be checked here.
+                # Refusing keeps the promise real: every target of a
+                # PHIL9000-authored automation is a literal entity that
+                # passed the demonstrated/observed whitelist.
+                report.errors.append(
+                    f"{path}: entity_id {entity!r} is not a literal entity id — "
+                    "templates are refused because their target cannot be checked"
+                )
+            elif entity not in allowed_entities:
                 report.errors.append(
                     f"{path}: {entity} was never demonstrated or observed — refusing it"
                 )

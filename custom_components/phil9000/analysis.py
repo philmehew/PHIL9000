@@ -132,7 +132,7 @@ async def _automation_yaml_reply(
             ),
             previous=reply,
         )
-        reply = await call(hass, agent_id, repair)
+        reply = await _ask_agent(call, hass, agent_id, repair)
         config = extract_automation_yaml(reply)
     if config is None:
         head = " ".join(reply.split())[:160]
@@ -200,15 +200,18 @@ async def _call_agent_with_json_repair(
     return second
 
 
-async def async_collect_history(
-    hass: HomeAssistant, entity_ids: list[str], days: int
-) -> dict[str, list[tuple[datetime, str]]]:
-    """State-change history per entity, read from HA's recorder.
+async def _fetch_significant_states(
+    hass: HomeAssistant, entity_ids: list[str], start: datetime, *, noun: str, verb: str
+) -> dict[str, Any]:
+    """One batched significant-state query, shared by analysis and the feed.
 
-    One recorder query for the whole entity list: whole-domain subscriptions
-    can mean hundreds of entities, and a query per entity meant hundreds of
-    database round-trips per analysis run. (``get_significant_states`` is the
-    batch API — ``state_changes_during_period`` takes a single entity id.)
+    ``get_significant_states`` is the batch API (``state_changes_during_period``
+    takes a single entity id): one query for the whole entity list, not one
+    per entity — whole-domain subscriptions can mean hundreds of entities and
+    hundreds of round-trips otherwise. Rows come back ascending (oldest
+    first) and attribute-only changes are excluded. ``noun``/``verb`` phrase
+    the user-facing errors for the caller ("history"/"analyse",
+    "activity"/"show").
     """
     from homeassistant.components.recorder import (  # function-local: purity guard
         history,
@@ -216,14 +219,13 @@ async def async_collect_history(
 
     if "recorder" not in hass.config.components:
         raise AnalysisUnavailableError(
-            "the recorder/history integration is not available, so PHIL9000 has "
-            "no history to analyse"
+            f"the recorder/history integration is not available, so PHIL9000 "
+            f"has no {noun} to {verb}"
         )
     if not entity_ids:
         return {}
-    start = datetime.now(UTC) - timedelta(days=days)
     try:
-        changes = await hass.async_add_executor_job(
+        return await hass.async_add_executor_job(
             history.get_significant_states,
             hass,
             start,
@@ -236,8 +238,22 @@ async def async_collect_history(
             True,  # no_attributes
         )
     except Exception as err:  # noqa: BLE001 — surface as a friendly error
-        _LOGGER.warning("Could not read history for the analysis", exc_info=True)
-        raise AnalysisUnavailableError(f"reading history failed: {err}") from err
+        _LOGGER.warning("Could not read %s for PHIL9000", noun, exc_info=True)
+        raise AnalysisUnavailableError(f"reading {noun} failed: {err}") from err
+
+
+async def async_collect_history(
+    hass: HomeAssistant, entity_ids: list[str], days: int
+) -> dict[str, list[tuple[datetime, str]]]:
+    """State-change history per entity, read from HA's recorder.
+
+    One recorder query for the whole entity list (see
+    :func:`_fetch_significant_states`).
+    """
+    start = datetime.now(UTC) - timedelta(days=days)
+    changes = await _fetch_significant_states(
+        hass, entity_ids, start, noun="history", verb="analyse"
+    )
     events_by_entity: dict[str, list[tuple[datetime, str]]] = {}
     for entity_id in entity_ids:
         # minimal_response/compressed_state_format are off: rows are States.
@@ -263,44 +279,17 @@ async def async_fetch_activity(
 ) -> list[dict[str, Any]]:
     """Newest real state changes on the observed entities (the panel feed).
 
-    Reads the recorder — HA's single central activity log — in one query,
-    marks attribute-only rows as non-changes, derives old_state from the
-    previous recorded state, and merges through dedupe_activity (newest
+    Reads the recorder — HA's single central activity log — in one query
+    (see :func:`_fetch_significant_states`), marks attribute-only rows as
+    non-changes, derives old_state from the previous recorded state, and
+    merges through dedupe_activity (newest
     first, capped). The window is a week but the cap usually binds first
     (with availability/no-change rows filtered, even busy homes rarely
     produce 1000 real changes faster than that); the query stays a single
     indexed read, and the cap bounds the websocket payload.
     """
-    from homeassistant.components.recorder import (  # function-local: purity guard
-        history,
-    )
-
-    if "recorder" not in hass.config.components:
-        raise AnalysisUnavailableError(
-            "the recorder/history integration is not available, so PHIL9000 has no activity to show"
-        )
-    if not entity_ids:
-        return []
     start = datetime.now(UTC) - timedelta(hours=ACTIVITY_LOOKBACK_HOURS)
-    try:
-        # get_significant_states: the batch API (a list of entity ids in one
-        # query). It returns rows ascending (oldest first) and excludes
-        # attribute-only changes by default.
-        changes = await hass.async_add_executor_job(
-            history.get_significant_states,
-            hass,
-            start,
-            None,
-            entity_ids,
-            None,  # filters
-            False,  # include_start_time_state
-            True,  # significant_changes_only (drops attribute-only rows)
-            False,  # minimal_response
-            True,  # no_attributes
-        )
-    except Exception as err:  # noqa: BLE001 — the panel must see the reason
-        _LOGGER.warning("Could not read activity for the feed", exc_info=True)
-        raise AnalysisUnavailableError(f"reading activity failed: {err}") from err
+    changes = await _fetch_significant_states(hass, entity_ids, start, noun="activity", verb="show")
     rows: list[dict[str, Any]] = []
     for entity_id in entity_ids:
         # minimal_response/compressed_state_format are off: rows are States.
@@ -614,7 +603,7 @@ def _analysis_whitelist(
     their entities (an entity muted after being learned, a candidate the
     model restates faithfully) stay updatable.
     """
-    allowed = set(_observed_entities(runtime, hass))
+    allowed = set(runtime.observed_entities(hass))
     allowed |= set(events_by_entity)
     for behaviour in existing:
         allowed |= {step.entity_id for step in behaviour.steps}
@@ -843,11 +832,6 @@ def _names(behaviours: list[Any]) -> str:
 # -- recording proposal (the Record flow's LLM step) --------------------------
 
 
-def _observed_entities(runtime: Phil9000Runtime, hass: HomeAssistant) -> set[str]:
-    """The concrete entities the household observes — the proposal whitelist."""
-    return set(runtime.subscriptions.expand(hass.states.async_entity_ids(), runtime.is_noise))
-
-
 async def async_run_recording_pass(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -901,7 +885,7 @@ async def async_run_recording_pass(
                 "record an action (or add notes describing one) before asking for a proposal"
             )
 
-    allowed = set(_observed_entities(runtime, hass))
+    allowed = set(runtime.observed_entities(hass))
     # The demonstration's own entities are always in the whitelist: they were
     # observed to record them (and the panel can propose right after a state
     # machine restart, before HA republishes every state).
@@ -956,7 +940,7 @@ async def async_run_recording_pass(
                 ),
                 previous=reply,
             )
-            reply = await call(hass, agent_id, repair)
+            reply = await _ask_agent(call, hass, agent_id, repair)
             retried = extract_automation_yaml(reply)
             if retried is None:
                 head = " ".join(reply.split())[:160]
@@ -1049,12 +1033,15 @@ async def _author_pattern_yaml(
         # A missing placeholder notification service is not a defect of the
         # pattern (build_behaviour_draft applies the same tolerance); the
         # create gate re-validates everything against the live whitelist.
+        # Return the validator's normalised config — weekday strings, no
+        # id/alias, corrected mode — so the previewed draft matches what
+        # Create would write.
         if report_tolerates_placeholder(report):
-            return config
+            return report.config
         return None
 
     prompt = authoring.build_pattern_yaml_prompt(behaviour, allowed_entities=allowed)
-    reply = await call(hass, agent_id, prompt)
+    reply = await _ask_agent(call, hass, agent_id, prompt)
     config = extract_automation_yaml(reply)
     if config is not None:
         result = accepted(config)
@@ -1077,7 +1064,7 @@ async def _author_pattern_yaml(
         ),
         previous=reply,
     )
-    reply = await call(hass, agent_id, repair)
+    reply = await _ask_agent(call, hass, agent_id, repair)
     config = extract_automation_yaml(reply)
     if config is None:
         raise AuthoringError("the model's reply was not automation YAML")
@@ -1168,7 +1155,7 @@ async def async_author_learned(
     author recorded); Create builds exactly what is previewed here. Nothing is
     written to Home Assistant at this stage.
     """
-    allowed = set(_observed_entities(runtime, hass))
+    allowed = set(runtime.observed_entities(hass))
     # The pattern was learned from these entities, so they are legitimate even
     # if HA has not republished their states since a restart; an entity the
     # model invents beyond these stays refused by the validator.
@@ -1224,7 +1211,7 @@ async def async_run_native_refine(
 
     from homeassistant.core import StateMachine  # function-local: typing nudge
 
-    from custom_components.phil9000.automation_writer import async_get_item
+    from .automation_writer import async_get_item
 
     _ = StateMachine
     record = next(
@@ -1241,29 +1228,12 @@ async def async_run_native_refine(
         )
 
     session = runtime.recording
-    holds_work = (
-        session.mode is not None
-        or session.triggers
-        or session.actions
-        or bool(session.notes.strip())
-        or bool(session.conversation)
-        or (
-            isinstance(session.proposal, dict)
-            and session.proposal.get("native")
-            and session.proposal.get("automation_id") != automation_id
-        )
-        or (
-            isinstance(session.proposal, dict)
-            and not session.proposal.get("native")
-            and session.proposal is not None
-        )
-    )
-    if holds_work:
+    if session.holds_work(automation_id):
         raise AnalysisUnavailableError(
             "the recording card already holds work — create or discard it first"
         )
 
-    allowed = set(_observed_entities(runtime, hass))
+    allowed = set(runtime.observed_entities(hass))
     allowed |= set(record.demo.get("entities") or ())
     allowed |= automation_entities(current)
 
@@ -1357,15 +1327,7 @@ async def async_run_behaviour_refine(
             "candidates are refined through their analysis runs"
         )
     session = runtime.recording
-    holds_work = (
-        session.mode is not None
-        or session.triggers
-        or session.actions
-        or bool(session.notes.strip())
-        or bool(session.conversation)
-        or (session.proposal is not None and session.proposal_id != behaviour_id)
-    )
-    if holds_work:
+    if session.holds_work(behaviour_id):
         raise AnalysisUnavailableError(
             "the recording card already holds work — create or discard it first"
         )

@@ -401,6 +401,40 @@ def test_placeholder_tolerance_is_a_token_match_not_a_substring() -> None:
 
     # No errors at all → nothing to tolerate.
     assert not report_tolerates_placeholder(NativeValidation())
+
+
+def test_template_entity_id_is_refused() -> None:
+    """F10 regression: a template-valued entity_id names its target only when
+    Home Assistant renders it, so the whitelist can never check it. It used to
+    be skipped silently — now it is refused, keeping "only demonstrated or
+    observed entities" a promise rather than a hope."""
+    config = {
+        "triggers": [{"platform": "state", "entity_id": "{{ trigger.entity_id }}"}],
+        "actions": [{"action": "light.turn_on", "entity_id": "light.kitchen"}],
+    }
+    report = validate_native_automation(
+        config, allowed_entities=_ALLOWED, service_exists=_service_exists
+    )
+    assert not report.ok
+    assert any("not a literal entity id" in e for e in report.errors)
+
+
+def test_template_inside_an_entity_id_list_is_refused() -> None:
+    """One template among literal ids does not smuggle through the list."""
+    config = {
+        "triggers": [
+            {
+                "platform": "state",
+                "entity_id": [OFFICE, "{{ states('input_text.target_now') }}"],
+            }
+        ],
+        "actions": [{"action": "light.turn_on", "entity_id": "light.kitchen"}],
+    }
+    report = validate_native_automation(
+        config, allowed_entities=_ALLOWED, service_exists=_service_exists
+    )
+    assert not report.ok
+    assert any("not a literal entity id" in e for e in report.errors)
     result = validate_native_automation(
         {
             "triggers": [{"platform": "state", "entity_id": "light.kitchen"}],

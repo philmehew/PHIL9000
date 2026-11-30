@@ -796,3 +796,32 @@ async def test_unload_flushes_buffered_events(hass: HomeAssistant) -> None:
 
     rows = EventRingStore(hass.config.path(CONFIG_DIR, EVENT_RING_FILE)).load()
     assert any(r["entity_id"] == "button.demo_press" for r in rows)
+
+
+async def test_recording_saves_are_serialised(hass: HomeAssistant) -> None:
+    """F3 regression: every capture fires its own save task and the LLM
+    passes save too — without the recording lock two executor writes can
+    interleave and an older snapshot can land last, losing the newest
+    capture. The lock keeps saves one at a time."""
+    import asyncio
+    import threading
+    import time
+
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+
+    guard = threading.Lock()
+    state = {"current": 0, "highest": 0}
+
+    def counting_save(session: object) -> None:  # noqa: ARG001 — fake store
+        with guard:
+            state["current"] += 1
+            state["highest"] = max(state["highest"], state["current"])
+        time.sleep(0.03)  # hold the "disk" so an unlocked pair would overlap
+        with guard:
+            state["current"] -= 1
+
+    runtime.recording_store.save = counting_save  # type: ignore[method-assign]
+    await asyncio.gather(*(runtime.async_persist_recording(hass) for _ in range(3)))
+    assert state["highest"] == 1

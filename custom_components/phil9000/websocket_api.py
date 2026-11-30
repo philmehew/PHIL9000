@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from . import analysis
 from .activity import DEFAULT_LIMIT, merge_event_history
 from .analyser import DEFAULT_LOOKBACK_DAYS
+from .authoring import AUTHORED_FALLBACK
 from .automation_validate import automation_entities
 from .automation_writer import (
     automation_state,
@@ -46,14 +47,6 @@ def current_runtime(hass: HomeAssistant) -> Phil9000Runtime | None:
     for runtime in hass.data.get(DOMAIN, {}).values():
         return runtime
     return None
-
-
-def _observed_entities(hass: HomeAssistant) -> list[str]:
-    """Concrete entities currently observed (whole-domain specs expanded)."""
-    runtime = current_runtime(hass)
-    if runtime is None:
-        return []
-    return runtime.subscriptions.expand(hass.states.async_entity_ids(), runtime.is_noise)
 
 
 def _recording_snapshot(runtime) -> dict[str, Any]:  # noqa: ANN001 — duck-typed runtime
@@ -137,7 +130,7 @@ def _preview(behaviour: Behaviour) -> dict[str, Any]:
     # The loud deterministic fallback (E3): when an LLM pass was asked for and
     # refused, the draft is the pattern's own build — the user must see that,
     # not silently get less than they chose.
-    if behaviour.draft_authored_by == "deterministic (fallback)":
+    if behaviour.draft_authored_by == AUTHORED_FALLBACK:
         notes = [
             "the model's proposal was refused — built from the pattern directly; "
             "press ✨ again to try the model, or Refine to adjust it"
@@ -153,6 +146,34 @@ def _entry(hass: HomeAssistant):  # noqa: ANN202 — ConfigEntry (HA type, purit
     """The (single) PHIL9000 config entry, or None."""
     entries = hass.config_entries.async_entries(DOMAIN)
     return entries[0] if entries else None
+
+
+def _entry_or_error(hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]):  # noqa: ANN202 — ConfigEntry | None (HA type, purity guard)
+    """The config entry, having answered NOT_FOUND when there is none.
+
+    The runtime's presence practically guarantees an entry (setup creates
+    it, unload tears the runtime down), but every analysis signature takes
+    a ConfigEntry, so the None case is answered rather than assumed.
+    """
+    entry = _entry(hass)
+    if entry is None:
+        from homeassistant.components.websocket_api import (  # function-local: purity guard
+            ERR_NOT_FOUND,
+        )
+
+        connection.send_error(msg["id"], ERR_NOT_FOUND, "PHIL9000 is not set up")
+    return entry
+
+
+async def _async_apply_entry_data(hass: HomeAssistant, entry: Any, data: dict[str, Any]) -> None:  # noqa: ANN001 — ConfigEntry (HA type, purity guard)
+    """Persist changed entry data and apply it before the caller answers.
+
+    The update listener swaps the subscriptions; blocking until done means
+    the very next event already honours the change.
+    """
+    if data != dict(entry.data):
+        hass.config_entries.async_update_entry(entry, data=data)
+        await hass.async_block_till_done()
 
 
 def async_setup(hass: HomeAssistant) -> None:
@@ -203,7 +224,7 @@ def async_setup(hass: HomeAssistant) -> None:
             msg["id"],
             {
                 "path": hass.config.path(CONFIG_DIR, BEHAVIOURS_FILE),
-                "observed_entities": _observed_entities(hass),
+                "observed_entities": runtime.observed_entities(hass),
                 # The authoring switch: the learned cards show ✨ Propose only
                 # when a model route exists (deterministic is always available).
                 "llm_available": runtime.llm_available,
@@ -298,7 +319,7 @@ def async_setup(hass: HomeAssistant) -> None:
         runtime = _require(hass, connection, msg)
         if runtime is None:
             return
-        entities = _observed_entities(hass)
+        entities = runtime.observed_entities(hass)
         # Diagnostics the panel shows under the heading: when the feed looks
         # wrong, "N rows / M entities / K h window" answers server-vs-config
         # questions without reading logs.
@@ -392,7 +413,8 @@ def async_setup(hass: HomeAssistant) -> None:
     ) -> None:
         if (runtime := _require(hass, connection, msg, admin=True)) is None:
             return
-        entry = _entry(hass)
+        if (entry := _entry_or_error(hass, connection, msg)) is None:
+            return
         try:
             summary = await analysis.async_run_analysis(hass, entry, runtime, trigger="manual")
         except analysis.AnalysisUnavailableError as err:
@@ -470,7 +492,7 @@ def async_setup(hass: HomeAssistant) -> None:
                 "domain_options": domain_options,
                 "entities": sorted(subscriptions.entity_ids),
                 "muted": sorted(subscriptions.excluded),
-                "observed": _observed_entities(hass),
+                "observed": runtime.observed_entities(hass),
             },
         )
 
@@ -504,9 +526,7 @@ def async_setup(hass: HomeAssistant) -> None:
     ) -> None:
         if _require(hass, connection, msg, admin=True) is None:
             return
-        entry = _entry(hass)
-        if entry is None:
-            connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "PHIL9000 is not set up")
+        if (entry := _entry_or_error(hass, connection, msg)) is None:
             return
         entity_id = msg["entity_id"].strip().lower()
         if not is_valid_entity_id(entity_id):
@@ -519,13 +539,12 @@ def async_setup(hass: HomeAssistant) -> None:
             excluded.add(entity_id)
         else:
             excluded.discard(entity_id)
-        if excluded != set(entry.data.get(CONF_EXCLUDE_ENTITIES, ())):
-            hass.config_entries.async_update_entry(
-                entry, data={**entry.data, CONF_EXCLUDE_ENTITIES: sorted(excluded)}
-            )
-            # Let the update listener swap the subscriptions before we answer,
-            # so the very next event already honours the change.
-            await hass.async_block_till_done()
+        data = dict(entry.data)
+        if excluded:
+            data[CONF_EXCLUDE_ENTITIES] = sorted(excluded)
+        else:
+            data.pop(CONF_EXCLUDE_ENTITIES, None)
+        await _async_apply_entry_data(hass, entry, data)
         connection.send_result(msg["id"], {"muted": sorted(excluded)})
 
     @websocket_api.websocket_command(
@@ -549,9 +568,7 @@ def async_setup(hass: HomeAssistant) -> None:
         """
         if (runtime := _require(hass, connection, msg, admin=True)) is None:
             return
-        entry = _entry(hass)
-        if entry is None:
-            connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "PHIL9000 is not set up")
+        if (entry := _entry_or_error(hass, connection, msg)) is None:
             return
         entity_id = msg["entity_id"].strip().lower()
         if not is_valid_entity_id(entity_id):
@@ -573,9 +590,7 @@ def async_setup(hass: HomeAssistant) -> None:
             data[CONF_EXCLUDE_ENTITIES] = sorted(excluded)
         else:
             data.pop(CONF_EXCLUDE_ENTITIES, None)
-        if data != dict(entry.data):
-            hass.config_entries.async_update_entry(entry, data=data)
-            await hass.async_block_till_done()  # listener swaps subscriptions first
+        await _async_apply_entry_data(hass, entry, data)
         connection.send_result(
             msg["id"],
             {"muted": sorted(excluded), "explicit": sorted(s for s in specs if "." in s)},
@@ -595,9 +610,7 @@ def async_setup(hass: HomeAssistant) -> None:
         """
         if _require(hass, connection, msg, admin=True) is None:
             return
-        entry = _entry(hass)
-        if entry is None:
-            connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "PHIL9000 is not set up")
+        if (entry := _entry_or_error(hass, connection, msg)) is None:
             return
         wanted = {domain.strip().lower() for domain in msg["domains"]}
         unknown = sorted(wanted - OBSERVABLE_DOMAINS)
@@ -610,9 +623,7 @@ def async_setup(hass: HomeAssistant) -> None:
             return
         specs = {s for s in entry.data.get(CONF_ENTITIES, ()) if "." in s} | wanted
         data = {**entry.data, CONF_ENTITIES: sorted(specs)}
-        if data != dict(entry.data):
-            hass.config_entries.async_update_entry(entry, data=data)
-            await hass.async_block_till_done()  # listener swaps subscriptions first
+        await _async_apply_entry_data(hass, entry, data)
         connection.send_result(msg["id"], {"domains": sorted(wanted)})
 
     # -- recording (teach a rule by demonstration) --------------------------
@@ -626,7 +637,9 @@ def async_setup(hass: HomeAssistant) -> None:
             return
         # Re-evaluate per status: agent integrations can appear (or vanish)
         # after PHIL9000 set up; the flow offered by the panel follows.
-        runtime.llm_available = analysis.llm_route_available(hass, _entry(hass))
+        if (entry := _entry_or_error(hass, connection, msg)) is None:
+            return
+        runtime.llm_available = analysis.llm_route_available(hass, entry)
         connection.send_result(msg["id"], _recording_snapshot(runtime))
 
     @websocket_api.websocket_command(
@@ -726,7 +739,8 @@ def async_setup(hass: HomeAssistant) -> None:
         """Shared body for propose/refine: one LLM turn over the demonstration."""
         if (runtime := _require(hass, connection, msg, admin=True)) is None:
             return
-        entry = _entry(hass)
+        if (entry := _entry_or_error(hass, connection, msg)) is None:
+            return
         try:
             proposal = await analysis.async_run_recording_pass(
                 hass, entry, runtime, message=message
@@ -782,8 +796,8 @@ def async_setup(hass: HomeAssistant) -> None:
         import uuid
         from datetime import UTC, datetime
 
-        from custom_components.phil9000.automation_validate import validate_native_automation
-        from custom_components.phil9000.automation_writer import (
+        from .automation_validate import validate_native_automation
+        from .automation_writer import (
             async_get_item,
             async_lookup_entity_id,
         )
@@ -829,7 +843,7 @@ def async_setup(hass: HomeAssistant) -> None:
         if user_name:
             name = user_name
 
-        allowed = set(_observed_entities(hass))
+        allowed = set(runtime.observed_entities(hass))
         for capture in session.triggers:
             allowed.add(capture.entity_id)
         for capture in session.actions:
@@ -873,7 +887,7 @@ def async_setup(hass: HomeAssistant) -> None:
                     {t.entity_id for t in session.triggers} | {a.entity_id for a in session.actions}
                 ),
             }
-        from custom_components.phil9000.learned import async_commit_automation
+        from .learned import async_commit_automation
 
         try:
             await async_commit_automation(
@@ -919,7 +933,7 @@ def async_setup(hass: HomeAssistant) -> None:
         """Delete the native automation in HA and drop the registry row."""
         if (runtime := _require(hass, connection, msg, admin=True)) is None:
             return
-        from custom_components.phil9000.automation_writer import async_delete_automation
+        from .automation_writer import async_delete_automation
 
         deleted_in_ha = await async_delete_automation(hass, msg["automation_id"])
         await runtime.async_remove_native(hass, msg["automation_id"])
@@ -948,7 +962,7 @@ def async_setup(hass: HomeAssistant) -> None:
             HomeAssistantError,
         )
 
-        from custom_components.phil9000.automation_writer import (
+        from .automation_writer import (
             async_lookup_entity_id,
             automation_state,
         )
@@ -1002,7 +1016,7 @@ def async_setup(hass: HomeAssistant) -> None:
         """
         if (runtime := _require(hass, connection, msg, admin=True)) is None:
             return
-        from custom_components.phil9000.automation_writer import async_lookup_entity_id
+        from .automation_writer import async_lookup_entity_id
 
         name = str(msg.get("name") or "").strip()[:120] or None
         try:
@@ -1046,7 +1060,8 @@ def async_setup(hass: HomeAssistant) -> None:
         """
         if (runtime := _require(hass, connection, msg, admin=True)) is None:
             return
-        entry = _entry(hass)
+        if (entry := _entry_or_error(hass, connection, msg)) is None:
+            return
         behaviour = runtime.engine.behaviours.get(msg[ATTR_BEHAVIOUR_ID])
         if behaviour is None:
             connection.send_error(
@@ -1085,7 +1100,8 @@ def async_setup(hass: HomeAssistant) -> None:
         """
         if (runtime := _require(hass, connection, msg, admin=True)) is None:
             return
-        entry = _entry(hass)
+        if (entry := _entry_or_error(hass, connection, msg)) is None:
+            return
         is_native = any(r.id == msg["behaviour_id"] for r in runtime.native_automations)
         try:
             if is_native:

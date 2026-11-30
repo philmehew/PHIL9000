@@ -136,6 +136,7 @@ class Phil9000Runtime:
     # silently revert a mutation.
     _save_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _native_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    _recording_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     # The debounce timer's cancel handle: kept so entry unload can cancel a
     # pending flush and run it itself, rather than have it fire against a
     # runtime that is already being torn down.
@@ -237,11 +238,19 @@ class Phil9000Runtime:
         return behaviour
 
     async def async_persist_recording(self, hass: HomeAssistant) -> None:
-        """Write recording.yaml; a session save must never break the caller."""
+        """Write recording.yaml; a session save must never break the caller.
+
+        Under the recording lock: every capture fires its own save task and
+        the LLM passes save too, so without serialising, two executor writes
+        can interleave and an older snapshot land last — losing the newest
+        capture (the user's effort). Same reason behaviours and native rows
+        have their locks.
+        """
         if self.recording_store is None:
             return
         try:
-            await hass.async_add_executor_job(self.recording_store.save, self.recording)
+            async with self._recording_lock:
+                await hass.async_add_executor_job(self.recording_store.save, self.recording)
         except OSError:
             _LOGGER.warning("PHIL9000 could not persist the recording session", exc_info=True)
 
@@ -286,6 +295,14 @@ class Phil9000Runtime:
                         exc_info=True,
                     )
             return list(self.native_automations)
+
+    def observed_entities(self, hass: HomeAssistant) -> list[str]:
+        """Concrete entities currently observed (whole-domain specs expanded).
+
+        The one definition of "observed": authoring whitelists, panel feeds
+        and setup logging all read through here.
+        """
+        return self.subscriptions.expand(hass.states.async_entity_ids(), self.is_noise)
 
     def push_recording(self) -> None:
         """Push the current session snapshot to every recording subscriber."""
@@ -511,7 +528,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
         entry.async_on_unload(hass.bus.async_listen(EVENT_COMPONENT_LOADED, _component_loaded))
 
-    observed = subscriptions.expand(hass.states.async_entity_ids(), is_noise)
+    observed = runtime.observed_entities(hass)
     _LOGGER.debug(
         "PHIL9000 observing %d entities (%d domains), %d behaviours loaded",
         len(observed),

@@ -1326,18 +1326,22 @@ async def test_activity_merges_the_event_ring(
     entry = hass.config_entries.async_entries(DOMAIN)[0]
     runtime = hass.data[DOMAIN][entry.entry_id]
     runtime.event_rows.clear()  # the phpc config dir is shared between tests
+    # The feed window-filters ring rows at read time (168h), so the presses
+    # must be relative to now — a fixed date rots once it ages out of the
+    # window (this test went red exactly that way, a week after writing).
+    at = datetime.now(UTC) - timedelta(hours=2)
     runtime.event_rows.extend(
         [
             {
                 "entity_id": "event.bedside_button",
-                "at": "2026-11-22T21:00:00+00:00",
+                "at": at.isoformat(),
                 "old_state": None,
                 "new_state": "toggle",
                 "event": True,
             },
             {
                 "entity_id": "event.bedside_button",
-                "at": "2026-11-22T21:00:30+00:00",
+                "at": (at + timedelta(seconds=30)).isoformat(),
                 "old_state": None,
                 "new_state": "toggle",
                 "event": True,
