@@ -7,8 +7,8 @@ decision E1): a recorded demonstration and a nightly-learned pattern are
 different derivations, but from the moment a proposal exists they run through
 one pipeline. This module is the single place that knows how to *read* each
 origin and fill the shared :class:`PatternEvidence`; everything downstream
-(dedup via :func:`analyser.evidence_signature`, the review card, the authoring
-switch) reads only that common shape and never branches on origin.
+(dedup via :func:`analyser.evidence_trigger_key`, the review card, the
+authoring switch) reads only that common shape and never branches on origin.
 
 It is deliberately a *view*, not a compiler: the deterministic build keeps its
 two richer sources (``pattern_native.compile_behaviour`` reads the ordered
@@ -20,70 +20,8 @@ demonstrated timing.
 
 from __future__ import annotations
 
-from datetime import UTC
-
-from .models import Behaviour, BehaviourStep, PatternEvidence
-from .recording import (
-    BEHAVIOUR_ID_PREFIX,
-    RecordingSession,
-    normalise_press_state,
-    state_to_action,
-)
-
-
-def pattern_evidence_from_behaviour(behaviour: Behaviour) -> PatternEvidence:
-    """Evidence for a nightly-discovered pattern.
-
-    The pattern's steps, actions and schedule fill the shared shape directly;
-    ``occurrences`` is the (to-be-audited) support count and ``description``
-    rides as ``notes``. A ``rec-``-prefixed id (a proposal materialised from a
-    demonstration) is tagged recorded so cross-origin dedup is honest.
-    """
-    origin = "recorded" if behaviour.id.startswith(BEHAVIOUR_ID_PREFIX) else "learned"
-    return PatternEvidence(
-        origin=origin,
-        triggers=list(behaviour.steps),
-        actions=list(behaviour.actions),
-        weekdays=set(behaviour.weekdays),
-        time_start=behaviour.time_start,
-        time_end=behaviour.time_end,
-        occurrences=behaviour.occurrences,
-        notes=behaviour.description,
-        created_at=behaviour.created_at,
-    )
-
-
-def pattern_evidence_from_recording(session: RecordingSession) -> PatternEvidence:
-    """Evidence for a user-demonstrated rule.
-
-    Captured triggers become ordered steps — a press timestamp is normalised to
-    any-change (``*``) exactly as the prompt and compiler treat it, so a demo
-    and a pattern learned from the same presses share a key. Captured actions
-    are reduced to the replayable service calls ``state_to_action`` derives. A
-    single demonstration carries no inferred schedule (the notes, if any, are
-    the only hint and are kept as ``notes``), and no occurrence history.
-    """
-    steps: list[BehaviourStep] = []
-    for item in session.triggers:
-        steps.append(
-            BehaviourStep(entity_id=item.entity_id, to_state=normalise_press_state(item.to_state))
-        )
-    actions = []
-    for item in session.actions:
-        action = state_to_action(item.entity_id, item.to_state)
-        if action is not None:
-            actions.append(action)
-    return PatternEvidence(
-        origin="recorded",
-        triggers=steps,
-        actions=actions,
-        weekdays=set(),
-        time_start=None,
-        time_end=None,
-        occurrences=0,
-        notes=session.notes.strip(),
-        created_at=session.started_at.astimezone(UTC).isoformat() if session.started_at else None,
-    )
+from .models import BehaviourStep, PatternEvidence
+from .recording import normalise_press_state
 
 
 def pattern_evidence_from_recording_demo(demo: dict) -> PatternEvidence | None:

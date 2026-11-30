@@ -526,16 +526,6 @@ def behaviour_signature(behaviour: Behaviour) -> str:
     return _signature(behaviour.steps, behaviour.weekdays, behaviour.time_start, behaviour.time_end)
 
 
-def evidence_signature(evidence: PatternEvidence) -> str:
-    """The tight dedup identity of any proposal's evidence (plan decision E2).
-
-    Hashes exactly like ``behaviour_signature``, so a learned candidate and a
-    demonstration with the same triggers *and* schedule dedup against each
-    other — one signature space for both origins.
-    """
-    return _signature(evidence.triggers, evidence.weekdays, evidence.time_start, evidence.time_end)
-
-
 def trigger_key_for_steps(steps: list[BehaviourStep]) -> str:
     """The schedule-agnostic chain key: ordered ``(entity, to_state)`` sequence.
 
@@ -557,7 +547,7 @@ def evidence_trigger_key(evidence: PatternEvidence) -> str:
 
     Ignores gaps and schedule, so it catches the model restating the same
     triggers with shifted windows — a real behaviour the nightly already
-    guards against — where the tight ``evidence_signature`` would differ.
+    guards against — where the tight ``behaviour_signature`` would differ.
     """
     return trigger_key_for_steps(evidence.triggers)
 

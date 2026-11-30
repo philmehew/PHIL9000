@@ -15,7 +15,7 @@ from custom_components.phil9000.models import (
     BehaviourStatus,
     BehaviourStep,
 )
-from custom_components.phil9000.proposal import pattern_evidence_from_recording
+from custom_components.phil9000.proposal import pattern_evidence_from_recording_demo
 from custom_components.phil9000.recording import (
     RecordingSession,
     build_behaviour_refine_prompt,
@@ -822,9 +822,14 @@ def test_parser_forces_press_timestamps_to_any_change() -> None:
 
 
 def test_press_timestamp_becomes_any_change_in_evidence() -> None:
-    evidence = pattern_evidence_from_recording(_press_session())
-    assert evidence.triggers[0].entity_id == PRESS
-    assert evidence.triggers[0].to_state == "*"  # a press timestamp never recurs exactly
+    # refactor 1.2: the demo rebuild (the live evidence path the nightly reads
+    # from the registry) normalises a stored press timestamp to any-change.
+    demo = pattern_evidence_from_recording_demo(
+        {"triggers": [{"entity_id": PRESS, "to_state": PRESS_AT}]}
+    )
+    assert demo is not None
+    assert demo.triggers[0].entity_id == PRESS
+    assert demo.triggers[0].to_state == "*"  # a press timestamp never recurs exactly
 
 
 def test_input_button_action_maps_to_press() -> None:
@@ -852,9 +857,12 @@ def _press_event_session() -> RecordingSession:
 
 def test_press_steps_stay_exact_not_wildcards() -> None:
     # Event types repeat by design: "toggle" is the right to_state forever.
-    evidence = pattern_evidence_from_recording(_press_event_session())
-    assert evidence.triggers[0].entity_id == "event.bedside_button"
-    assert evidence.triggers[0].to_state == "toggle"
+    demo = pattern_evidence_from_recording_demo(
+        {"triggers": [{"entity_id": "event.bedside_button", "to_state": "toggle"}]}
+    )
+    assert demo is not None
+    assert demo.triggers[0].entity_id == "event.bedside_button"
+    assert demo.triggers[0].to_state == "toggle"
 
 
 def test_parser_keeps_exact_event_types() -> None:
