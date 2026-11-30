@@ -22,11 +22,11 @@ from custom_components.phil9000.const import (
     OPTION_CUSTOM_PROMPT,
     OPTION_NOTIFY_ENTITY,
 )
-from custom_components.phil9000.seed import end_of_work_day
 from tests.helpers import (
     KITCHEN,
     OFFICE,
     behaviours_path,
+    end_of_work_day,
     seed_behaviours,
     setup_entry,
 )

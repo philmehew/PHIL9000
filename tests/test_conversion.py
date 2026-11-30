@@ -24,7 +24,6 @@ from custom_components.phil9000.models import (
     BehaviourStatus,
     BehaviourStep,
 )
-from custom_components.phil9000.seed import end_of_work_day
 from tests.helpers import (
     ACTION_DOMAIN,
     ACTION_SERVICE,
@@ -32,6 +31,7 @@ from tests.helpers import (
     KITCHEN,
     OFFICE,
     capture_calls,
+    end_of_work_day,
     flush_saves,
     native_env,
     native_rows,

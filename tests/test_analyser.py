@@ -19,7 +19,7 @@ from custom_components.phil9000.analyser import (
     summarise_history,
 )
 from custom_components.phil9000.models import Behaviour, BehaviourStatus, BehaviourStep
-from custom_components.phil9000.seed import end_of_work_day
+from tests.helpers import end_of_work_day
 
 OFFICE = "binary_sensor.office_presence"
 KITCHEN = "binary_sensor.kitchen_presence"
@@ -309,7 +309,7 @@ def test_dismissed_restatement_is_dropped_with_reason():
     # Real-world: the model "restates" a dismissed pattern with shifted
     # weekdays/times, which sneaks past the exact-signature check. The step
     # sequence alone says it is the same rejected pattern.
-    from custom_components.phil9000.seed import end_of_work_day as seed
+    from tests.helpers import end_of_work_day as seed
 
     dismissed = seed(status=BehaviourStatus.DISMISSED)
     dismissed.name = "Morning wake-up routine"

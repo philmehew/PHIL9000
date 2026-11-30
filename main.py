@@ -8,8 +8,8 @@ This shows that, end to end, with no Home Assistant involved.
 
 from datetime import datetime
 
-from custom_components.phil9000.seed import end_of_work_day
 from custom_components.phil9000.support import replay
+from tests.helpers import end_of_work_day
 
 OFFICE = "binary_sensor.office_presence"
 KITCHEN = "binary_sensor.kitchen_presence"

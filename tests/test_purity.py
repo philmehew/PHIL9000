@@ -22,7 +22,6 @@ PURE_MODULES = [
     "models.py",
     "engine.py",
     "yaml_store.py",
-    "seed.py",
     "activity.py",
     "analyser.py",
     "analysis.py",

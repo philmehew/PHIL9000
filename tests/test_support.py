@@ -15,7 +15,6 @@ from custom_components.phil9000.models import (
     BehaviourStep,
     NativeAutomationRecord,
 )
-from custom_components.phil9000.seed import end_of_work_day
 from custom_components.phil9000.support import (
     AGING_DISMISS_RUNS,
     Support,
@@ -23,7 +22,7 @@ from custom_components.phil9000.support import (
     created_feedback,
     replay,
 )
-from tests.helpers import KITCHEN, OFFICE
+from tests.helpers import KITCHEN, OFFICE, end_of_work_day
 
 MON = datetime(2026, 11, 23, tzinfo=UTC)  # a Monday (isoweekday 1)
 TUE = datetime(2026, 11, 24, tzinfo=UTC)

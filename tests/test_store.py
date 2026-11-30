@@ -13,7 +13,6 @@ from custom_components.phil9000.models import (
     NativeAutomationRecord,
     PatternEvidence,
 )
-from custom_components.phil9000.seed import end_of_work_day
 from custom_components.phil9000.yaml_store import (
     AnalysisLogStore,
     BehaviourStore,
@@ -21,6 +20,7 @@ from custom_components.phil9000.yaml_store import (
     NativeAutomationStore,
     RecordingStore,
 )
+from tests.helpers import end_of_work_day
 
 
 def make_behaviour() -> Behaviour:

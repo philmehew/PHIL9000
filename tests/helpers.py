@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 
 from homeassistant.config_entries import SOURCE_USER
@@ -14,6 +14,7 @@ from pytest_homeassistant_custom_component.common import (
 )
 
 from custom_components.phil9000.const import CONF_ENTITIES, DOMAIN
+from custom_components.phil9000.models import Behaviour, BehaviourStatus, BehaviourStep
 from custom_components.phil9000.yaml_store import BehaviourStore
 
 OFFICE = "binary_sensor.office_presence"
@@ -125,3 +126,30 @@ async def fire_evening(hass: HomeAssistant, day: int) -> None:
     _fire_state_changed(hass, OFFICE, "on", "off", evening)
     _fire_state_changed(hass, KITCHEN, "off", "on", evening.replace(minute=32))
     await hass.async_block_till_done()
+
+
+END_OF_WORK_DAY_ID = "end_of_work_day"
+
+
+def end_of_work_day(status: BehaviourStatus = BehaviourStatus.CONFIRMED) -> Behaviour:
+    """Office presence off → kitchen presence on within 5 min, weekdays 16:00–19:00.
+
+    Moved here from custom_components.phil9000.seed (refactor 1.5): zero
+    production imports — only tests and the root demo script (main.py) use it.
+    """
+    return Behaviour(
+        id=END_OF_WORK_DAY_ID,
+        name="End of work day",
+        description=(
+            "You left the office and appeared in the kitchen shortly after, "
+            "on weekday late afternoons."
+        ),
+        steps=[
+            BehaviourStep(OFFICE, "off"),
+            BehaviourStep(KITCHEN, "on", max_gap_seconds=300),
+        ],
+        weekdays={1, 2, 3, 4, 5},
+        time_start=time(16, 0),
+        time_end=time(19, 0),
+        status=status,
+    )

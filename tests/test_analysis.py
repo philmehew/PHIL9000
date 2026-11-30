@@ -37,11 +37,11 @@ from custom_components.phil9000.models import (
     BehaviourStep,
     NativeAutomationRecord,
 )
-from custom_components.phil9000.seed import end_of_work_day
 from tests.helpers import (
     KITCHEN,
     OFFICE,
     capture_calls,
+    end_of_work_day,
     native_env,
     native_rows,
     reload_behaviours,

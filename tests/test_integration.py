@@ -40,7 +40,6 @@ from custom_components.phil9000.models import (
     BehaviourStep,
 )
 from custom_components.phil9000.recording import direct_native_automation
-from custom_components.phil9000.seed import end_of_work_day
 from tests.helpers import (
     ACTION_DOMAIN,
     ACTION_SERVICE,
@@ -49,6 +48,7 @@ from tests.helpers import (
     OFFICE,
     _fire_state_changed,
     capture_calls,
+    end_of_work_day,
     fire_evening,
     flush_saves,
     native_env,

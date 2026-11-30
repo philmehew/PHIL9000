@@ -18,12 +18,12 @@ from custom_components.phil9000.const import (
     OPTION_AI_ENABLED,
 )
 from custom_components.phil9000.models import BehaviourStatus
-from custom_components.phil9000.seed import end_of_work_day
 from tests.helpers import (
     KITCHEN,
     OFFICE,
     _fire_state_changed,
     capture_calls,
+    end_of_work_day,
     fire_evening,
     flush_saves,
     native_env,
