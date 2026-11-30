@@ -1,7 +1,9 @@
 # PHIL9000 Refactoring Plan
 
-**Date:** 2026-11-30 · **State:** executing Phase 1 (independently re-verified
-against the tree at `6435bd1`; five evidence corrections applied, 1.7 deferred)
+**Date:** 2026-11-30 · **State:** Phase 1 DONE (`2d04fff`…`259d98b`: prod lines
+9,554 → 8,994, −560; suite 399 → 375 as legacy-feature tests went, +4 live-path
+tests came). Deviations: 1.8 executed before 1.4 (parse_automation_reply is
+legacy-refine machinery); 1.7 deferred into the Phase 2.1 split.
 **Objective:** high-quality, reusable, robust code — without over-engineering.
 
 This plan is evidence-based. Every item cites file:line findings from a full audit
