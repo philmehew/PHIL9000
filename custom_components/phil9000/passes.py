@@ -58,7 +58,7 @@ from .history import HistoryProvider, _expand_specs, async_collect_history
 from .models import Behaviour, BehaviourStatus
 from .prompts import build_native_recording_prompt, build_native_refine_prompt
 from .proposal import pattern_evidence_from_recording_demo
-from .recording import BEHAVIOUR_ID_PREFIX
+from .recording import BEHAVIOUR_ID_PREFIX, RecordingSession
 from .support import AGING_DISMISS_RUNS
 from .support import audit as run_support_audit
 from .support import created_feedback as run_created_feedback
@@ -128,6 +128,35 @@ def _staged_native_proposal(
         "summary": summarise_automation(config),
         "yaml": yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
     }
+
+
+async def _stage_under_command_lock(
+    hass: HomeAssistant,
+    runtime: Phil9000Runtime,
+    session: RecordingSession,
+    seen: int,
+    staged: dict[str, Any],
+    proposal_id: str,
+) -> None:
+    """Park one staged proposal on the recording session (refactor 3.1).
+
+    One definition of the whole staging contract the proposal and refine
+    passes share: under the recording command lock, re-check the
+    structural baseline captured before the agent call (a capture while
+    the model was thinking invalidates the stage), then set, touch and
+    persist. The persist runs INSIDE the lock (review #5 F2): the panel's
+    own commands commit under the same lock, so nothing can mutate the
+    session while this write serialises it.
+    """
+    async with runtime.recording_command():
+        if session.changes != seen:
+            raise AnalysisUnavailableError(
+                "the recording changed while the model was thinking — nothing was staged; try again"
+            )
+        session.proposal = staged
+        session.proposal_id = proposal_id
+        session.touch()
+        await runtime.async_persist_recording(hass)
 
 
 async def async_run_analysis(
@@ -582,19 +611,7 @@ async def async_run_recording_pass(
             config=config,
             name_defaulted=name_defaulted,
         )
-        async with runtime.recording_command():
-            if session.changes != seen:
-                raise AnalysisUnavailableError(
-                    "the recording changed while the model was thinking — nothing was "
-                    "staged; try again"
-                )
-            session.proposal = staged
-            session.proposal_id = proposal_id
-            session.touch()
-            # Persist under the command lock (review #5 F2): the panel's
-            # own commands commit under it too, so nothing can mutate the
-            # session while this write serialises it.
-            await runtime.async_persist_recording(hass)
+        await _stage_under_command_lock(hass, runtime, session, seen, staged, proposal_id)
         for line in summary[:6]:
             log_run(runtime, "info", f"Staged: {line}")
         run.finish(
@@ -722,16 +739,7 @@ async def async_run_native_refine(
             config=config,
             name_defaulted=record.name == RECORDED_ROUTINE_FALLBACK,
         )
-        async with runtime.recording_command():
-            if session.changes != seen:
-                raise AnalysisUnavailableError(
-                    "the recording changed while the model was thinking — nothing was "
-                    "staged; try again"
-                )
-            session.proposal = staged
-            session.proposal_id = automation_id
-            session.touch()
-            await runtime.async_persist_recording(hass)  # under the lock: F2
+        await _stage_under_command_lock(hass, runtime, session, seen, staged, automation_id)
         run.finish(
             f"Refine staged for Create in {run.elapsed:.0f}s "
             "(the automation runs unchanged until Create)"
