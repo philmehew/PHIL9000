@@ -894,8 +894,9 @@ async def test_recording_push_carries_the_request_snapshot_exactly(
 async def test_persistence_swallows_non_os_errors(hass: HomeAssistant) -> None:
     """F7 regression: safe_dump can raise YAMLError/TypeError, not only
     OSError — the OSError-only persist paths let a poisoned dict escape into
-    a websocket handler or the capture loop. All five sites now share the
-    guarded-save policy."""
+    a websocket handler or the capture loop. All seven persist sites
+    (behaviours, native persist/upsert/remove, recording, ring, analysis
+    log) now share the guarded-save policy."""
     from custom_components.phil9000.models import NativeAutomationRecord
 
     entry = await setup_entry(hass)
@@ -911,9 +912,18 @@ async def test_persistence_swallows_non_os_errors(hass: HomeAssistant) -> None:
     await runtime.async_upsert_native(
         hass, NativeAutomationRecord(id="nat-guard", name="guard", source="recorded")
     )
+    # Nothing raised; the in-memory mutation applied despite the failed save.
+    assert any(r.id == "nat-guard" for r in runtime.native_automations)
     runtime.recording_store.save = explode  # type: ignore[method-assign]
     await runtime.async_persist_recording(hass)
     runtime.event_store.save = explode  # type: ignore[method-assign]
     await runtime._async_flush_events(hass)
-    # Nothing raised; the run survived. The in-memory rows are untouched.
-    assert any(r.id == "nat-guard" for r in runtime.native_automations)
+    await runtime.async_remove_native(hass, "nat-guard")
+    # Same here: the row is gone from memory, and the poisoned save stayed
+    # logged — a YAMLError/TypeError never reaches the caller (websocket
+    # native_delete flows through this path).
+    assert not any(r.id == "nat-guard" for r in runtime.native_automations)
+    runtime.analysis_log_store.save = explode  # type: ignore[method-assign]
+    from custom_components.phil9000 import analysis
+
+    await analysis.async_persist_log(hass, runtime)

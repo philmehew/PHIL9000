@@ -297,16 +297,12 @@ class Phil9000Runtime:
         async with self._native_lock:
             self.native_automations = [r for r in self.native_automations if r.id != automation_id]
             if self.native_store is not None:
-                try:
-                    await hass.async_add_executor_job(
-                        self.native_store.save, list(self.native_automations)
-                    )
-                except OSError:
-                    _LOGGER.warning(
-                        "PHIL9000 could not persist %s",
-                        "native_automations.yaml",
-                        exc_info=True,
-                    )
+                await self._async_guarded_save(
+                    hass,
+                    self.native_store.save,
+                    list(self.native_automations),
+                    "native_automations.yaml",
+                )
             return list(self.native_automations)
 
     def observed_entities(self, hass: HomeAssistant) -> list[str]:

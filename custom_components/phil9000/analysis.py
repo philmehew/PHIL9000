@@ -497,15 +497,13 @@ def log_run(runtime: Phil9000Runtime, level: str, message: str) -> None:
 
 
 async def async_persist_log(hass: HomeAssistant, runtime: Phil9000Runtime) -> None:
-    """Write the analysis log file; a log write must never sink a run."""
+    """Write the analysis log file; a log write must never sink a run
+    (shared guarded-save policy — see Phil9000Runtime._async_guarded_save)."""
     if runtime.analysis_log_store is None:
         return
-    try:
-        await hass.async_add_executor_job(
-            runtime.analysis_log_store.save, list(runtime.analysis_log)
-        )
-    except OSError:
-        _LOGGER.warning("PHIL9000 could not persist the analysis log", exc_info=True)
+    await runtime._async_guarded_save(
+        hass, runtime.analysis_log_store.save, list(runtime.analysis_log), "the analysis log"
+    )
 
 
 class _LlmPass:
