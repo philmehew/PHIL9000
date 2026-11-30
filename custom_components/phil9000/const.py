@@ -136,6 +136,10 @@ SAVE_DEBOUNCE_SECONDS = 30
 
 # hass.data flag: static assets + sidebar panel registered this run
 UI_REGISTERED_FLAG = f"{DOMAIN}_ui_registered"
+# hass.data flag: static path registered this run (the panel step may still
+# have failed — HA rejects re-registering a duplicate path, so the retry
+# must know the path step is already done; review #5 F10)
+UI_STATIC_FLAG = f"{DOMAIN}_ui_static"
 # Static URL for the panel JS (served from custom_components/phil9000/frontend)
 STATIC_URL_PATH = f"/{DOMAIN}_static"
 PANEL_URL_PATH = DOMAIN

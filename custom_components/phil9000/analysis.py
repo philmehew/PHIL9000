@@ -1260,11 +1260,8 @@ async def async_run_native_refine(
     if not message:
         raise AnalysisUnavailableError("type what to change first")
 
-    from homeassistant.core import StateMachine  # function-local: typing nudge
-
     from .automation_writer import async_get_item
 
-    _ = StateMachine
     record = next(
         (r for r in runtime.native_automations if r.id == automation_id),
         None,

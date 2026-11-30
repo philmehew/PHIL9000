@@ -107,7 +107,11 @@ async def async_attach_presses(hass: HomeAssistant, on_press: PressCallback) -> 
                     )
                 )
             except Exception:  # noqa: BLE001 — one bad trigger must not blind us
-                _LOGGER.debug("PHIL9000 could not attach %s=%s", entity_id, event_type)
+                # Review #5 (hm): if EVERY attach fails, a debug line buries a
+                # systematic breakage — the user would just have no presses.
+                _LOGGER.warning(
+                    "PHIL9000 could not attach device trigger %s=%s", entity_id, event_type
+                )
 
     if unsubs:
         _LOGGER.info("PHIL9000 observing %d device-trigger button(s)", len(unsubs))

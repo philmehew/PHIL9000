@@ -1017,6 +1017,46 @@ async def test_commit_recording_persists_before_pushing(hass: HomeAssistant, tmp
     assert snapshot["notes"] == "ordered"
 
 
+async def test_ui_registration_recovers_after_a_partial_failure(
+    hass: HomeAssistant, monkeypatch
+) -> None:
+    """Review #5 F10: static-path and panel registration shared one try — if
+    the panel step threw AFTER the path landed, nothing recorded that the
+    path was registered, so every retry re-registered it, HA rejected the
+    duplicate, and the sidebar panel never appeared without a full restart."""
+    from homeassistant.components import panel_custom
+
+    from custom_components.phil9000 import _async_ensure_ui
+
+    calls = {"static": 0, "panel": 0}
+
+    class FakeHttp:
+        async def async_register_static_paths(self, configs: object) -> bool:
+            calls["static"] += 1
+            if calls["static"] > 1:
+                raise RuntimeError("duplicate static path")  # HA's real response
+            return True
+
+    async def broken_panel(_hass: object, **_kwargs: object) -> None:
+        calls["panel"] += 1
+        raise RuntimeError("frontend hiccup")
+
+    hass.config.components.add("http")
+    hass.config.components.add("frontend")
+    monkeypatch.setattr(hass, "http", FakeHttp(), raising=False)
+    monkeypatch.setattr(panel_custom, "async_register_panel", broken_panel)
+
+    assert await _async_ensure_ui(hass) is False
+    assert calls == {"static": 1, "panel": 1}
+
+    async def working_panel(_hass: object, **_kwargs: object) -> None:
+        calls["panel"] += 1
+
+    monkeypatch.setattr(panel_custom, "async_register_panel", working_panel)
+    assert await _async_ensure_ui(hass) is True
+    assert calls == {"static": 1, "panel": 2}  # the path was NOT re-registered
+
+
 async def test_unload_cancels_background_tasks_before_flushing(
     hass: HomeAssistant, tmp_path, monkeypatch
 ) -> None:

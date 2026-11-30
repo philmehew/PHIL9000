@@ -24,6 +24,7 @@ from datetime import UTC
 
 from .models import Behaviour, BehaviourStep, PatternEvidence
 from .recording import (
+    BEHAVIOUR_ID_PREFIX,
     RecordingSession,
     normalise_press_state,
     state_to_action,
@@ -38,8 +39,6 @@ def pattern_evidence_from_behaviour(behaviour: Behaviour) -> PatternEvidence:
     rides as ``notes``. A ``rec-``-prefixed id (a proposal materialised from a
     demonstration) is tagged recorded so cross-origin dedup is honest.
     """
-    from .recording import BEHAVIOUR_ID_PREFIX
-
     origin = "recorded" if behaviour.id.startswith(BEHAVIOUR_ID_PREFIX) else "learned"
     return PatternEvidence(
         origin=origin,

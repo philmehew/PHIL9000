@@ -48,6 +48,7 @@ from .const import (
     SERVICE_RUN_ANALYSIS,
     STATIC_URL_PATH,
     UI_REGISTERED_FLAG,
+    UI_STATIC_FLAG,
     VERSION,
 )
 from .engine import BehaviourRegistry
@@ -138,7 +139,7 @@ class Phil9000Runtime:
     # a nightly mid-run kept persisting against the popped runtime and
     # could land its write after the unload stop-flush, the data-loss
     # window. Tracked here so async_unload_entry cancels them FIRST.
-    background_tasks: set[asyncio.Task[None]] = field(default_factory=set)
+    background_tasks: set[asyncio.Task[Any]] = field(default_factory=set)
     _event_save_pending: bool = False
     _recording_save_pending: bool = False
     _hits_save_pending: bool = False
@@ -587,7 +588,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     hass.data[DOMAIN][entry.entry_id] = runtime
 
-    def _spawn(coro: Coroutine[Any, Any, None]) -> None:
+    def _spawn(coro: Coroutine[Any, Any, Any]) -> None:
         """Start a tracked background task (see Phil9000Runtime.background_tasks)."""
         task = hass.async_create_task(coro)
         runtime.background_tasks.add(task)
@@ -709,7 +710,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         @callback
         def _component_loaded(event: Event) -> None:
             if event.data.get("component") in ("frontend", "http"):
-                hass.async_create_task(_async_ensure_ui(hass))
+                _spawn(_async_ensure_ui(hass))
 
         entry.async_on_unload(hass.bus.async_listen(EVENT_COMPONENT_LOADED, _component_loaded))
 
@@ -735,16 +736,27 @@ async def _async_ensure_ui(hass: HomeAssistant) -> bool:
     )
     from homeassistant.components.http import StaticPathConfig  # local: purity
 
+    # Review #5 F10: one try for BOTH steps meant a panel registration that
+    # threw after the static path landed left the path registered with no
+    # flag to remember it — every retry re-registered the path, HA rejected
+    # the duplicate, and the sidebar panel could never appear without a
+    # full restart. Each step is now its own critical step with its own flag.
+    if not hass.data.get(UI_STATIC_FLAG):
+        try:
+            await hass.http.async_register_static_paths(
+                [
+                    StaticPathConfig(
+                        STATIC_URL_PATH,
+                        os.path.join(os.path.dirname(__file__), "frontend"),
+                        cache_headers=False,
+                    )
+                ]
+            )
+        except Exception:  # noqa: BLE001 — the integration works headless without UI
+            _LOGGER.exception("Failed to register the PHIL9000 static paths")
+            return False
+        hass.data[UI_STATIC_FLAG] = True
     try:
-        await hass.http.async_register_static_paths(
-            [
-                StaticPathConfig(
-                    STATIC_URL_PATH,
-                    os.path.join(os.path.dirname(__file__), "frontend"),
-                    cache_headers=False,
-                )
-            ]
-        )
         await panel_custom.async_register_panel(
             hass,
             webcomponent_name=PANEL_WEBCOMPONENT,
