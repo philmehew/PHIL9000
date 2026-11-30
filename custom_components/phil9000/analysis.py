@@ -16,12 +16,12 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from . import agent as agent_module
 from .agent import (
     _YAML_ONLY_RETRY,
     AgentCall,
     _ask_agent,
     _negotiate_automation,
+    _pass_preamble,
     ai_enabled,
     llm_route_available,
 )
@@ -32,9 +32,6 @@ from .automation_validate import (
     ha_service_exists,
     report_tolerates_placeholder,
     validate_native_automation,
-)
-from .const import (
-    OPTION_AGENT_ID,
 )
 from .errors import AnalysisUnavailableError, AuthoringError
 from .history import ACTIVITY_LOOKBACK_HOURS, HistoryProvider, async_fetch_activity
@@ -94,8 +91,7 @@ async def _author_pattern_yaml(
     """
     from . import authoring
 
-    agent_id = entry.options.get(OPTION_AGENT_ID)
-    call = agent_call or agent_module.async_call_agent
+    agent_id, call = _pass_preamble(entry, use="propose with the model", agent_call=agent_call)
 
     def service_exists(domain: str, service: str) -> bool:
         return hass.services.has_service(domain, service)
@@ -186,10 +182,6 @@ async def _draft_via_switch(
             raise AuthoringError(str(err)) from err
 
     if authoring.decide_authoring_mode(runtime.llm_available, mode) == authoring.AUTHORED_LLM:
-        if not ai_enabled(entry):
-            raise AnalysisUnavailableError(
-                "AI is disabled in PHIL9000's settings — enable it to propose with the model"
-            )
         try:
             config = await _author_pattern_yaml(
                 hass, entry, runtime, behaviour, allowed=allowed, agent_call=agent_call

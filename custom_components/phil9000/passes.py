@@ -15,16 +15,16 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from . import agent as agent_module
 from .activity import ring_history
 from .agent import (
     _YAML_ONLY_RETRY,
     AgentCall,
     _ask_agent,
     _call_agent_with_json_repair,
+    _log_sending,
     _negotiate_automation,
+    _pass_preamble,
     _reply_head,
-    ai_enabled,
 )
 from .analyser import (
     DEFAULT_LOOKBACK_DAYS,
@@ -45,7 +45,6 @@ from .const import (
     AGENT_TUNING_HINT,
     CONF_ENTITIES,
     CONF_EXCLUDE_ENTITIES,
-    OPTION_AGENT_ID,
     OPTION_ANALYSIS_DAYS,
     OPTION_CUSTOM_PROMPT,
     OPTION_NOTIFY_ENTITY,
@@ -179,10 +178,7 @@ async def async_run_analysis(
     also recorded in the panel's analysis log (``trigger`` says who started
     it: "manual", "service" or "nightly").
     """
-    if not ai_enabled(entry):
-        raise AnalysisUnavailableError(
-            "AI is disabled in PHIL9000's settings — enable it to run analysis"
-        )
+    agent_id, call = _pass_preamble(entry, use="run analysis", agent_call=agent_call)
     if runtime.analysis_running:
         # The nightly pass logs its skip before persisting: a scheduled run
         # must leave a trace even when nothing else executes (the harness's
@@ -195,7 +191,7 @@ async def async_run_analysis(
         hass, runtime, error_prefix="Run failed", started=f"Run started ({trigger})"
     ) as run:
         summary = await _async_analysis_pass(
-            hass, entry, runtime, history_provider, agent_call, notify
+            hass, entry, runtime, history_provider, agent_id, call, notify
         )
         details: list[str] = []
         if summary["refined"]:
@@ -281,7 +277,8 @@ async def _async_analysis_pass(
     entry: ConfigEntry,
     runtime: Phil9000Runtime,
     history_provider: HistoryProvider | None,
-    agent_call: AgentCall | None,
+    agent_id: str | None,
+    call: AgentCall,
     notify: bool,
 ) -> dict[str, list[str]]:
     specs = list(entry.data.get(CONF_ENTITIES, []))
@@ -290,7 +287,6 @@ async def _async_analysis_pass(
     provider = history_provider or (
         lambda: async_collect_history(hass, _expand_specs(hass, specs, exclude), days)
     )
-    call = agent_call or agent_module.async_call_agent
 
     events_by_entity = await provider()
     # Button/remote presses never reach the states recorder, so the ring is
@@ -327,13 +323,13 @@ async def _async_analysis_pass(
         existing,
         (entry.options.get(OPTION_CUSTOM_PROMPT) or "").strip() or None,
     )
-    agent_id = entry.options.get(OPTION_AGENT_ID)
-    log_run(
+    _log_sending(
         runtime,
-        "info",
-        f"Sending the summary ({len(prompt) // 1000}k chars) to "
-        f"{agent_id or 'the default conversation agent'} — "
-        "LLM analysis can take a few minutes; results appear here when it replies",
+        prompt,
+        agent_id,
+        what="summary",
+        size=f"{len(prompt) // 1000}k",
+        note="LLM analysis can take a few minutes; results appear here when it replies",
     )
     # Transport failures arrive already friendly from _ask_agent inside.
     reply = await _call_agent_with_json_repair(runtime, hass, agent_id, prompt, call)
@@ -480,10 +476,7 @@ async def async_run_recording_pass(
     is not supported for native proposals yet — the staged proposal is
     replaced by re-proposing with updated notes instead.
     """
-    if not ai_enabled(entry):
-        raise AnalysisUnavailableError(
-            "AI is disabled in PHIL9000's settings — enable it to use Propose"
-        )
+    agent_id, call = _pass_preamble(entry, use="use Propose", agent_call=agent_call)
     session = runtime.recording
 
     # Refines edit the STAGED native proposal when one exists; without one the
@@ -524,7 +517,6 @@ async def async_run_recording_pass(
         if anchor is not None
         else build_native_recording_prompt(session, allowed_entities=allowed)
     )
-    agent_id = entry.options.get(OPTION_AGENT_ID)
     kind = "refine" if message is not None else "proposal"
     # Structural baseline: re-checked under the command lock before staging
     # (below), so a Create/clear/mode-flip on another connection during the
@@ -537,14 +529,13 @@ async def async_run_recording_pass(
         error_prefix="Recording proposal failed",
         started=f"Recording {kind} started (native)",
     ) as run:
-        log_run(
+        _log_sending(
             runtime,
-            "info",
-            f"Sending the demonstration ({len(prompt)} chars) to "
-            f"{agent_id or 'the default conversation agent'} — a proposal can "
-            "take a minute or two",
+            prompt,
+            agent_id,
+            what="demonstration",
+            note="a proposal can take a minute or two",
         )
-        call = agent_call or agent_module.async_call_agent
         reply = await _ask_agent(call, hass, agent_id, prompt)
 
         # The model's own raw dict behind the accepted config: the proposal
@@ -639,10 +630,7 @@ async def async_run_native_refine(
     about the flow (logging, single-flight, [actual: …]-style grounding via
     summaries) matches the other passes.
     """
-    if not ai_enabled(entry):
-        raise AnalysisUnavailableError(
-            "AI is disabled in PHIL9000's settings — enable it to use Refine"
-        )
+    agent_id, call = _pass_preamble(entry, use="use Refine", agent_call=agent_call)
     message = message.strip()
     if not message:
         raise AnalysisUnavailableError("type what to change first")
@@ -677,21 +665,19 @@ async def async_run_native_refine(
     )
 
     prompt = build_native_refine_prompt(current, message=message, allowed_entities=allowed)
-    agent_id = entry.options.get(OPTION_AGENT_ID)
     async with llm_pass(
         hass,
         runtime,
         error_prefix="Refine failed",
         started=f"Refining native automation “{record.name}” ({automation_id})",
     ) as run:
-        log_run(
+        _log_sending(
             runtime,
-            "info",
-            f"Sending the change request ({len(prompt)} chars) to "
-            f"{agent_id or 'the default conversation agent'} — a refine can "
-            "take a minute or two",
+            prompt,
+            agent_id,
+            what="change request",
+            note="a refine can take a minute or two",
         )
-        call = agent_call or agent_module.async_call_agent
         reply = await _ask_agent(call, hass, agent_id, prompt)
 
         def validate(config: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:

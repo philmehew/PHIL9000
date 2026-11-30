@@ -301,3 +301,46 @@ async def _async_call_ai_task_agent(hass: HomeAssistant, agent_id: str, prompt: 
         f"the AI task agent returned {type(data).__name__} instead of text or structured data — "
         + AGENT_TUNING_HINT
     )
+
+
+DEFAULT_AGENT_LABEL = "the default conversation agent"
+
+
+def _pass_preamble(
+    entry: ConfigEntry, *, use: str, agent_call: AgentCall | None = None
+) -> tuple[str | None, AgentCall]:
+    """What every LLM pass needs before it can ask (refactor 3.2).
+
+    The AI master switch refused with the per-pass verb, the configured
+    agent id (None means the default agent), and the injectable-call
+    fallback — one definition so a new pass cannot skip the check or
+    invent its own fallback.
+    """
+    if not ai_enabled(entry):
+        raise AnalysisUnavailableError(
+            f"AI is disabled in PHIL9000's settings — enable it to {use}"
+        )
+    agent_id = entry.options.get(OPTION_AGENT_ID)
+    return agent_id, agent_call or async_call_agent
+
+
+def _log_sending(
+    runtime: Phil9000Runtime,
+    prompt: str,
+    agent_id: str | None,
+    *,
+    what: str,
+    note: str,
+    size: str | None = None,
+) -> None:
+    """The one shape of the “we are asking the model now” log line (3.2):
+    size, addressee (``DEFAULT_AGENT_LABEL`` when none is configured) and
+    the pass's own expectation of how long it will take. ``size`` lets a
+    pass report the figure that reads well for its prompt (the nightly
+    sends kilobytes, a demonstration a few thousand characters)."""
+    log_run(
+        runtime,
+        "info",
+        f"Sending the {what} ({size if size is not None else len(prompt)} chars)"
+        f" to {agent_id or DEFAULT_AGENT_LABEL} — {note}",
+    )
