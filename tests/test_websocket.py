@@ -1579,3 +1579,52 @@ async def test_set_notes_persists_on_a_candidate(hass: HomeAssistant, hass_ws_cl
         client, 3, {"type": "phil9000/set_notes", "behaviour_id": "nope", "notes": "x"}
     )
     assert out["success"] is False
+
+
+async def test_event_feed_survives_naive_and_broken_timestamps(
+    hass: HomeAssistant, tmp_path
+) -> None:
+    """F1 regression: a hand-edited (or root-edited) events_ring.yaml may
+    carry naive ISO timestamps. They parsed, then the aware-cutoff comparison
+    raised TypeError — which the handler did not catch, killing the feed.
+    Naive rows now read as UTC; unparseable ones are skipped.
+
+    The config dir is redirected to tmp_path: fixture teardown unloads the
+    entry, and the unload flush persists the runtime's rows — fake rows must
+    never reach the shared default testing_config dir (they would load into
+    every later test's ring and clobber its history).
+    """
+    from custom_components.phil9000.websocket_api import _event_feed
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    hass.config.config_dir = str(config_dir)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    now = datetime.now(UTC)
+    runtime.event_rows.clear()
+    runtime.event_rows.extend(
+        [
+            # naive but recent -> kept (read as UTC)
+            {
+                "entity_id": OFFICE,
+                "at": now.replace(tzinfo=None).isoformat(),
+                "old_state": None,
+                "new_state": "press",
+                "event": True,
+            },
+            # naive and older than the window -> filtered, no crash
+            {
+                "entity_id": OFFICE,
+                "at": (now - timedelta(days=30)).replace(tzinfo=None).isoformat(),
+                "old_state": None,
+                "new_state": "press",
+                "event": True,
+            },
+            {"entity_id": OFFICE, "at": "nonsense", "new_state": "press", "event": True},
+            {"entity_id": OFFICE, "new_state": "press", "event": True},  # missing at
+        ]
+    )
+    rows = _event_feed(runtime)
+    assert len(rows) == 1
+    assert rows[0]["at"] == now.replace(tzinfo=None).isoformat()

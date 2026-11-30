@@ -13,7 +13,6 @@ from custom_components.phil9000.models import (
     Behaviour,
     BehaviourStatus,
     BehaviourStep,
-    Proposal,
 )
 from custom_components.phil9000.proposal import (
     pattern_evidence_from_behaviour,
@@ -128,26 +127,3 @@ def test_demo_and_pattern_dedup_on_triggers() -> None:
     demo.time_start = learned.time_start
     demo.time_end = learned.time_end
     assert evidence_signature(learned) == evidence_signature(demo)
-
-
-# -- Proposal envelope ------------------------------------------------------
-
-
-def test_proposal_round_trips_through_dict() -> None:
-    evidence = pattern_evidence_from_behaviour(_pattern())
-    proposal = Proposal(
-        id="",
-        origin="learned",
-        evidence=evidence,
-        name="End of work day",
-        draft={"triggers": [{"platform": "state"}]},
-        authored_by="deterministic (fallback)",
-    )
-    assert proposal.id  # minted when blank
-    restored = Proposal.from_dict(proposal.to_dict())
-    assert restored.id == proposal.id
-    assert restored.origin == "learned"
-    assert restored.draft == proposal.draft
-    assert restored.authored_by == "deterministic (fallback)"
-    assert restored.evidence.time_start == time(17)
-    assert restored.evidence.triggers[0].entity_id == OFFICE

@@ -15,11 +15,11 @@ proposal pass so both origins author the same way.
 
 from __future__ import annotations
 
+from .const import WEEKDAY_NAMES
 from .models import Behaviour
 from .recording import LLM_YAML_OUTPUT_RULE
 
-# ``authored_by`` values carried on a draft (see ``Behaviour.draft_authored_by``
-# and ``Proposal.authored_by``).
+# ``authored_by`` values carried on a draft (see ``Behaviour.draft_authored_by``).
 AUTHORED_LLM = "llm"
 AUTHORED_DETERMINISTIC = "deterministic"
 # An LLM pass was asked for and rejected (not YAML / refused after repair);
@@ -99,17 +99,7 @@ def build_pattern_yaml_prompt(behaviour: Behaviour, *, allowed_entities: set[str
         step_lines.append(f"- {step.entity_id} → {step.to_state}{gap}{role}")
     if behaviour.weekdays:
         days = "weekdays " + ",".join(
-            name
-            for name, num in (
-                ("mon", 1),
-                ("tue", 2),
-                ("wed", 3),
-                ("thu", 4),
-                ("fri", 5),
-                ("sat", 6),
-                ("sun", 7),
-            )
-            if num in behaviour.weekdays
+            name for index, name in enumerate(WEEKDAY_NAMES, start=1) if index in behaviour.weekdays
         )
     else:
         days = "any day"

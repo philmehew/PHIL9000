@@ -19,6 +19,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from .const import WEEKDAY_NAMES
 from .subscriptions import is_valid_entity_id
 
 # Canonical entity-id shape for embedded template scanning: ``domain.object``
@@ -39,8 +40,8 @@ _NON_SERVICES = ("delay", "wait_template", "wait_for_trigger", "repeat", "stop")
 
 _MAX_CHARS = 10000
 # HA's time triggers/conditions take 3-letter weekday strings; small models
-# like to hand over ISO integers (1=Mon…7=Sun) — normalise, never refuse.
-_WEEKDAY_STRINGS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+# like to hand over ISO integers (1=Mon…7=Sun) — normalise, never refuse
+# (the names come from const.WEEKDAY_NAMES, shared with the compiler).
 _MAX_TRIGGERS = 50
 _MAX_ACTIONS = 100
 # Templates may quote with single OR double quotes (both are common LLM output);
@@ -146,7 +147,7 @@ def _normalise_weekdays(config: dict[str, Any]) -> tuple[dict[str, Any], bool]:
             return [conv(item) for item in value]
         if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 7:
             changed = True
-            return _WEEKDAY_STRINGS[value - 1]
+            return WEEKDAY_NAMES[value - 1]
         return value
 
     def walk(node: Any) -> Any:

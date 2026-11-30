@@ -23,6 +23,8 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+from .models import ensure_utc
+
 # Rows kept in the feed: the panel box shows ~25 rows visibly and scrolls,
 # but keeps a full recent history so re-opening the panel or scrolling back
 # still has context. ~1000 rows ≈ 150 KB of JSON over the websocket — cheap
@@ -99,8 +101,11 @@ def ring_history(
         if not matches(entity_id):
             continue
         try:
-            at = datetime.fromisoformat(str(row.get("at")))
-        except ValueError:
+            # ensure_utc: a hand-edited events_ring.yaml may carry naive
+            # timestamps — treat them as UTC (models.ensure_utc) rather than
+            # let an aware-vs-naive comparison raise TypeError.
+            at = ensure_utc(datetime.fromisoformat(str(row.get("at"))))
+        except (ValueError, TypeError):
             continue
         if at >= since:
             history.setdefault(entity_id, []).append((at, event_type))

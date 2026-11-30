@@ -116,8 +116,7 @@ OPTION_CUSTOM_PROMPT = "custom_prompt"
 CONFIG_DIR = DOMAIN
 BEHAVIOURS_FILE = "behaviours.yaml"
 
-# Registry of automations PHIL9000 created natively in HA
-# (docs/native-automations-migration.md).
+# Registry of automations PHIL9000 created natively in HA.
 NATIVE_AUTOMATIONS_FILE = "native_automations.yaml"
 
 # Ring buffer of recent analysis runs shown in the panel (newest last).
@@ -144,3 +143,26 @@ PANEL_WEBCOMPONENT = "phil9000-panel"
 
 # Service and websocket payload keys
 ATTR_BEHAVIOUR_ID = "behaviour_id"
+
+# Shared user-facing text and tables that must agree across modules.
+
+# ISO weekday names: index = weekday() - 1, Monday first. The pattern
+# compiler, the validator's weekday normalisation and the authoring prompt
+# all read this one tuple — a learned window must compile the way it was
+# prompted and validated.
+WEEKDAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+# The tail shared by the agent-configuration errors (empty/non-JSON/non-YAML
+# replies): one wording wherever the model itself is misconfigured.
+AGENT_TUNING_HINT = "check the agent's model and max-tokens settings"
+
+# The runtime is gone (entry unloaded) — service handlers and the websocket
+# API answer with this exact string.
+NOT_LOADED = "PHIL9000 is not loaded"
+
+# Shown on a preview whose compiled automation only announces (no actions
+# yet): the compiler's note and the panel's preview derive the same line.
+NO_ACTIONS_NOTE = (
+    "no actions are defined yet — it announces the detection instead; "
+    "press Refine after creating to give it real actions"
+)

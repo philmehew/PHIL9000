@@ -25,11 +25,13 @@ from .const import (
     CONF_EXCLUDE_ENTITIES,
     CONFIG_DIR,
     DOMAIN,
+    NO_ACTIONS_NOTE,
+    NOT_LOADED,
     OBSERVABLE_DOMAINS,
     OPTION_ANALYSIS_DAYS,
     domain_label_parts,
 )
-from .models import Behaviour, BehaviourStatus
+from .models import Behaviour, BehaviourStatus, ensure_utc
 from .recording import direct_native_automation, suggest_native_name, summarise_automation
 from .subscriptions import is_valid_entity_id
 
@@ -47,29 +49,6 @@ def current_runtime(hass: HomeAssistant) -> Phil9000Runtime | None:
     for runtime in hass.data.get(DOMAIN, {}).values():
         return runtime
     return None
-
-
-def _recording_snapshot(runtime) -> dict[str, Any]:  # noqa: ANN001 — duck-typed runtime
-    """Recording session plus the llm_available flag the panel's card needs.
-
-    Every recording response must carry it: the panel replaces its whole
-    snapshot with the response (record_remove, record_notes, …), and a
-    missing flag flips its card to the simplified no-LLM variant — the
-    bug that made the notes box vanish when deleting a capture.
-    """
-    snapshot = dict(runtime.recording.to_dict())
-    snapshot["llm_available"] = runtime.llm_available
-    # When the pending proposal is a parked revision of a LIVE automation,
-    # the recording card must say so: Create applies it to that automation;
-    # until then the automation runs unchanged.
-    proposal_id = runtime.recording.proposal_id or ""
-    target = runtime.engine.behaviours.get(proposal_id)
-    if target is not None and target.status is not BehaviourStatus.CANDIDATE:
-        snapshot["proposal_revises"] = target.name
-    native = next((r for r in runtime.native_automations if r.id == proposal_id), None)
-    if native is not None:
-        snapshot["proposal_revises"] = native.name
-    return snapshot
 
 
 def _event_feed(runtime: Phil9000Runtime) -> list[dict[str, Any]]:
@@ -90,9 +69,12 @@ def _event_feed(runtime: Phil9000Runtime) -> list[dict[str, Any]]:
         if not runtime.subscriptions.matches(entity_id, runtime.is_noise):
             continue
         try:
-            if datetime.fromisoformat(str(row.get("at"))) < cutoff:
+            # ensure_utc: a hand-edited events_ring.yaml may carry naive
+            # timestamps — treat them as UTC rather than let an aware-vs-naive
+            # comparison raise TypeError and kill the handler.
+            if ensure_utc(datetime.fromisoformat(str(row.get("at")))) < cutoff:
                 continue
-        except ValueError:
+        except (ValueError, TypeError):
             continue
         rows.append(row)
     return rows
@@ -119,14 +101,7 @@ def _preview(behaviour: Behaviour) -> dict[str, Any]:
     # A pattern with no actions compiles to the placeholder notification
     # (pattern_native); re-surface the "press Refine" hint the compiler notes
     # carry, derived here so the draft stays just the config.
-    notes = (
-        [
-            "no actions are defined yet — it announces the detection instead; "
-            "press Refine after creating to give it real actions"
-        ]
-        if not behaviour.actions
-        else []
-    )
+    notes = [NO_ACTIONS_NOTE] if not behaviour.actions else []
     # The loud deterministic fallback (E3): when an LLM pass was asked for and
     # refused, the draft is the pattern's own build — the user must see that,
     # not silently get less than they chose.
@@ -198,7 +173,7 @@ def async_setup(hass: HomeAssistant) -> None:
         """
         runtime = current_runtime(hass)
         if runtime is None:
-            connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "PHIL9000 is not loaded")
+            connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, NOT_LOADED)
             return None
         if admin and (connection.user is None or not connection.user.is_admin):
             connection.send_error(
@@ -214,10 +189,10 @@ def async_setup(hass: HomeAssistant) -> None:
     ) -> None:
         if (runtime := _require(hass, connection, msg)) is None:
             return
-        entries = hass.config_entries.async_entries(DOMAIN)
+        entry = _entry(hass)
         window_days = (
-            int(entries[0].options.get(OPTION_ANALYSIS_DAYS, DEFAULT_LOOKBACK_DAYS))
-            if entries
+            int(entry.options.get(OPTION_ANALYSIS_DAYS, DEFAULT_LOOKBACK_DAYS))
+            if entry is not None
             else DEFAULT_LOOKBACK_DAYS
         )
         connection.send_result(
@@ -640,7 +615,7 @@ def async_setup(hass: HomeAssistant) -> None:
         if (entry := _entry_or_error(hass, connection, msg)) is None:
             return
         runtime.llm_available = analysis.llm_route_available(hass, entry)
-        connection.send_result(msg["id"], _recording_snapshot(runtime))
+        connection.send_result(msg["id"], runtime.recording_snapshot())
 
     @websocket_api.websocket_command(
         {
@@ -658,7 +633,7 @@ def async_setup(hass: HomeAssistant) -> None:
         runtime.recording.set_mode(msg["mode"])
         await runtime.async_persist_recording(hass)
         runtime.push_recording()
-        connection.send_result(msg["id"], _recording_snapshot(runtime))
+        connection.send_result(msg["id"], runtime.recording_snapshot())
 
     @websocket_api.websocket_command(
         {
@@ -681,7 +656,7 @@ def async_setup(hass: HomeAssistant) -> None:
             return
         await runtime.async_persist_recording(hass)
         runtime.push_recording()
-        connection.send_result(msg["id"], _recording_snapshot(runtime))
+        connection.send_result(msg["id"], runtime.recording_snapshot())
 
     @websocket_api.websocket_command(
         {
@@ -699,7 +674,7 @@ def async_setup(hass: HomeAssistant) -> None:
         runtime.recording.notes = msg["notes"].strip()
         await runtime.async_persist_recording(hass)
         runtime.push_recording()
-        connection.send_result(msg["id"], _recording_snapshot(runtime))
+        connection.send_result(msg["id"], runtime.recording_snapshot())
 
     @websocket_api.websocket_command(
         {
@@ -727,7 +702,7 @@ def async_setup(hass: HomeAssistant) -> None:
                 await runtime.async_persist_behaviours(hass)
         await runtime.async_persist_recording(hass)
         runtime.push_recording()
-        connection.send_result(msg["id"], _recording_snapshot(runtime))
+        connection.send_result(msg["id"], runtime.recording_snapshot())
 
     async def _async_proposal(
         hass: HomeAssistant,

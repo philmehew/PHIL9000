@@ -189,3 +189,19 @@ def test_ring_history_ignores_malformed_rows():
         {"entity_id": BUTTON, "at": "2026-11-22T21:00:00+00:00", "new_state": None},
     ]
     assert ring_history(rows, datetime(2026, 11, 20, tzinfo=UTC)) == {}
+
+
+def test_ring_history_reads_naive_timestamps_as_utc():
+    """F1 regression: a hand-edited events_ring.yaml may carry naive
+    timestamps. They parse fine, so they used to reach the `>= since`
+    comparison and raise TypeError (aware vs naive), killing the WHOLE
+    nightly analysis. ensure_utc reads them as UTC instead."""
+    from datetime import UTC, datetime
+
+    since = datetime(2026, 11, 20, tzinfo=UTC)
+    rows = [
+        event_row(BUTTON, "2026-11-22T21:00:00", "toggle"),  # naive: in-window
+        event_row(BUTTON, "2026-11-19T21:00:00", "toggle"),  # naive: before since
+    ]
+    history = ring_history(rows, since)
+    assert history == {BUTTON: [(datetime(2026, 11, 22, 21, 0, tzinfo=UTC), "toggle")]}

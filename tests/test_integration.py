@@ -825,3 +825,95 @@ async def test_recording_saves_are_serialised(hass: HomeAssistant) -> None:
     runtime.recording_store.save = counting_save  # type: ignore[method-assign]
     await asyncio.gather(*(runtime.async_persist_recording(hass) for _ in range(3)))
     assert state["highest"] == 1
+
+
+async def test_unload_persists_the_recording_session(hass: HomeAssistant, tmp_path) -> None:
+    """F8 regression: sensor captures persist via untracked fire-and-forget
+    tasks, so unload (which also runs on HA shutdown) must flush the session
+    itself — a crash or restart must not lose what the user demonstrated.
+
+    Config dir goes to tmp_path (see the event-feed test note): the armed
+    session this test leaves behind must not leak into other tests through
+    the shared default testing_config dir.
+    """
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    hass.config.config_dir = str(config_dir)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+    runtime.recording.set_mode("trigger")
+    runtime.recording.capture(
+        "trigger", OFFICE, "off", "on", datetime(2026, 11, 25, 18, 0, tzinfo=UTC)
+    )
+    # Deliberately NOT running any save task first: only the unload flush
+    # can get this capture to disk.
+
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    from custom_components.phil9000.const import CONFIG_DIR, RECORDING_FILE
+    from custom_components.phil9000.yaml_store import RecordingStore
+
+    saved = RecordingStore(hass.config.path(CONFIG_DIR, RECORDING_FILE)).load()
+    assert [i.entity_id for i in saved.triggers] == [OFFICE]
+
+
+async def test_recording_push_carries_the_request_snapshot_exactly(
+    hass: HomeAssistant, tmp_path
+) -> None:
+    """F3 regression: the live push used to skip proposal_revises while
+    record_status included it — two tabs could disagree about one card after
+    a refine staged a revision of a live automation. One builder now backs
+    both paths. (Config dir isolated: the parked proposal below must not
+    leak through the unload flush into other tests.)"""
+    from custom_components.phil9000.models import NativeAutomationRecord
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    hass.config.config_dir = str(config_dir)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    await runtime.async_upsert_native(
+        hass,
+        NativeAutomationRecord(
+            id="nat-push1", name="TV pause light", source="recorded", demo={"entities": [OFFICE]}
+        ),
+    )
+    runtime.recording.proposal = {"native": True, "automation_id": "nat-push1"}
+    runtime.recording.proposal_id = "nat-push1"
+
+    received: list[dict] = []
+    runtime.recording_subscribers.append(received.append)
+    runtime.push_recording()
+
+    assert received[0]["proposal_revises"] == "TV pause light"
+    assert received == [runtime.recording_snapshot()]
+
+
+async def test_persistence_swallows_non_os_errors(hass: HomeAssistant) -> None:
+    """F7 regression: safe_dump can raise YAMLError/TypeError, not only
+    OSError — the OSError-only persist paths let a poisoned dict escape into
+    a websocket handler or the capture loop. All five sites now share the
+    guarded-save policy."""
+    from custom_components.phil9000.models import NativeAutomationRecord
+
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+
+    def explode(_rows: object) -> None:
+        raise TypeError("cannot represent an object")
+
+    runtime.store.save = explode  # type: ignore[method-assign]
+    await runtime.async_persist_behaviours(hass)
+    runtime.native_store.save = explode  # type: ignore[method-assign]
+    await runtime.async_persist_native(hass)
+    await runtime.async_upsert_native(
+        hass, NativeAutomationRecord(id="nat-guard", name="guard", source="recorded")
+    )
+    runtime.recording_store.save = explode  # type: ignore[method-assign]
+    await runtime.async_persist_recording(hass)
+    runtime.event_store.save = explode  # type: ignore[method-assign]
+    await runtime._async_flush_events(hass)
+    # Nothing raised; the run survived. The in-memory rows are untouched.
+    assert any(r.id == "nat-guard" for r in runtime.native_automations)

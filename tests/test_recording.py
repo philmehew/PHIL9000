@@ -186,6 +186,23 @@ def test_remove_by_item_id() -> None:
     assert session.remove("trigger", "nope") is False
 
 
+def test_unknown_kind_is_refused_not_misfiled() -> None:
+    """F10 regression: capture/remove/clear_kind took any string and filed
+    everything that was not "trigger" into ACTIONS — a typo (or a future
+    mode) became silent fake demonstrated actions. Now they raise, mirroring
+    set_mode's guard."""
+    session = RecordingSession()
+    at = datetime(2026, 11, 25, 18, 0, tzinfo=UTC)
+    for bad in ("triger", "actions", "", "mode"):
+        with pytest.raises(ValueError, match="unknown capture kind"):
+            session.capture(bad, MOTION, "off", "on", at)
+        with pytest.raises(ValueError, match="unknown capture kind"):
+            session.remove(bad, "nope")
+        with pytest.raises(ValueError, match="unknown capture kind"):
+            session.clear_kind(bad)
+    assert session.triggers == [] and session.actions == []
+
+
 def test_conversation_capped() -> None:
     monkeypatch_marker = RecordingSession()
     for index in range(15):

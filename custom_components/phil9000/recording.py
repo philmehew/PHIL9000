@@ -156,6 +156,18 @@ class RecordingSession:
 
     # -- capture ----------------------------------------------------------
 
+    def _bucket(self, kind: str) -> list[RecordedItem]:
+        """The capture bucket for a kind; unknown kinds are a caller bug.
+
+        Mirrors set_mode's guard: ``kind`` is public surface (websocket and
+        the state listener pass it), and silently filing an unrecognised
+        kind in the ACTIONS bucket would turn a typo into demonstrated
+        actions.
+        """
+        if kind not in MODES:
+            raise ValueError(f"unknown capture kind {kind!r}")
+        return self.triggers if kind == "trigger" else self.actions
+
     def set_mode(self, mode: str | None) -> None:
         """Arm a capture mode ("trigger"/"action") or disarm with None/"off"."""
         if mode == "off":
@@ -176,7 +188,7 @@ class RecordingSession:
     ) -> RecordedItem:
         """Append a captured row to its bucket (capped, oldest dropped)."""
         item = RecordedItem(entity_id=entity_id, from_state=from_state, to_state=to_state, at=at)
-        bucket = self.triggers if kind == "trigger" else self.actions
+        bucket = self._bucket(kind)
         bucket.append(item)
         if len(bucket) > MAX_ITEMS_PER_MODE:
             del bucket[:-MAX_ITEMS_PER_MODE]
@@ -184,7 +196,7 @@ class RecordingSession:
 
     def remove(self, kind: str, item_id: str) -> bool:
         """Delete one captured item; False when the id is unknown."""
-        bucket = self.triggers if kind == "trigger" else self.actions
+        bucket = self._bucket(kind)
         for index, item in enumerate(bucket):
             if item.item_id == item_id:
                 del bucket[index]
@@ -193,7 +205,7 @@ class RecordingSession:
 
     def clear_kind(self, kind: str) -> int:
         """Empty one capture bucket (the panel's clear-all); rows removed."""
-        bucket = self.triggers if kind == "trigger" else self.actions
+        bucket = self._bucket(kind)
         count = len(bucket)
         bucket.clear()
         return count

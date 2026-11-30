@@ -81,21 +81,9 @@ class TestYamlStore:
         store.save(behaviours)
         assert store.load() == behaviours
 
-    def test_upsert_replaces_existing(self, tmp_path: Path) -> None:
-        store = BehaviourStore(tmp_path / "behaviours.yaml")
-        behaviour = make_behaviour()
-        store.upsert(behaviour)
-        behaviour.confidence = 0.9
-        store.upsert(behaviour)
-        loaded = store.load()
-        assert len(loaded) == 1
-        assert loaded[0].confidence == 0.9
-
-    def test_remove(self, tmp_path: Path) -> None:
-        store = BehaviourStore(tmp_path / "behaviours.yaml")
-        store.save([make_behaviour(), end_of_work_day()])
-        loaded = store.remove("weekend_bake")
-        assert [b.id for b in loaded] == ["end_of_work_day"]
+    # NOTE: no upsert/remove convenience on purpose — the runtime mutates in
+    # memory and saves under its lock; disk-based read-modify-write helpers
+    # would bypass that lock (lost-update race), so they were removed.
 
     def test_duplicate_ids_rejected(self, tmp_path: Path) -> None:
         path = tmp_path / "behaviours.yaml"

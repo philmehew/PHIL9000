@@ -35,6 +35,7 @@ from .automation_validate import (
     validate_native_automation,
 )
 from .const import (
+    AGENT_TUNING_HINT,
     ANALYSIS_LOG_LIMIT,
     CONF_ENTITIES,
     CONF_EXCLUDE_ENTITIES,
@@ -101,7 +102,24 @@ def _repair_prompt(*, prompt: str, failure: str, retry: str, previous: str) -> s
     return f"{prompt}\n\nIMPORTANT: {failure}. {retry}\n\nPrevious reply:\n{previous.strip()[:800]}"
 
 
-async def _automation_yaml_reply(
+# Repair instructions when the failure was the FORMAT: one shared wording,
+# so every pass asks for the reply shape the same way.
+_YAML_ONLY_RETRY = (
+    "Reply with ONLY one Home Assistant automation as YAML — a single "
+    "mapping with `triggers` and `actions`, no prose, no analysis."
+)
+
+# (raw config) -> (validator-normalised accepted config, "") or
+# (None, user-visible refusal detail).
+_AutomationValidator = Callable[[dict[str, Any]], tuple[dict[str, Any] | None, str]]
+
+
+def _reply_head(reply: str) -> str:
+    """The first words of a reply, quoted in not-YAML error messages."""
+    return " ".join(reply.split())[:160]
+
+
+async def _negotiate_automation(
     runtime: Phil9000Runtime,
     reply: str,
     *,
@@ -109,38 +127,56 @@ async def _automation_yaml_reply(
     call: AgentCall,
     hass: HomeAssistant,
     agent_id: str | None,
+    validate: _AutomationValidator,
+    retry_hint: Callable[[str], str],
+    terminal: Callable[[str, str, str], Exception],
 ) -> tuple[dict[str, Any], str]:
-    """Parse one automation out of an agent reply; one repair retry if not.
+    """One agent negotiation to an ACCEPTED automation — the single loop.
 
-    Shared by every pass that expects raw YAML (recorded proposals, native
-    refines): parse → one repair retry restating the full brief → parse again.
-    Returns the config plus the reply it came from (a caller repairing a
-    validator refusal must quote the model's LAST text, not the original).
-    Raises AnalysisUnavailableError quoting the reply head when even the
-    repair fails, so a misconfigured agent reads identically wherever it is
-    used.
+    parse → validate → (on either failure) one repair retry restating the
+    full brief → parse → validate again. Shared by every YAML pass
+    (recording proposals, native refines, learned pattern authoring) so the
+    retry protocol, the not-YAML evidence line and the repair phrasing
+    cannot drift between them. ``validate`` decides acceptance and returns
+    the validator's normalised config; ``retry_hint(kind)`` phrases the
+    repair for the failure kind ("yaml" or "refused"); ``terminal(kind,
+    detail, last_reply)`` builds the pass-appropriate error — the recording
+    and refine passes raise AnalysisUnavailableError, the learned pass
+    raises AuthoringError so its caller falls back to the deterministic
+    build loudly. Returns the accepted config plus the reply it came from
+    (a caller quoting the model must quote its LAST text).
     """
-    config = extract_automation_yaml(reply)
-    if config is None:
-        log_run(runtime, "info", "The reply was not automation YAML — asking again (one retry)")
+    retries = 1
+    while True:
+        config = extract_automation_yaml(reply)
+        if config is None:
+            kind, detail = "yaml", ""
+        else:
+            accepted, detail = validate(config)
+            if accepted is not None:
+                return accepted, reply
+            kind = "refused"
+        if not retries:
+            raise terminal(kind, detail, reply)
+        retries -= 1
+        log_run(
+            runtime,
+            "info",
+            "The reply was not automation YAML — asking again (one retry)"
+            if kind == "yaml"
+            else f"The draft was refused: {detail} — asking again (one retry)",
+        )
         repair = _repair_prompt(
             prompt=prompt,
-            failure="your previous reply was not valid automation YAML",
-            retry=(
-                "Reply with ONLY one Home Assistant automation as YAML — a single "
-                "mapping with `triggers` and `actions`, no prose, no analysis."
+            failure=(
+                "your previous reply was not valid automation YAML"
+                if kind == "yaml"
+                else f"your previous automation was refused: {detail}"
             ),
+            retry=retry_hint(kind),
             previous=reply,
         )
         reply = await _ask_agent(call, hass, agent_id, repair)
-        config = extract_automation_yaml(reply)
-    if config is None:
-        head = " ".join(reply.split())[:160]
-        raise AnalysisUnavailableError(
-            f"the agent reply was not automation YAML (starts: “{head}”) — "
-            "check the agent's model and max-tokens settings"
-        )
-    return config, reply
 
 
 async def _ask_agent(
@@ -421,7 +457,7 @@ async def _async_call_ai_task_agent(hass: HomeAssistant, agent_id: str, prompt: 
         return json.dumps(data)
     raise AnalysisUnavailableError(
         f"the AI task agent returned {type(data).__name__} instead of text or structured data — "
-        "check the agent's model and max-tokens settings"
+        + AGENT_TUNING_HINT
     )
 
 
@@ -723,8 +759,7 @@ async def _async_analysis_pass(
     if extract_reply_json(reply) is None:
         head = " ".join(reply.split())[:160]
         raise AnalysisUnavailableError(
-            f"the conversation agent's reply was not JSON (starts: “{head}”) — "
-            "check the agent's model and max-tokens settings"
+            f"the conversation agent's reply was not JSON (starts: “{head}”) — " + AGENT_TUNING_HINT
         )
 
     allowed = _analysis_whitelist(runtime, hass, events_by_entity, existing)
@@ -917,68 +952,67 @@ async def async_run_recording_pass(
         call = agent_call or async_call_agent
         reply = await _ask_agent(call, hass, agent_id, prompt)
 
-        config, reply = await _automation_yaml_reply(
-            runtime, reply, prompt=prompt, call=call, hass=hass, agent_id=agent_id
-        )
+        # The model's own raw dict behind the accepted config: the proposal
+        # name is the model's alias, which the validator normalises away.
+        raw: dict[str, Any] = {}
 
-        report = validate_native_automation(
-            config,
-            allowed_entities=allowed,
-            service_exists=lambda domain, service: hass.services.has_service(domain, service),
-        )
-        for warning in report.warnings:
-            log_run(runtime, "info", f"Recording proposal: {warning}")
-        if not report.ok:
-            detail = "; ".join(report.errors[:3])
-            log_run(runtime, "info", f"Recording proposal refused: {detail} — asking again")
-            repair = _repair_prompt(
-                prompt=prompt,
-                failure=f"your previous automation was refused: {detail}",
-                retry=(
-                    "Write it again with ONLY the demonstrated entities "
-                    "and the suggested service calls."
-                ),
-                previous=reply,
-            )
-            reply = await _ask_agent(call, hass, agent_id, repair)
-            retried = extract_automation_yaml(reply)
-            if retried is None:
-                head = " ".join(reply.split())[:160]
-                raise AnalysisUnavailableError(
-                    f"the agent reply was not automation YAML (starts: “{head}”)"
-                )
-            config = retried
+        def validate(config: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+            raw.clear()
+            raw.update(config)
             report = validate_native_automation(
                 config,
                 allowed_entities=allowed,
                 service_exists=lambda domain, service: hass.services.has_service(domain, service),
             )
-            if not report.ok:
-                raise AnalysisUnavailableError(
-                    "the automation was refused twice: "
-                    + "; ".join(report.errors[:3])
-                    + " — teaching stops there rather than creating something "
-                    "PHIL9000 cannot vouch for"
-                )
+            for warning in report.warnings:
+                log_run(runtime, "info", f"Recording proposal: {warning}")
+            if report.ok:
+                return report.config, ""
+            return None, "; ".join(report.errors[:3])
 
-        name = str(config.pop("alias", "")).strip() or (
-            name or suggest_native_name(report.config) or "Recorded routine"
+        config, _reply = await _negotiate_automation(
+            runtime,
+            reply,
+            prompt=prompt,
+            call=call,
+            hass=hass,
+            agent_id=agent_id,
+            validate=validate,
+            retry_hint=lambda kind: (
+                _YAML_ONLY_RETRY
+                if kind == "yaml"
+                else "Write it again with ONLY the demonstrated entities "
+                "and the suggested service calls."
+            ),
+            terminal=lambda kind, detail, last: AnalysisUnavailableError(
+                f"the agent reply was not automation YAML (starts: “{_reply_head(last)}”) — "
+                + AGENT_TUNING_HINT
+                if kind == "yaml"
+                else "the automation was refused twice: "
+                + detail
+                + " — teaching stops there rather than creating something "
+                "PHIL9000 cannot vouch for"
+            ),
         )
-        description = str(config.pop("description", "")).strip() or description
+
+        name = str(raw.get("alias", "")).strip() or (
+            name or suggest_native_name(config) or "Recorded routine"
+        )
+        description = str(raw.get("description", "")).strip() or description
         proposal_id = (
             automation_id
             if anchor is not None and automation_id
             else f"{BEHAVIOUR_ID_PREFIX}{uuid.uuid4().hex[:12]}"
         )
-        summary = summarise_automation(report.config)
+        summary = summarise_automation(config)
         staged = {
             "native": True,
             "automation_id": proposal_id,
             "name": name[:120],
             "description": description[:500],
-            "config": report.config,
+            "config": config,
             "summary": summary,
-            "yaml": yaml.safe_dump(report.config, allow_unicode=True, sort_keys=False),
+            "yaml": yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
         }
         session.proposal = staged
         session.proposal_id = proposal_id
@@ -1002,11 +1036,12 @@ async def _author_pattern_yaml(
 ) -> dict[str, Any]:
     """One LLM pass: pattern → automation YAML → validated config.
 
-    Mirrors the recorded ``async_run_recording_pass`` — YAML → whitelist
-    validator → one repair retry → validate again — so both origins author the
-    same way and are bounded by the same validator. Raises
-    :class:`AuthoringError` when the model still will not produce an accepted
-    automation, so the caller falls back to the deterministic build loudly.
+    Runs the shared :func:`_negotiate_automation` loop with this pass's
+    validator (whitelist + placeholder tolerance) — the same loop the
+    recorded passes run, so both origins author the same way and are
+    bounded by the same validator. Raises :class:`AuthoringError` when the
+    model still will not produce an accepted automation, so the caller
+    falls back to the deterministic build loudly.
     """
     from . import authoring
 
@@ -1022,14 +1057,14 @@ async def _author_pattern_yaml(
             config.pop(key, None)
         return config
 
-    def accepted(config: dict[str, Any]) -> dict[str, Any] | None:
+    def validate(config: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
         report = validate_native_automation(
             clean(dict(config)), allowed_entities=allowed, service_exists=service_exists
         )
         for warning in report.warnings:
             log_run(runtime, "info", f"Author draft: {warning}")
         if report.ok:
-            return report.config
+            return report.config, ""
         # A missing placeholder notification service is not a defect of the
         # pattern (build_behaviour_draft applies the same tolerance); the
         # create gate re-validates everything against the live whitelist.
@@ -1037,43 +1072,31 @@ async def _author_pattern_yaml(
         # id/alias, corrected mode — so the previewed draft matches what
         # Create would write.
         if report_tolerates_placeholder(report):
-            return report.config
-        return None
+            return report.config, ""
+        return None, "; ".join(report.errors[:3])
 
     prompt = authoring.build_pattern_yaml_prompt(behaviour, allowed_entities=allowed)
     reply = await _ask_agent(call, hass, agent_id, prompt)
-    config = extract_automation_yaml(reply)
-    if config is not None:
-        result = accepted(config)
-        if result is not None:
-            return result
-        detail = "not a valid automation"
-    else:
-        detail = "not automation YAML"
-
-    # One repair retry carrying the failure and the full original instructions,
-    # exactly like the recording pass (a truncated YAML tail re-derives best
-    # when the whole brief is restated).
-    log_run(runtime, "info", f"Model draft {detail} — asking again (one retry)")
-    repair = _repair_prompt(
+    result, _reply = await _negotiate_automation(
+        runtime,
+        reply,
         prompt=prompt,
-        failure=f"your previous reply was {detail}",
-        retry=(
-            "Reply with ONLY one Home Assistant automation as YAML — a single mapping "
-            "with `triggers` and `actions`, using only the whitelisted entities."
+        call=call,
+        hass=hass,
+        agent_id=agent_id,
+        validate=validate,
+        retry_hint=lambda kind: (
+            _YAML_ONLY_RETRY
+            if kind == "yaml"
+            else "Reply with ONLY one Home Assistant automation as YAML — a single "
+            "mapping with `triggers` and `actions`, using only the whitelisted entities."
         ),
-        previous=reply,
+        terminal=lambda kind, detail, last: AuthoringError(
+            "the model's reply was not automation YAML"
+            if kind == "yaml"
+            else (detail or "the automation was refused")
+        ),
     )
-    reply = await _ask_agent(call, hass, agent_id, repair)
-    config = extract_automation_yaml(reply)
-    if config is None:
-        raise AuthoringError("the model's reply was not automation YAML")
-    result = accepted(config)
-    if result is None:
-        report = validate_native_automation(
-            clean(dict(config)), allowed_entities=allowed, service_exists=service_exists
-        )
-        raise AuthoringError("; ".join(report.errors[:3]) or "the automation was refused")
     return result
 
 
@@ -1255,20 +1278,39 @@ async def async_run_native_refine(
         call = agent_call or async_call_agent
         reply = await _ask_agent(call, hass, agent_id, prompt)
 
-        config, _reply = await _automation_yaml_reply(
-            runtime, reply, prompt=prompt, call=call, hass=hass, agent_id=agent_id
-        )
-        report = validate_native_automation(
-            config,
-            allowed_entities=allowed,
-            service_exists=lambda domain, service: hass.services.has_service(domain, service),
-        )
-        for warning in report.warnings:
-            log_run(runtime, "info", f"Refine: {warning}")
-        if not report.ok:
-            raise AnalysisUnavailableError(
-                "the revised automation was refused: " + "; ".join(report.errors[:3])
+        def validate(config: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+            report = validate_native_automation(
+                config,
+                allowed_entities=allowed,
+                service_exists=lambda domain, service: hass.services.has_service(domain, service),
             )
+            for warning in report.warnings:
+                log_run(runtime, "info", f"Refine: {warning}")
+            if report.ok:
+                return report.config, ""
+            return None, "; ".join(report.errors[:3])
+
+        config, _reply = await _negotiate_automation(
+            runtime,
+            reply,
+            prompt=prompt,
+            call=call,
+            hass=hass,
+            agent_id=agent_id,
+            validate=validate,
+            retry_hint=lambda kind: (
+                _YAML_ONLY_RETRY
+                if kind == "yaml"
+                else "Write it again without what the refusal listed, using ONLY "
+                "the entities and services it allows."
+            ),
+            terminal=lambda kind, detail, last: AnalysisUnavailableError(
+                f"the agent reply was not automation YAML (starts: “{_reply_head(last)}”) — "
+                + AGENT_TUNING_HINT
+                if kind == "yaml"
+                else "the revised automation was refused: " + detail
+            ),
+        )
 
         # Park on the session — the live automation is never touched here:
         # only Create automation (record_save) applies the revision.
@@ -1277,9 +1319,9 @@ async def async_run_native_refine(
             "automation_id": automation_id,
             "name": record.name,
             "description": record.description,
-            "config": report.config,
-            "summary": summarise_automation(report.config),
-            "yaml": yaml.safe_dump(report.config, allow_unicode=True, sort_keys=False),
+            "config": config,
+            "summary": summarise_automation(config),
+            "yaml": yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
         }
         session.proposal = staged
         session.proposal_id = automation_id

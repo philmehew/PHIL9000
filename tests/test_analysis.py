@@ -1434,7 +1434,7 @@ async def test_recording_refusal_retry_wraps_a_transport_failure(
 async def test_native_refine_yaml_retry_wraps_a_transport_failure(
     hass: HomeAssistant, monkeypatch
 ) -> None:
-    """F2 regression for the shared _automation_yaml_reply retry: a transport
+    """F2 regression for the shared negotiation loop's retry: a transport
     failure on the re-ask reads the same as everywhere else."""
     import custom_components.phil9000.automation_writer as writer
     from custom_components.phil9000.analysis import async_run_native_refine
@@ -1462,3 +1462,56 @@ async def test_native_refine_yaml_retry_wraps_a_transport_failure(
         )
     assert agent.calls == 2
     assert runtime.analysis_running is False
+
+
+async def test_native_refine_refusal_gets_one_shared_retry(
+    hass: HomeAssistant, monkeypatch
+) -> None:
+    """F2 consolidation: a refused revision now gets the same one repair
+    retry (full brief restated) that the recording pass has — refine used to
+    fail hard on its first refusal, the third variant of the same protocol.
+    All three passes run _negotiate_automation now."""
+    import custom_components.phil9000.automation_writer as writer
+    from custom_components.phil9000.analysis import async_run_native_refine
+
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+    runtime.analysis_log.clear()
+    capture_calls(hass, "switch", "turn_on")  # the retry's action must exist
+    await runtime.async_upsert_native(
+        hass,
+        NativeAutomationRecord(
+            id="nat-refine3",
+            name="TV pause light",
+            source="recorded",
+            demo={"entities": [OFFICE, "switch.desk"]},
+        ),
+    )
+
+    async def _fake_get_item(_hass: object, item_id: str) -> dict:
+        return {"id": item_id, "triggers": [], "actions": []}
+
+    monkeypatch.setattr(writer, "async_get_item", _fake_get_item)
+
+    class WrongThenRight:
+        def __init__(self, bad: str) -> None:
+            self.bad = bad
+            self.prompts: list[str] = []
+
+        async def __call__(self, hass, agent_id, prompt):  # noqa: ANN001
+            self.prompts.append(prompt)
+            return self.bad if len(self.prompts) == 1 else NATIVE_YAML
+
+    agent = WrongThenRight(NATIVE_YAML.replace(OFFICE, "light.halll"))  # never demonstrated
+    staged = await async_run_native_refine(
+        hass, entry, runtime, "nat-refine3", "make it dimmer", agent_call=agent
+    )
+
+    assert len(agent.prompts) == 2
+    # The retry carried the refusal evidence AND the full original brief.
+    assert "was refused" in agent.prompts[1] and "light.halll" in agent.prompts[1]
+    assert staged["automation_id"] == "nat-refine3"
+    assert "light.halll" not in staged["yaml"] and OFFICE in staged["yaml"]
+    messages = [e["message"] for e in runtime.analysis_log]
+    assert any("refused" in m and "asking again" in m for m in messages)

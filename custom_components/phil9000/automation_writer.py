@@ -16,12 +16,12 @@ loop.
 from __future__ import annotations
 
 import logging
-import os
-import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
+
+from .yaml_store import atomic_yaml_dump
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -65,16 +65,8 @@ def _read_items(path: Path) -> list[dict[str, Any]]:
 
 
 def _write_items(path: Path, items: list[dict[str, Any]]) -> None:
-    """Atomic write, mirroring HA's own yaml_store style."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            yaml.safe_dump(items, fh, allow_unicode=True, sort_keys=False)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    """Atomic YAML write through the shared store primitive (yaml_store)."""
+    atomic_yaml_dump(path, items)
 
 
 def _remove_item_sync(path: Path, item_id: str) -> None:

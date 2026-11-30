@@ -561,13 +561,15 @@ def test_native_automation_store_roundtrip(tmp_path) -> None:  # noqa: ANN001
         created_at="2026-11-29T10:00:00+00:00",
         hits=3,
     )
-    assert [r.id for r in store.upsert(record)] == ["rec-store01"]
+    store.save([record])
     loaded = store.load()
     assert loaded[0].name == "Light sync" and loaded[0].config["alias"] == "Light sync"
     assert loaded[0].hits == 3
     loaded[0].description = "v2"
     assert store.load()[0].description == "Light follows the TV"  # detached copies
     record.description = "v2"
-    store.upsert(record)
+    store.save([record])
     assert store.load()[0].description == "v2"
-    assert store.remove("rec-store01") == []
+    # NOTE: no upsert/remove convenience on purpose — the runtime mutates in
+    # memory and saves under the native lock; disk-based read-modify-write
+    # helpers would bypass it (lost-update race), so they were removed.

@@ -46,12 +46,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from .const import NO_ACTIONS_NOTE, WEEKDAY_NAMES
 from .models import Behaviour, BehaviourStep, action_to_script_call
 
 _EVENT_DOMAIN = "event"
 _NOTIFICATION_ID_PREFIX = "phil9000-detected-"
-
-_WEEKDAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
 @dataclass(slots=True)
@@ -162,7 +161,7 @@ def compile_behaviour(behaviour: Behaviour) -> CompiledPattern:
         # "sun", an 8 would IndexError) is dropped rather than misfired. Loaded
         # rows are already coerced in Behaviour.from_dict.
         time_condition["weekday"] = [
-            _WEEKDAY_NAMES[day - 1] for day in sorted(behaviour.weekdays) if 1 <= day <= 7
+            WEEKDAY_NAMES[day - 1] for day in sorted(behaviour.weekdays) if 1 <= day <= 7
         ]
     # HA's time condition accepts `after` and/or `before` independently, so a
     # one-sided bound compiles one-sided. Requiring both (the old `and`) dropped
@@ -191,10 +190,7 @@ def compile_behaviour(behaviour: Behaviour) -> CompiledPattern:
                 },
             }
         )
-        notes.append(
-            "no actions are defined yet — it announces the detection instead; "
-            "press Refine after creating to give it real actions"
-        )
+        notes.append(NO_ACTIONS_NOTE)
 
     config: dict[str, Any] = {
         "triggers": [trigger],

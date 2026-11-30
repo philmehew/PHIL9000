@@ -23,15 +23,17 @@ _LOGGER = logging.getLogger(__name__)
 _SCHEMA_VERSION = 1
 
 
-def _atomic_yaml_dump(path: Path, payload: Any) -> None:
+def atomic_yaml_dump(path: Path, payload: Any) -> None:
     """Write ``payload`` as YAML without ever leaving a half-written file.
 
     Dump to a temp file in the destination directory, then ``os.replace`` it
     over the target — an atomic rename within one filesystem. A crash
     mid-write leaves the previous file intact, and the temp file is removed
-    on any failure so nothing litters the config dir. Shared by every store
-    here; the dumps all use the same options (key order preserved, unicode
-    literal).
+    on any failure so nothing litters the config dir. THE atomic-YAML
+    primitive for the whole integration: every store here and the native
+    automation writer (automation_writer.py) share it, so the durability
+    guarantee cannot drift between them. The dumps all use the same options
+    (key order preserved, unicode literal).
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
@@ -82,25 +84,7 @@ class BehaviourStore:
             "version": _SCHEMA_VERSION,
             "behaviours": [b.to_dict() for b in behaviours],
         }
-        _atomic_yaml_dump(self.path, payload)
-
-    # -- convenience ---------------------------------------------------
-
-    def upsert(self, behaviour: Behaviour) -> list[Behaviour]:
-        behaviours = self.load()
-        for index, existing in enumerate(behaviours):
-            if existing.id == behaviour.id:
-                behaviours[index] = behaviour
-                break
-        else:
-            behaviours.append(behaviour)
-        self.save(behaviours)
-        return behaviours
-
-    def remove(self, behaviour_id: str) -> list[Behaviour]:
-        behaviours = [b for b in self.load() if b.id != behaviour_id]
-        self.save(behaviours)
-        return behaviours
+        atomic_yaml_dump(self.path, payload)
 
 
 class RecordingStore:
@@ -128,7 +112,7 @@ class RecordingStore:
 
     def save(self, session: RecordingSession) -> None:
         payload = {"version": _SCHEMA_VERSION, "recording": session.to_dict()}
-        _atomic_yaml_dump(self.path, payload)
+        atomic_yaml_dump(self.path, payload)
 
 
 class EventRingStore:
@@ -155,7 +139,7 @@ class EventRingStore:
 
     def save(self, rows: list[dict[str, Any]]) -> None:
         payload = {"version": _SCHEMA_VERSION, "events": rows}
-        _atomic_yaml_dump(self.path, payload)
+        atomic_yaml_dump(self.path, payload)
 
 
 class AnalysisLogStore:
@@ -181,7 +165,7 @@ class AnalysisLogStore:
             return []
 
     def save(self, entries: list[dict[str, Any]]) -> None:
-        _atomic_yaml_dump(self.path, {"runs": entries})
+        atomic_yaml_dump(self.path, {"runs": entries})
 
 
 class NativeAutomationStore:
@@ -216,16 +200,4 @@ class NativeAutomationStore:
             "version": _SCHEMA_VERSION,
             "automations": [r.to_dict() for r in records],
         }
-        _atomic_yaml_dump(self.path, payload)
-
-    def upsert(self, record: NativeAutomationRecord) -> list[NativeAutomationRecord]:
-        """Insert or replace the record with the same id, then save."""
-        records = [r for r in self.load() if r.id != record.id]
-        records.append(record)
-        self.save(records)
-        return records
-
-    def remove(self, automation_id: str) -> list[NativeAutomationRecord]:
-        records = [r for r in self.load() if r.id != automation_id]
-        self.save(records)
-        return records
+        atomic_yaml_dump(self.path, payload)

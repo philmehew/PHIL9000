@@ -9,7 +9,7 @@ storage. Since Phase 4 it does *no* behaviour detection or execution: live
 events only feed the activity feed, the event ring and the teaching
 session. Automations PHIL9000 created run in Home Assistant itself; the
 engine object survives only as the container for candidate and dismissed
-rows (deleted in Phase 5, see docs/native-automations-migration.md).
+rows (deleted in Phase 5).
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import logging
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from . import analysis, conversion, learned, websocket_api
 from .activity import is_feed_noise
@@ -34,6 +34,7 @@ from .const import (
     EVENT_RING_FILE,
     EVENT_RING_LIMIT,
     NATIVE_AUTOMATIONS_FILE,
+    NOT_LOADED,
     OPTION_ANALYSIS_ENABLED,
     PANEL_URL_PATH,
     PANEL_WEBCOMPONENT,
@@ -149,6 +150,22 @@ class Phil9000Runtime:
 
     # -- mutations shared by services and the websocket API --------------
 
+    async def _async_guarded_save(
+        self, hass: HomeAssistant, save: Callable[[Any], None], rows: Any, filename: str
+    ) -> None:
+        """The one persistence policy: an executor save that never raises.
+
+        A save can fail on OSError (disk, permissions) but also on
+        ``yaml.YAMLError``/TypeError from ``safe_dump`` (a poisoned dict).
+        Either way the caller survives — logged, never raised — because the
+        same files are rewritten by the next mutation. Callers hold their
+        store's lock around this.
+        """
+        try:
+            await hass.async_add_executor_job(save, rows)
+        except Exception:  # noqa: BLE001 — persistence must not take the loop down
+            _LOGGER.warning("PHIL9000 could not persist %s", filename, exc_info=True)
+
     def require_behaviour(self, behaviour_id: str) -> Behaviour:
         behaviour = self.engine.behaviours.get(behaviour_id)
         if behaviour is None:
@@ -160,29 +177,28 @@ class Phil9000Runtime:
 
         The snapshot is taken *inside* the lock so the last writer always holds
         the latest in-memory state; overlapping saves can no longer write an
-        older snapshot last. Persistence must never take the loop down.
+        older snapshot last. Persistence must never take the loop down
+        (shared policy: _async_guarded_save).
         """
         async with self._save_lock:
-            try:
-                await hass.async_add_executor_job(
-                    self.store.save, list(self.engine.behaviours.values())
-                )
-            except Exception:  # noqa: BLE001 — persistence must not take the loop down
-                _LOGGER.exception("Failed to persist PHIL9000 behaviours")
+            await self._async_guarded_save(
+                hass,
+                self.store.save,
+                list(self.engine.behaviours.values()),
+                "behaviours.yaml",
+            )
 
     async def async_persist_native(self, hass: HomeAssistant) -> None:
         """Persist native_automations.yaml under the native lock."""
         if self.native_store is None:
             return
         async with self._native_lock:
-            try:
-                await hass.async_add_executor_job(
-                    self.native_store.save, list(self.native_automations)
-                )
-            except OSError:
-                _LOGGER.warning(
-                    "PHIL9000 could not persist %s", "native_automations.yaml", exc_info=True
-                )
+            await self._async_guarded_save(
+                hass,
+                self.native_store.save,
+                list(self.native_automations),
+                "native_automations.yaml",
+            )
 
     async def async_confirm_to_native(
         self, hass: HomeAssistant, behaviour_id: str, name: str | None = None
@@ -248,11 +264,10 @@ class Phil9000Runtime:
         """
         if self.recording_store is None:
             return
-        try:
-            async with self._recording_lock:
-                await hass.async_add_executor_job(self.recording_store.save, self.recording)
-        except OSError:
-            _LOGGER.warning("PHIL9000 could not persist the recording session", exc_info=True)
+        async with self._recording_lock:
+            await self._async_guarded_save(
+                hass, self.recording_store.save, self.recording, "recording.yaml"
+            )
 
     async def async_upsert_native(
         self, hass: HomeAssistant, record: NativeAutomationRecord
@@ -267,14 +282,12 @@ class Phil9000Runtime:
             self.native_automations = [r for r in self.native_automations if r.id != record.id]
             self.native_automations.append(record)
             if self.native_store is not None:
-                try:
-                    await hass.async_add_executor_job(
-                        self.native_store.save, list(self.native_automations)
-                    )
-                except OSError:
-                    _LOGGER.warning(
-                        "PHIL9000 could not persist %s", "native_automations.yaml", exc_info=True
-                    )
+                await self._async_guarded_save(
+                    hass,
+                    self.native_store.save,
+                    list(self.native_automations),
+                    "native_automations.yaml",
+                )
             return list(self.native_automations)
 
     async def async_remove_native(
@@ -304,10 +317,33 @@ class Phil9000Runtime:
         """
         return self.subscriptions.expand(hass.states.async_entity_ids(), self.is_noise)
 
+    def recording_snapshot(self) -> dict[str, Any]:
+        """The recording card payload: session + llm_available + revises line.
+
+        The ONE snapshot builder, shared by the live push (push_recording)
+        and the record_status request, so a panel tab receiving the push and
+        one re-fetching can never disagree about the same card. Every
+        recording response must carry llm_available: the panel replaces its
+        whole snapshot with the payload, and a missing flag flips the card to
+        the simplified no-LLM variant — the bug that made the notes box
+        vanish when deleting a capture. When the pending proposal is a parked
+        revision of a LIVE automation the card must say so: Create applies it
+        to that automation; until then the automation runs unchanged.
+        """
+        snapshot = self.recording.to_dict()
+        snapshot["llm_available"] = self.llm_available
+        proposal_id = self.recording.proposal_id or ""
+        target = self.engine.behaviours.get(proposal_id)
+        if target is not None and target.status is not BehaviourStatus.CANDIDATE:
+            snapshot["proposal_revises"] = target.name
+        native = next((r for r in self.native_automations if r.id == proposal_id), None)
+        if native is not None:
+            snapshot["proposal_revises"] = native.name
+        return snapshot
+
     def push_recording(self) -> None:
         """Push the current session snapshot to every recording subscriber."""
-        payload = self.recording.to_dict()
-        payload["llm_available"] = self.llm_available
+        payload = self.recording_snapshot()
         for subscriber in list(self.recording_subscribers):
             try:
                 subscriber(payload)
@@ -335,10 +371,9 @@ class Phil9000Runtime:
     async def _async_flush_events(self, hass: HomeAssistant) -> None:
         if self.event_store is None:
             return
-        try:
-            await hass.async_add_executor_job(self.event_store.save, list(self.event_rows))
-        except OSError:
-            _LOGGER.warning("PHIL9000 could not persist the events ring", exc_info=True)
+        await self._async_guarded_save(
+            hass, self.event_store.save, list(self.event_rows), "the events ring"
+        )
 
     def cancel_event_save(self) -> None:
         """Stop any pending debounce flush (called on entry unload)."""
@@ -580,10 +615,15 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runtime: Phil9000Runtime | None = hass.data[DOMAIN].pop(entry.entry_id, None)
     if runtime is not None:
         # Cancel any pending debounce flush so it cannot fire against this
-        # popped runtime, then flush the event ring and behaviours ourselves.
-        # Entry unload also runs on HA shutdown, so this is the stop-flush.
+        # popped runtime, then flush the event ring, the recording session
+        # and behaviours ourselves. Entry unload also runs on HA shutdown,
+        # so this is the stop-flush. The recording matters most: captures
+        # persist via untracked fire-and-forget tasks, so without this the
+        # last captures of a demonstration could die with the dying loop —
+        # a crash mid-demonstration must not lose what the user showed it.
         runtime.cancel_event_save()
         await runtime._async_flush_events(hass)
+        await runtime.async_persist_recording(hass)
         await runtime.async_persist_behaviours(hass)
     return True
 
@@ -822,28 +862,43 @@ def _capture_recording(
 # -- confirm / dismiss services -------------------------------------------
 
 
+async def _async_require_admin(
+    hass: HomeAssistant, call: ServiceCall, entry: ConfigEntry
+) -> Phil9000Runtime:
+    """Shared service-handler preamble: admin gate, then the runtime.
+
+    Confirm/dismiss decide whether PHIL9000 acts; run_analysis rewrites
+    candidate definitions. Actions execute with the integration's
+    authority, so only admin users may amend. System calls (no user) stay
+    allowed for automations. One implementation so the auth rule cannot
+    drift between services — and any future service gets it for free.
+    """
+    from homeassistant.exceptions import (  # function-local: purity guard
+        ServiceValidationError,
+        Unauthorized,
+    )
+
+    user_id = call.context.user_id
+    if user_id is not None:
+        user = await hass.auth.async_get_user(user_id)
+        if user is None or not user.is_admin:
+            _LOGGER.warning("Rejected %s call by non-admin user %s", DOMAIN, user_id)
+            raise Unauthorized(call.context)
+    runtime: Phil9000Runtime | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if runtime is None:
+        raise ServiceValidationError(NOT_LOADED)
+    return runtime
+
+
 def _status_service_handler(hass: HomeAssistant, entry: ConfigEntry, status: BehaviourStatus):  # noqa: ANN202
     """Build a confirm/dismiss service handler for this config entry."""
 
     async def handle(call: ServiceCall) -> None:
         from homeassistant.exceptions import (  # function-local: purity guard
             ServiceValidationError,
-            Unauthorized,
         )
 
-        # Confirm/dismiss decide whether PHIL9000 acts; run_analysis rewrites
-        # candidate definitions. Actions execute with the integration's
-        # authority, so only admin users may amend. System calls (no user)
-        # stay allowed for automations.
-        user_id = call.context.user_id
-        if user_id is not None:
-            user = await hass.auth.async_get_user(user_id)
-            if user is None or not user.is_admin:
-                _LOGGER.warning("Rejected %s call by non-admin user %s", DOMAIN, user_id)
-                raise Unauthorized(call.context)
-        runtime: Phil9000Runtime | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
-        if runtime is None:
-            raise ServiceValidationError("PHIL9000 is not loaded")
+        runtime = await _async_require_admin(hass, call, entry)
         behaviour_id = call.data[ATTR_BEHAVIOUR_ID]
         try:
             behaviour = await runtime.async_set_status(hass, behaviour_id, status)
@@ -877,19 +932,9 @@ def _run_analysis_service_handler(hass: HomeAssistant, entry: ConfigEntry):  # n
     async def handle(call: ServiceCall) -> None:  # noqa: ARG001
         from homeassistant.exceptions import (  # function-local: purity guard
             ServiceValidationError,
-            Unauthorized,
         )
 
-        if call.context.user_id is not None:
-            user = await hass.auth.async_get_user(call.context.user_id)
-            if user is None or not user.is_admin:
-                _LOGGER.warning(
-                    "Rejected %s call by non-admin user %s", DOMAIN, call.context.user_id
-                )
-                raise Unauthorized(call.context)
-        runtime: Phil9000Runtime | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
-        if runtime is None:
-            raise ServiceValidationError("PHIL9000 is not loaded")
+        runtime = await _async_require_admin(hass, call, entry)
         try:
             await analysis.async_run_analysis(hass, entry, runtime, trigger="service")
         except analysis.AnalysisUnavailableError as err:
