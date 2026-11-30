@@ -6,11 +6,14 @@ can be serialised to/from YAML (see yaml_store.py).
 
 from __future__ import annotations
 
+import copy
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time
 from enum import StrEnum
 from typing import Any
+
+from .const import DEFAULT_STEP_GAP_SECONDS
 
 
 def ensure_utc(value: datetime) -> datetime:
@@ -86,7 +89,7 @@ class BehaviourStep:
 
     entity_id: str
     to_state: str
-    max_gap_seconds: int = 300
+    max_gap_seconds: int = DEFAULT_STEP_GAP_SECONDS
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -100,7 +103,7 @@ class BehaviourStep:
         return cls(
             entity_id=data["entity_id"],
             to_state=data["to_state"],
-            max_gap_seconds=int(data.get("max_gap_seconds", 300)),
+            max_gap_seconds=int(data.get("max_gap_seconds", DEFAULT_STEP_GAP_SECONDS)),
         )
 
 
@@ -263,7 +266,7 @@ class Behaviour:
             cooldown_seconds=int(data.get("cooldown_seconds", 3600)),
             custom_name=bool(data.get("custom_name", False)),
             created_at=str(data["created_at"]) if data.get("created_at") else None,
-            draft=dict(data["draft"]) if isinstance(data.get("draft"), dict) else None,
+            draft=(copy.deepcopy(data["draft"]) if isinstance(data.get("draft"), dict) else None),
             draft_authored_by=(
                 str(data["draft_authored_by"]) if data.get("draft_authored_by") else None
             ),
@@ -329,8 +332,12 @@ class NativeAutomationRecord:
             id=data["id"],
             name=data["name"],
             description=data.get("description", ""),
-            config=dict(data.get("config") or {}),
-            demo=dict(data.get("demo") or {}),
+            # Deep copies, not shallow dict() ones: nested trigger/action dicts
+            # must not alias the parsed YAML, or an in-place mutator (the
+            # validator's normalisation, future fixes) would corrupt the
+            # stored record behind the loader's back.
+            config=copy.deepcopy(data.get("config") or {}),
+            demo=copy.deepcopy(data.get("demo") or {}),
             created_at=data.get("created_at"),
             hits=int(data.get("hits") or 0),
             source=str(data.get("source") or "recorded"),
@@ -385,15 +392,20 @@ class PatternEvidence:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PatternEvidence:
-        time_start = data.get("time_start")
-        time_end = data.get("time_end")
+        # Same tolerance policy as Behaviour.from_dict (see its comment): a
+        # hand-edited out-of-range weekday is dropped and an unreadable time
+        # bound means unbounded, rather than raising over the row.
         return cls(
             origin=str(data.get("origin") or "learned"),
             triggers=[BehaviourStep.from_dict(s) for s in data.get("triggers", [])],
             actions=[BehaviourAction.from_dict(a) for a in data.get("actions", [])],
-            weekdays=set(data.get("weekdays", [])),
-            time_start=time.fromisoformat(time_start) if time_start else None,
-            time_end=time.fromisoformat(time_end) if time_end else None,
+            weekdays={
+                day
+                for day in data.get("weekdays", [])
+                if isinstance(day, int) and not isinstance(day, bool) and 1 <= day <= 7
+            },
+            time_start=parse_time_or_none(data.get("time_start")),
+            time_end=parse_time_or_none(data.get("time_end")),
             occurrences=int(data.get("occurrences", 0)),
             notes=str(data.get("notes", "")),
             created_at=str(data["created_at"]) if data.get("created_at") else None,

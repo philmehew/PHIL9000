@@ -10,6 +10,8 @@ from custom_components.phil9000.models import (
     BehaviourAction,
     BehaviourStatus,
     BehaviourStep,
+    NativeAutomationRecord,
+    PatternEvidence,
 )
 from custom_components.phil9000.seed import end_of_work_day
 from custom_components.phil9000.yaml_store import AnalysisLogStore, BehaviourStore
@@ -68,6 +70,54 @@ class TestModelRoundTrip:
         )
         assert behaviour.time_start is None
         assert behaviour.time_end == time(22, 30)
+
+    def test_pattern_evidence_from_dict_is_equally_tolerant(self) -> None:
+        """Review #4 F7: PatternEvidence.from_dict used the raw time parser
+        and an uncoerced weekday set — stricter than Behaviour.from_dict for
+        the same hand-edited input, raising over the row. It now shares that
+        tolerance."""
+        evidence = PatternEvidence.from_dict(
+            {
+                "time_start": "nonsense",
+                "time_end": "22:30:00",
+                "weekdays": [0, 3, 8, "wed", True, 7.5],
+            }
+        )
+        assert evidence.time_start is None
+        assert evidence.time_end == time(22, 30)
+        assert evidence.weekdays == {3}
+
+    def test_loaded_rows_do_not_alias_the_parsed_yaml(self) -> None:
+        """Review #4 F9: dict() copies alias NESTED structures into the
+        runtime's rows, so an in-place mutator (validator normalisation,
+        future fixes) could corrupt the loaded record behind the loader's
+        back. Load deep-copies its dict fields."""
+        from typing import Any
+
+        raw: dict[str, Any] = {
+            "id": "x",
+            "name": "x",
+            "draft": {"triggers": [{"platform": "state", "entity_id": "binary_sensor.a"}]},
+        }
+        behaviour = Behaviour.from_dict(raw)
+        assert behaviour.draft is not None
+        behaviour.draft["triggers"][0]["entity_id"] = "light.mutated"
+        assert raw["draft"]["triggers"][0]["entity_id"] == "binary_sensor.a"
+
+        raw_row: dict[str, Any] = {
+            "type": "native",
+            "id": "n1",
+            "name": "n",
+            "config": {
+                "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.k"}}]
+            },
+            "demo": {"triggers": [{"entity_id": "binary_sensor.a"}]},
+        }
+        record = NativeAutomationRecord.from_dict(raw_row)
+        record.config["actions"][0]["target"]["entity_id"] = "light.mutated"
+        record.demo["triggers"].append({"entity_id": "junk"})
+        assert raw_row["config"]["actions"][0]["target"]["entity_id"] == "light.k"
+        assert len(raw_row["demo"]["triggers"]) == 1
 
 
 class TestYamlStore:

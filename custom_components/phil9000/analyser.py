@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from .const import DEFAULT_STEP_GAP_SECONDS
 from .models import Behaviour, BehaviourStatus, BehaviourStep, PatternEvidence, parse_time_or_none
 
 DEFAULT_LOOKBACK_DAYS = 7
@@ -159,7 +160,7 @@ sharpen name/description). Each element must have:
 Each element must have:
   "name": short human name,
   "description": one sentence of what the PERSON seems to be doing,
-  "steps": [{{"entity_id": "...", "to_state": "...", "max_gap_seconds": 300}}, ...],
+  "steps": [{{"entity_id": "...", "to_state": "...", "max_gap_seconds": {default_gap}}}, ...],
 and optionally:
   "weekdays": ISO weekday numbers (1=Mon..7=Sun) if the pattern only occurs on some days,
   "time_start"/"time_end": "HH:MM" UTC window in which the first step usually occurs.
@@ -175,7 +176,7 @@ Think like a detective studying this household:
 - Weekday/weekend differences: later weekend wake times, different evening shapes —
   use "weekdays" to say which days a pattern belongs to.
 - Steps don't have to be seconds apart. Set max_gap_seconds to the real rhythm
-  (e.g. 3600 for a slow wind-down over an hour); 300 is only the default.
+  (e.g. 3600 for a slow wind-down over an hour); {default_gap} is only the default.
 
 Ignore, because they are automations or noise rather than behaviour:
 - Sensor→light echoes (motion or presence switching lights within seconds) — the
@@ -308,7 +309,10 @@ def build_prompt(summary: str, existing: list[Behaviour], template: str | None =
     candidate-only protocol no matter what the prompt asked for.
     """
     return LLM_JSON_OUTPUT_RULE + (template or PROMPT_TEMPLATE).format(
-        summary=summary, known=_render_existing(existing), cap=MAX_PROPOSALS_PER_RUN
+        summary=summary,
+        known=_render_existing(existing),
+        cap=MAX_PROPOSALS_PER_RUN,
+        default_gap=DEFAULT_STEP_GAP_SECONDS,
     )
 
 
@@ -550,9 +554,9 @@ def _to_behaviour(item: object) -> Behaviour | None:
         if "." not in entity_id or not isinstance(to_state, str) or not to_state:
             return None
         try:
-            gap = int(step_raw.get("max_gap_seconds", 300))
+            gap = int(step_raw.get("max_gap_seconds", DEFAULT_STEP_GAP_SECONDS))
         except (TypeError, ValueError):
-            gap = 300
+            gap = DEFAULT_STEP_GAP_SECONDS
         steps.append(BehaviourStep(entity_id, to_state, max(5, min(gap, 24 * 3600))))
 
     weekdays: set[int] = set()

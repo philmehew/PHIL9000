@@ -152,6 +152,38 @@ ATTR_BEHAVIOUR_ID = "behaviour_id"
 # prompted and validated.
 WEEKDAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
+
+def weekday_name(day: object) -> str | None:
+    """ISO weekday number (Mon=1 … Sun=7) as the lower-case name above, or
+    None when out of range. The one guarded mapping the compiler and the
+    validator share (their outputs must agree with each other and with the
+    prompt); a hand-built 0/8 or bool is dropped, never mis-indexed.
+    """
+    if isinstance(day, int) and not isinstance(day, bool) and 1 <= day <= 7:
+        return WEEKDAY_NAMES[day - 1]
+    return None
+
+
+# The one default a pattern step waits between steps — BehaviourStep's
+# dataclass default, the analysis reply parser and the prompt all read it.
+DEFAULT_STEP_GAP_SECONDS = 300
+
+# Shared length caps: display names, descriptions and quoted model replies
+# are truncated to the same widths wherever they are stored or shown.
+NAME_LIMIT = 120
+DESCRIPTION_LIMIT = 500
+REPLY_LIMIT = 500
+# How much of a model reply is quoted back in not-YAML/not-JSON errors.
+REPLY_HEAD_LIMIT = 160
+
+# The stand-in action a placeholder automation calls until the user refines
+# it into real ones; the validator tolerates the service not existing.
+PLACEHOLDER_SERVICE = "persistent_notification.create"
+
+# When the nightly analysis runs (household-local time).
+NIGHTLY_HOUR = 3
+NIGHTLY_MINUTE = 30
+
 # The tail shared by the agent-configuration errors (empty/non-JSON/non-YAML
 # replies): one wording wherever the model itself is misconfigured.
 AGENT_TUNING_HINT = "check the agent's model and max-tokens settings"

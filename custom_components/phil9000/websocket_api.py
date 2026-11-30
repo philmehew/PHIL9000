@@ -24,7 +24,9 @@ from .const import (
     CONF_ENTITIES,
     CONF_EXCLUDE_ENTITIES,
     CONFIG_DIR,
+    DESCRIPTION_LIMIT,
     DOMAIN,
+    NAME_LIMIT,
     NO_ACTIONS_NOTE,
     NOT_LOADED,
     OBSERVABLE_DOMAINS,
@@ -32,7 +34,12 @@ from .const import (
     domain_label_parts,
 )
 from .models import Behaviour, BehaviourStatus, ensure_utc
-from .recording import direct_native_automation, suggest_native_name, summarise_automation
+from .recording import (
+    BEHAVIOUR_ID_PREFIX,
+    direct_native_automation,
+    suggest_native_name,
+    summarise_automation,
+)
 from .subscriptions import is_valid_entity_id
 
 if TYPE_CHECKING:
@@ -632,9 +639,7 @@ def async_setup(hass: HomeAssistant) -> None:
             return
         async with runtime.recording_command():
             runtime.recording.set_mode(msg["mode"])
-            await runtime.async_persist_recording(hass)
-            runtime.push_recording()
-            connection.send_result(msg["id"], runtime.recording_snapshot())
+            connection.send_result(msg["id"], await runtime.async_commit_recording(hass))
 
     @websocket_api.websocket_command(
         {
@@ -656,9 +661,7 @@ def async_setup(hass: HomeAssistant) -> None:
                     msg["id"], websocket_api.ERR_NOT_FOUND, f"unknown item {msg['item_id']!r}"
                 )
                 return
-            await runtime.async_persist_recording(hass)
-            runtime.push_recording()
-            connection.send_result(msg["id"], runtime.recording_snapshot())
+            connection.send_result(msg["id"], await runtime.async_commit_recording(hass))
 
     @websocket_api.websocket_command(
         {
@@ -676,9 +679,7 @@ def async_setup(hass: HomeAssistant) -> None:
         async with runtime.recording_command():
             runtime.recording.notes = msg["notes"].strip()
             runtime.recording.touch()
-            await runtime.async_persist_recording(hass)
-            runtime.push_recording()
-            connection.send_result(msg["id"], runtime.recording_snapshot())
+            connection.send_result(msg["id"], await runtime.async_commit_recording(hass))
 
     @websocket_api.websocket_command(
         {
@@ -705,9 +706,7 @@ def async_setup(hass: HomeAssistant) -> None:
                 if pending is not None and pending.status is BehaviourStatus.CANDIDATE:
                     runtime.engine.remove_behaviour(proposal_id or "")
                     await runtime.async_persist_behaviours(hass)
-            await runtime.async_persist_recording(hass)
-            runtime.push_recording()
-            connection.send_result(msg["id"], runtime.recording_snapshot())
+            connection.send_result(msg["id"], await runtime.async_commit_recording(hass))
 
     async def _async_proposal(
         hass: HomeAssistant,
@@ -795,10 +794,10 @@ def async_setup(hass: HomeAssistant) -> None:
                     "; ".join(summarise_automation(config))[:300]
                     or (f"Recorded: {session.notes.strip()}"[:300])
                 )
-                automation_id = f"rec-{uuid.uuid4().hex[:12]}"
+                automation_id = f"{BEHAVIOUR_ID_PREFIX}{uuid.uuid4().hex[:12]}"
             elif session.proposal and session.proposal.get("native"):
                 config = dict(session.proposal.get("config") or {})
-                name = str(session.proposal.get("name") or "Recorded routine")[:120]
+                name = str(session.proposal.get("name") or "Recorded routine")[:NAME_LIMIT]
                 if name == "Recorded routine":
                     # Rows staged before meaningful naming existed (or a model
                     # that omitted the alias): derive it from the automation.
@@ -806,7 +805,7 @@ def async_setup(hass: HomeAssistant) -> None:
                 description = (
                     str(session.proposal.get("description") or "").strip()
                     or "; ".join(summarise_automation(config))[:300]
-                )[:500]
+                )[:DESCRIPTION_LIMIT]
                 automation_id = str(session.proposal.get("automation_id") or "")
                 if not automation_id:
                     connection.send_error(
@@ -820,7 +819,7 @@ def async_setup(hass: HomeAssistant) -> None:
                     "no proposal to create — press Propose automation first",
                 )
                 return
-            user_name = str(msg.get("name") or "").strip()[:120]
+            user_name = str(msg.get("name") or "").strip()[:NAME_LIMIT]
             if user_name:
                 name = user_name
 
@@ -898,8 +897,7 @@ def async_setup(hass: HomeAssistant) -> None:
                 )
                 return
             runtime.recording.clear()
-            await runtime.async_persist_recording(hass)
-            runtime.push_recording()
+            await runtime.async_commit_recording(hass)
             _LOGGER.info("Created native automation %r (%s)", name, automation_id)
             connection.send_result(
                 msg["id"],

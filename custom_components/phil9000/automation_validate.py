@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from .const import WEEKDAY_NAMES
+from .const import PLACEHOLDER_SERVICE, weekday_name
 from .subscriptions import is_valid_entity_id
 
 # Canonical entity-id shape for embedded template scanning: ``domain.object``
@@ -85,7 +85,6 @@ class NativeValidation:
 # tolerate it and let Create re-validate against the live registry. Matching is
 # on the exact "service … does not exist" phrase, not a bare substring, so an
 # unrelated error that happens to name the service is never silently forgiven.
-PLACEHOLDER_SERVICE = "persistent_notification.create"
 
 
 def report_tolerates_placeholder(report: NativeValidation) -> bool:
@@ -145,9 +144,10 @@ def _normalise_weekdays(config: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         nonlocal changed
         if isinstance(value, list):
             return [conv(item) for item in value]
-        if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 7:
+        name = weekday_name(value)
+        if name is not None:
             changed = True
-            return WEEKDAY_NAMES[value - 1]
+            return name
         return value
 
     def walk(node: Any) -> Any:

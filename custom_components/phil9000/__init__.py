@@ -35,6 +35,8 @@ from .const import (
     EVENT_RING_FILE,
     EVENT_RING_LIMIT,
     NATIVE_AUTOMATIONS_FILE,
+    NIGHTLY_HOUR,
+    NIGHTLY_MINUTE,
     NOT_LOADED,
     OPTION_ANALYSIS_ENABLED,
     PANEL_URL_PATH,
@@ -233,8 +235,7 @@ class Phil9000Runtime:
         async with self.recording_command():
             if behaviour_id == self.recording.proposal_id and self.recording.mode is not None:
                 self.recording.clear()
-                await self.async_persist_recording(hass)
-                self.push_recording()
+                await self.async_commit_recording(hass)
         return record
 
     async def async_set_status(
@@ -274,11 +275,11 @@ class Phil9000Runtime:
     async def async_persist_recording(self, hass: HomeAssistant) -> None:
         """Write recording.yaml; a session save must never break the caller.
 
-        Under the recording lock: every capture fires its own save task and
-        the LLM passes save too, so without serialising, two executor writes
-        can interleave and an older snapshot land last — losing the newest
-        capture (the user's effort). Same reason behaviours and native rows
-        have their locks.
+        Under the recording lock: the debounced capture flush, the LLM
+        passes and the panel commands all save too, so without serialising,
+        two executor writes can interleave and an older snapshot land last —
+        losing the newest capture (the user's effort). Same reason behaviours
+        and native rows have their locks.
         """
         if self.recording_store is None:
             return
@@ -286,6 +287,16 @@ class Phil9000Runtime:
             await self._async_guarded_save(
                 hass, self.recording_store.save, self.recording, "recording.yaml"
             )
+
+    async def async_commit_recording(self, hass: HomeAssistant) -> dict[str, Any]:
+        """The one ordered tail of every recording command: persist, push,
+        then hand back the snapshot for the response. Persisting BEFORE the
+        push means a panel tab receiving the push can never see state the
+        disk does not have; one method so the order cannot drift between
+        callers."""
+        await self.async_persist_recording(hass)
+        self.push_recording()
+        return self.recording_snapshot()
 
     async def async_upsert_native(
         self, hass: HomeAssistant, record: NativeAutomationRecord
@@ -599,7 +610,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         def _nightly(now) -> None:  # noqa: ANN001
             hass.async_create_task(_async_nightly_analysis(hass, entry, runtime))
 
-        entry.async_on_unload(async_track_time_change(hass, _nightly, hour=3, minute=30, second=0))
+        entry.async_on_unload(
+            async_track_time_change(
+                hass, _nightly, hour=NIGHTLY_HOUR, minute=NIGHTLY_MINUTE, second=0
+            )
+        )
         _LOGGER.debug("PHIL9000 nightly analysis scheduled (03:30)")
 
     await _async_ensure_ui(hass)

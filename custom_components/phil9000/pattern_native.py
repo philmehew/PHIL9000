@@ -46,7 +46,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .const import NO_ACTIONS_NOTE, WEEKDAY_NAMES
+from .const import NO_ACTIONS_NOTE, weekday_name
 from .models import Behaviour, BehaviourStep, action_to_script_call
 
 _EVENT_DOMAIN = "event"
@@ -161,7 +161,7 @@ def compile_behaviour(behaviour: Behaviour) -> CompiledPattern:
         # "sun", an 8 would IndexError) is dropped rather than misfired. Loaded
         # rows are already coerced in Behaviour.from_dict.
         time_condition["weekday"] = [
-            WEEKDAY_NAMES[day - 1] for day in sorted(behaviour.weekdays) if 1 <= day <= 7
+            name for day in sorted(behaviour.weekdays) if (name := weekday_name(day))
         ]
     # HA's time condition accepts `after` and/or `before` independently, so a
     # one-sided bound compiles one-sided. Requiring both (the old `and`) dropped

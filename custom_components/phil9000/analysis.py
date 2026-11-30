@@ -39,10 +39,13 @@ from .const import (
     ANALYSIS_LOG_LIMIT,
     CONF_ENTITIES,
     CONF_EXCLUDE_ENTITIES,
+    DESCRIPTION_LIMIT,
+    NAME_LIMIT,
     OPTION_AGENT_ID,
     OPTION_AI_ENABLED,
     OPTION_ANALYSIS_DAYS,
     OPTION_CUSTOM_PROMPT,
+    REPLY_HEAD_LIMIT,
 )
 from .learned import allowed_entities_for as learned_allowed_entities_for
 from .models import Behaviour, BehaviourStatus
@@ -117,7 +120,25 @@ _AutomationValidator = Callable[[dict[str, Any]], tuple[dict[str, Any] | None, s
 
 def _reply_head(reply: str) -> str:
     """The first words of a reply, quoted in not-YAML error messages."""
-    return " ".join(reply.split())[:160]
+    return " ".join(reply.split())[:REPLY_HEAD_LIMIT]
+
+
+def _staged_native_proposal(
+    *, automation_id: str, name: str, description: str, config: dict[str, Any]
+) -> dict[str, Any]:
+    """One proposal dict for every route that parks a native automation on
+    the recording session (proposal pass, native refine): the same keys,
+    the same caps and the same YAML rendering, so a card cannot see one
+    route's shape and another's."""
+    return {
+        "native": True,
+        "automation_id": automation_id,
+        "name": name[:NAME_LIMIT],
+        "description": description[:DESCRIPTION_LIMIT],
+        "config": config,
+        "summary": summarise_automation(config),
+        "yaml": yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
+    }
 
 
 async def _negotiate_automation(
@@ -756,7 +777,7 @@ async def _async_analysis_pass(
             "whole output budget on hidden thinking and leave no content)"
         )
     if extract_reply_json(reply) is None:
-        head = " ".join(reply.split())[:160]
+        head = _reply_head(reply)
         raise AnalysisUnavailableError(
             f"the conversation agent's reply was not JSON (starts: “{head}”) — " + AGENT_TUNING_HINT
         )
@@ -813,7 +834,7 @@ async def _async_analysis_pass(
         and not support_run.dismissed
         and not support_run.changed
     ):
-        head = " ".join(reply.split())[:150]
+        head = _reply_head(reply)
         log_run(runtime, "info", f"Empty result — reply head: “{head}”")
     if result.refined or result.new or support_run.dismissed or support_run.changed:
         for behaviour in result.new:
@@ -1009,15 +1030,9 @@ async def async_run_recording_pass(
             else f"{BEHAVIOUR_ID_PREFIX}{uuid.uuid4().hex[:12]}"
         )
         summary = summarise_automation(config)
-        staged = {
-            "native": True,
-            "automation_id": proposal_id,
-            "name": name[:120],
-            "description": description[:500],
-            "config": config,
-            "summary": summary,
-            "yaml": yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
-        }
+        staged = _staged_native_proposal(
+            automation_id=proposal_id, name=name, description=description, config=config
+        )
         async with runtime.recording_command():
             if session.changes != seen:
                 raise AnalysisUnavailableError(
@@ -1322,15 +1337,12 @@ async def async_run_native_refine(
 
         # Park on the session — the live automation is never touched here:
         # only Create automation (record_save) applies the revision.
-        staged = {
-            "native": True,
-            "automation_id": automation_id,
-            "name": record.name,
-            "description": record.description,
-            "config": config,
-            "summary": summarise_automation(config),
-            "yaml": yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
-        }
+        staged = _staged_native_proposal(
+            automation_id=automation_id,
+            name=record.name,
+            description=record.description,
+            config=config,
+        )
         async with runtime.recording_command():
             if session.changes != seen:
                 raise AnalysisUnavailableError(
@@ -1409,7 +1421,7 @@ async def async_run_behaviour_refine(
         reply = await _call_agent_with_json_repair(runtime, hass, agent_id, prompt, call)
         result = parse_automation_reply(reply, refine_session_from_behaviour(behaviour))
         if result is None:
-            head = " ".join(reply.split())[:160]
+            head = _reply_head(reply)
             raise AnalysisUnavailableError(
                 f"the agent reply was not JSON (starts: “{head}”) — check the agent's "
                 "model and max-tokens settings"

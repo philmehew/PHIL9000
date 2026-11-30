@@ -948,6 +948,33 @@ async def test_capture_persists_are_debounced(hass: HomeAssistant, tmp_path) -> 
     assert [i.entity_id for i in saved.triggers] == [OFFICE]  # …and wrote it itself
 
 
+async def test_commit_recording_persists_before_pushing(hass: HomeAssistant, tmp_path) -> None:
+    """Review #4 F6: persist→push→snapshot was hand-written at six call
+    sites; async_commit_recording owns the order now. Pinned contract: the
+    disk already carries the change by the time subscribers receive the
+    push, and the response snapshot matches."""
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    hass.config.config_dir = str(config_dir)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+
+    events: list[str] = []
+    real_save = runtime.recording_store.save
+
+    def spy_save(session: object) -> None:
+        events.append("save")
+        real_save(session)
+
+    runtime.recording_store.save = spy_save  # type: ignore[method-assign]
+    runtime.recording_subscribers.append(lambda _payload: events.append("push"))
+    runtime.recording.notes = "ordered"
+
+    snapshot = await runtime.async_commit_recording(hass)
+    assert events == ["save", "push"]
+    assert snapshot["notes"] == "ordered"
+
+
 async def test_unload_persists_the_recording_session(hass: HomeAssistant, tmp_path) -> None:
     """F8 regression: sensor captures persist via untracked fire-and-forget
     tasks, so unload (which also runs on HA shutdown) must flush the session

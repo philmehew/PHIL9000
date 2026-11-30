@@ -34,6 +34,7 @@ from .analyser import DEFAULT_LOOKBACK_DAYS, PROMPT_TEMPLATE
 from .const import (
     CONF_ENTITIES,
     DEFAULT_OBSERVABLE_DOMAINS,
+    DEFAULT_STEP_GAP_SECONDS,
     DOMAIN,
     OBSERVABLE_DOMAIN_LABELS,
     OBSERVABLE_DOMAINS,
@@ -271,7 +272,7 @@ def _validate_prompt_template(template: str) -> str | None:
     if "{summary}" not in template:
         return "prompt_needs_summary"
     try:
-        template.format(summary="", known="", cap=0)
+        template.format(summary="", known="", cap=0, default_gap=DEFAULT_STEP_GAP_SECONDS)
     except (KeyError, IndexError, ValueError):
         return "prompt_invalid"
     return None

@@ -27,6 +27,7 @@ from typing import Any
 import yaml
 
 from .analyser import LLM_JSON_OUTPUT_RULE, extract_reply_json
+from .const import DEFAULT_STEP_GAP_SECONDS, DESCRIPTION_LIMIT, NAME_LIMIT, REPLY_LIMIT
 from .models import (
     Behaviour,
     BehaviourAction,
@@ -933,7 +934,7 @@ def parse_automation_reply(text: str, session: RecordingSession) -> ProposalResu
                 f"{'/'.join(trigger_states[entity_id])} — kept as proposed"
             )
         gap_raw = step.get("max_gap_seconds")
-        gap = _clamp_int(gap_raw, default=300, low=5, high=86400)
+        gap = _clamp_int(gap_raw, default=DEFAULT_STEP_GAP_SECONDS, low=5, high=86400)
         try:
             gap_number = int(str(gap_raw).strip())
             if gap != gap_number:
@@ -1018,15 +1019,15 @@ def parse_automation_reply(text: str, session: RecordingSession) -> ProposalResu
         pass  # missing/invalid: the default applies, nothing asked-for is lost
 
     result.proposal = {
-        "name": (str(payload.get("name", "")).strip() or "Recorded routine")[:120],
-        "description": str(payload.get("description", "")).strip()[:500],
+        "name": (str(payload.get("name", "")).strip() or "Recorded routine")[:NAME_LIMIT],
+        "description": str(payload.get("description", "")).strip()[:DESCRIPTION_LIMIT],
         "steps": steps,
         "weekdays": sorted(weekdays),
         "time_start": time_start.isoformat(timespec="minutes") if time_start else None,
         "time_end": time_end.isoformat(timespec="minutes") if time_end else None,
         "cooldown_seconds": cooldown,
         "actions": actions,
-        "reply": str(payload.get("reply", "")).strip()[:500],
+        "reply": str(payload.get("reply", "")).strip()[:REPLY_LIMIT],
     }
     # Ground the reply in the actual definition: the model describes what it
     # did for its REQUEST, but the guardrails may have corrected it (a
