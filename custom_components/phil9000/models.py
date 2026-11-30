@@ -99,14 +99,6 @@ class Observation:
     timestamp: datetime
     old_state: str | None = None
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "entity_id": self.entity_id,
-            "new_state": self.new_state,
-            "timestamp": self.timestamp.isoformat(),
-            "old_state": self.old_state,
-        }
-
 
 @dataclass(slots=True)
 class BehaviourStep:
