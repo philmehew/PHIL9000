@@ -20,6 +20,7 @@ import os
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from . import analysis, conversion, learned, websocket_api
@@ -626,16 +627,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # presses through the device-trigger platform — no bus event, no state
     # change. Attach the way automations do so every button is visible with
     # zero per-device setup (see device_triggers.py and presses.py).
-    from homeassistant.util import dt as dt_util  # function-local: purity guard
-
     from .device_triggers import async_start_press_watch  # function-local: purity guard
 
-    async def _handle_trigger_press(entity_id: str, event_name: str) -> None:
-        if not runtime.subscriptions.matches(entity_id, runtime.is_noise):
-            return
-        _ingest_press(hass, runtime, entity_id, event_name, dt_util.utcnow())
-
-    stop_press_watch = await async_start_press_watch(hass, _handle_trigger_press)
+    stop_press_watch = await async_start_press_watch(
+        hass, partial(_handle_trigger_press, hass, runtime)
+    )
     entry.async_on_unload(stop_press_watch)
 
     # Phase 4: hand legacy engine-run rows over to Home Assistant. The create
@@ -936,6 +932,26 @@ def _ingest_press(
         # Presses are always real activity: skip the state-transition
         # noise rules (there is no previous state to compare against).
         _capture_recording(hass, runtime, runtime.recording.mode, observation, skip_noise=True)
+
+
+async def _handle_trigger_press(
+    hass: HomeAssistant, runtime: Phil9000Runtime, entity_id: str, event_name: str
+) -> None:
+    """Feed one device-trigger press (legacy remotes) into everything.
+
+    The third ingest path, beside the state-changed and "event" bus
+    listeners — so it carries the same unload-window guard (review #8 F1):
+    HA may fire an attached trigger while we are tearing down, and an
+    unguarded press would re-capture into the popped runtime and re-arm
+    the event-save debounce against it.
+    """
+    if runtime.stopped:
+        return  # unload window: same reason as the two bus listeners
+    from homeassistant.util import dt as dt_util  # function-local: purity guard
+
+    if not runtime.subscriptions.matches(entity_id, runtime.is_noise):
+        return
+    _ingest_press(hass, runtime, entity_id, event_name, dt_util.utcnow())
 
 
 def _event_bus_handler(

@@ -130,16 +130,30 @@ async def async_start_press_watch(
     """Attach now and keep attached: rescan on device/entity registry changes."""
     state: dict[str, Callable[[], None] | None] = {"detach": None}
     pending: dict[str, Any] = {"timer": None}
+    # stop() ran: nothing may attach again (review #8 F1). A rescan armed
+    # before unload keeps an HA timer that can fire during the unload
+    # window, and its _attach is untracked — stop() cannot cancel a task
+    # that is mid-await. Both checkpoints below make the late task undo
+    # itself instead of leaving live press listeners on a torn-down runtime.
+    stopped = {"flag": False}
 
     async def _attach() -> None:
+        if stopped["flag"]:
+            return
         if state["detach"] is not None:
             state["detach"]()
             state["detach"] = None
-        state["detach"] = await async_attach_presses(hass, on_press)
+        detach = await async_attach_presses(hass, on_press)
+        if stopped["flag"]:
+            detach()  # stop() ran while the scan was in flight: undo
+            return
+        state["detach"] = detach
 
     @callback
     def _rescan(_now: Any) -> None:  # noqa: ARG001
         pending["timer"] = None
+        if stopped["flag"]:
+            return
         hass.async_create_task(_attach())
 
     @callback
@@ -156,6 +170,7 @@ async def async_start_press_watch(
     await _attach()
 
     def stop() -> None:
+        stopped["flag"] = True
         for unsub in listener_unsubs:
             unsub()
         if pending["timer"] is not None:

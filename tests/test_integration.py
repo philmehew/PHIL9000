@@ -687,6 +687,73 @@ async def test_legacy_trigger_presses_reach_the_pipeline(hass: HomeAssistant, mo
     assert feed[0]["event"] is True
 
 
+async def test_device_trigger_press_dropped_during_the_unload_window(
+    hass: HomeAssistant,
+) -> None:
+    """Review #8 F1: the device-trigger press path missed the stopped guard
+    its two bus siblings have — a press arriving after async_unload_entry
+    set the flag re-captured into the popped runtime and re-armed the
+    event-save debounce against it."""
+    from custom_components.phil9000 import _handle_trigger_press
+
+    await setup_entry(hass, data={CONF_ENTITIES: ["event"]})
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.event_rows.clear()  # the phpc config dir is shared between tests
+
+    # Positive control: while the runtime is live, the press lands.
+    await _handle_trigger_press(hass, runtime, "event.front_room_remote_action", "toggle")
+    assert len(runtime.event_rows) == 1
+
+    runtime.stopped = True  # what async_unload_entry does before anything else
+    await _handle_trigger_press(hass, runtime, "event.front_room_remote_action", "hold")
+    assert len(runtime.event_rows) == 1  # dropped: no capture into the popped runtime
+
+
+async def test_press_watch_rescan_cannot_reattach_after_stop(
+    hass: HomeAssistant, monkeypatch
+) -> None:
+    """Review #8 F1: _rescan scheduled _attach through an untracked task, so
+    a rescan armed before unload could re-attach triggers AFTER stop() had
+    detached — leaving live press listeners on a torn-down runtime."""
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    import custom_components.phil9000.device_triggers as press_watcher
+
+    gate = asyncio.Event()
+    log: list[str] = []
+
+    async def fake_attach(hass_, on_press):  # noqa: ANN001, ARG001
+        number = 1 + sum(1 for entry_name in log if entry_name.startswith("attach"))
+        if number == 2:
+            await gate.wait()  # this scan is still mid-await when stop() runs
+        log.append(f"attach{number}")
+        return lambda: log.append(f"detach{number}")
+
+    async def on_press(entity_id: str, event_type: str) -> None:  # noqa: ARG001
+        return None
+
+    monkeypatch.setattr(press_watcher, "async_attach_presses", fake_attach)
+
+    stop = await press_watcher.async_start_press_watch(hass, on_press)
+    assert log == ["attach1"]
+
+    # Arm the debounced rescan and let its untracked task start and block.
+    hass.bus.async_fire("device_registry_updated")
+    await hass.async_block_till_done()
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=30))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    stop()  # the unload path: detaches everything attached so far
+    assert log == ["attach1", "detach1"]
+
+    gate.set()  # the in-flight scan finishes — it must undo itself
+    await hass.async_block_till_done()
+    assert log == ["attach1", "detach1", "attach2", "detach2"]
+
+
 async def test_trigger_presses_skipped_for_native_event_devices(
     hass: HomeAssistant, monkeypatch
 ) -> None:
