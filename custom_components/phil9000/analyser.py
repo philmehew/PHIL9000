@@ -237,23 +237,31 @@ def summarise_history(
     kept.
     """
 
+    # Per-entity preprocessing (the constant-state scan, the day-compression
+    # of a refresh-spam entity) does not depend on the cap — do it ONCE, so
+    # the halving loop below re-renders from prepared rows instead of
+    # re-scanning every event in the window per pass.
+    prepared: list[tuple[str, list[tuple[datetime, str]]]] = []
+    for entity_id in sorted(events_by_entity):
+        all_events = events_by_entity[entity_id]
+        # Every firing of an event entity (button, remote) is a discrete
+        # human action: "toggle" repeated five times is five presses, not
+        # one state refreshing on a timer. Never compress or drop them.
+        constant = len({state for _, state in all_events}) <= 1 and not entity_id.startswith(
+            "event."
+        )
+        if constant and len(all_events) > MAX_EVENTS_PER_ENTITY:
+            continue
+        if constant:
+            latest_by_day: dict[str, tuple[datetime, str]] = {}
+            for moment, state in all_events:
+                latest_by_day[moment.astimezone(UTC).strftime("%a %Y-%m-%d")] = (moment, state)
+            all_events = [latest_by_day[day] for day in sorted(latest_by_day)]
+        prepared.append((entity_id, all_events))
+
     def build(cap: int) -> list[str]:
         out: list[str] = []
-        for entity_id in sorted(events_by_entity):
-            all_events = events_by_entity[entity_id]
-            # Every firing of an event entity (button, remote) is a discrete
-            # human action: "toggle" repeated five times is five presses, not
-            # one state refreshing on a timer. Never compress or drop them.
-            constant = len({state for _, state in all_events}) <= 1 and not entity_id.startswith(
-                "event."
-            )
-            if constant and len(all_events) > MAX_EVENTS_PER_ENTITY:
-                continue
-            if constant:
-                latest_by_day: dict[str, tuple[datetime, str]] = {}
-                for moment, state in all_events:
-                    latest_by_day[moment.astimezone(UTC).strftime("%a %Y-%m-%d")] = (moment, state)
-                all_events = [latest_by_day[day] for day in sorted(latest_by_day)]
+        for entity_id, all_events in prepared:
             events = all_events[-cap:]
             truncated = len(all_events) - len(events)
             by_day: dict[str, list[str]] = {}

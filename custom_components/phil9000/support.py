@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from statistics import median
 
 from .models import Behaviour, BehaviourStatus, BehaviourStep, NativeAutomationRecord, Observation
@@ -98,6 +98,21 @@ def _shift(moment: time, delta: timedelta) -> time:
     return base.time()
 
 
+def _utc(moment: datetime) -> datetime:
+    """The moment in UTC.
+
+    The history's timestamps are UTC-aware at every source (state machine's
+    ``last_changed``, the event bus's ``time_fired``, the recorder), so this
+    conversion is exact — but the weekday and window semantics below are
+    DECLARED UTC (the prompt, the digest and Behaviour.time_start/end all
+    say so), so every comparison normalises through it instead of trusting
+    the incoming offset. A stray non-UTC-aware row is then judged by its UTC
+    time of day like every other row, rather than silently comparing local
+    wall-clock against a UTC window.
+    """
+    return moment.astimezone(UTC)
+
+
 def _step_matches(step: BehaviourStep, observation: Observation) -> bool:
     if observation.entity_id != step.entity_id:
         return False
@@ -149,9 +164,10 @@ def _replay_chains(
     def opens(observation: Observation) -> bool:
         if not _step_matches(first, observation):
             return False
-        if weekdays and observation.timestamp.isoweekday() not in weekdays:
+        moment = _utc(observation.timestamp)
+        if weekdays and moment.isoweekday() not in weekdays:
             return False
-        return _in_time_window(observation.timestamp.time(), time_start, time_end)
+        return _in_time_window(moment.time(), time_start, time_end)
 
     chains: list[list[Observation]] = []
     partial: list[Observation] = []
@@ -233,7 +249,7 @@ def replay(
         for chain in chains
         if len(chain) > 1
     ]
-    first_times = tuple(sorted(chain[0].timestamp.time() for chain in chains))
+    first_times = tuple(sorted(_utc(chain[0].timestamp).time() for chain in chains))
     return Support(
         occurrences=len(chains),
         median_gap_seconds=median(spans) if spans else None,

@@ -209,6 +209,15 @@ class Phil9000Runtime:
                 "behaviours.yaml",
             )
 
+    async def async_persist_analysis_log(self, hass: HomeAssistant) -> None:
+        """Write the analysis log file; a log write must never sink a run
+        (shared guarded-save policy: _async_guarded_save)."""
+        if self.analysis_log_store is None:
+            return
+        await self._async_guarded_save(
+            hass, self.analysis_log_store.save, list(self.analysis_log), "the analysis log"
+        )
+
     async def async_persist_native(self, hass: HomeAssistant) -> None:
         """Persist native_automations.yaml under the native lock."""
         if self.native_store is None:
@@ -401,13 +410,15 @@ class Phil9000Runtime:
         async def _flush(now: datetime) -> None:  # noqa: ARG001
             self._event_save_pending = False
             self._event_save_cancel = None
-            await self._async_flush_events(hass)
+            await self.async_flush_events(hass)
 
         # Keep the cancel handle so unload can stop this firing against a
         # runtime that is already being torn down (and flush it itself).
         self._event_save_cancel = async_call_later(hass, SAVE_DEBOUNCE_SECONDS, _flush)
 
-    async def _async_flush_events(self, hass: HomeAssistant) -> None:
+    async def async_flush_events(self, hass: HomeAssistant) -> None:
+        """Persist the event ring now (the debounce timer's target; the
+        unload stop-flush calls it directly)."""
         if self.event_store is None:
             return
         await self._async_guarded_save(
@@ -731,7 +742,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         runtime.cancel_event_save()
         runtime.cancel_recording_save()
         runtime.cancel_hits_save()
-        await runtime._async_flush_events(hass)
+        await runtime.async_flush_events(hass)
         await runtime.async_persist_recording(hass)
         await runtime.async_persist_native(hass)
         await runtime.async_persist_behaviours(hass)

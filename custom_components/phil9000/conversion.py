@@ -99,7 +99,7 @@ async def async_run_conversion(hass: HomeAssistant, runtime: Phil9000Runtime) ->
             f"{len(rows)} legacy behaviour(s) await conversion, but Home Assistant's "
             "automation engine is unavailable — nothing runs them until it loads",
         )
-        await analysis.async_persist_log(hass, runtime)
+        await runtime.async_persist_analysis_log(hass)
         return report
     analysis.log_run(
         runtime,
@@ -131,5 +131,5 @@ async def async_run_conversion(hass: HomeAssistant, runtime: Phil9000Runtime) ->
             "info",
             f"Converted “{behaviour.name}” to a Home Assistant automation ({behaviour.id})",
         )
-    await analysis.async_persist_log(hass, runtime)
+    await runtime.async_persist_analysis_log(hass)
     return report

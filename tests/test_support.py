@@ -7,7 +7,7 @@ exact matcher and aging policy directly, mirroring the retired engine's cases.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 
 from custom_components.phil9000.models import (
     Behaviour,
@@ -118,6 +118,49 @@ class TestReplay:
             _steps((OFFICE, "off"), (KITCHEN, "on")), set(), time(22), time(6), history
         )
         assert support.occurrences == 1  # 23:30 is inside 22:00–06:00
+
+    def test_non_utc_timestamps_are_compared_in_utc(self) -> None:
+        """Review #4 (hm): the window and weekday semantics are declared UTC
+        (prompt, digest, Behaviour.time_start/end), but the matcher read
+        ``timestamp.time()``/``isoweekday()`` — the moment in the row's OWN
+        offset. Real rows are always UTC-aware (state machine, bus, recorder)
+        so this never bit in production, but a non-UTC row (a DST or fixed
+        offset timestamp) was compared local-wall-clock against a UTC window;
+        every comparison now normalises through UTC."""
+        from zoneinfo import ZoneInfo
+
+        new_york = ZoneInfo("America/New_York")  # UTC-5 in November
+        # 17:30 New York = 22:30 UTC on Monday.
+        at = datetime(2026, 11, 23, 17, 30, tzinfo=new_york)
+        history = {
+            OFFICE: [(at, "off")],
+            KITCHEN: [(at + timedelta(minutes=2), "on")],
+        }
+        inside = replay(
+            _steps((OFFICE, "off"), (KITCHEN, "on")),
+            set(),
+            time(22),
+            time(23),
+            history,
+        )
+        assert inside.occurrences == 1  # 22:30 UTC is inside 22:00–23:00
+        assert inside.first_times == (time(22, 30),)  # not the local 17:30
+        outside = replay(
+            _steps((OFFICE, "off"), (KITCHEN, "on")), set(), time(17), time(18), history
+        )
+        assert outside.occurrences == 0  # the local wall-clock is NOT the window
+
+        # The weekday check normalises the same way: Sun 23:30 New York is
+        # Monday 04:30 UTC, so the pattern is a Monday ({1}) pattern.
+        crosses = datetime(2026, 11, 22, 23, 30, tzinfo=new_york)  # Sunday local
+        crossing = replay(
+            _steps((OFFICE, "off"), (KITCHEN, "on")),
+            {1},
+            None,
+            None,
+            {OFFICE: [(crosses, "off")], KITCHEN: [(crosses + timedelta(minutes=2), "on")]},
+        )
+        assert crossing.occurrences == 1
 
     def test_broken_when_entity_diverges(self) -> None:
         # office off, back on, then kitchen on: the first-step entity reverted,

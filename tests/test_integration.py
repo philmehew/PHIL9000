@@ -1105,13 +1105,12 @@ async def test_persistence_swallows_non_os_errors(hass: HomeAssistant) -> None:
     runtime.recording_store.save = explode  # type: ignore[method-assign]
     await runtime.async_persist_recording(hass)
     runtime.event_store.save = explode  # type: ignore[method-assign]
-    await runtime._async_flush_events(hass)
+    await runtime.async_flush_events(hass)
     await runtime.async_remove_native(hass, "nat-guard")
     # Same here: the row is gone from memory, and the poisoned save stayed
     # logged — a YAMLError/TypeError never reaches the caller (websocket
     # native_delete flows through this path).
     assert not any(r.id == "nat-guard" for r in runtime.native_automations)
     runtime.analysis_log_store.save = explode  # type: ignore[method-assign]
-    from custom_components.phil9000 import analysis
 
-    await analysis.async_persist_log(hass, runtime)
+    await runtime.async_persist_analysis_log(hass)

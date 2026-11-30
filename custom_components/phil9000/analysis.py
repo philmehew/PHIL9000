@@ -523,16 +523,6 @@ def log_run(runtime: Phil9000Runtime, level: str, message: str) -> None:
             _LOGGER.debug("PHIL9000 analysis-log subscriber failed", exc_info=True)
 
 
-async def async_persist_log(hass: HomeAssistant, runtime: Phil9000Runtime) -> None:
-    """Write the analysis log file; a log write must never sink a run
-    (shared guarded-save policy — see Phil9000Runtime._async_guarded_save)."""
-    if runtime.analysis_log_store is None:
-        return
-    await runtime._async_guarded_save(
-        hass, runtime.analysis_log_store.save, list(runtime.analysis_log), "the analysis log"
-    )
-
-
 class _LlmPass:
     """Handle yielded by :func:`llm_pass`; its ``finish`` emits the terminal line."""
 
@@ -595,7 +585,7 @@ async def llm_pass(
             run.finish(f"Finished in {run.elapsed:.0f}s")
     finally:
         runtime.analysis_running = False
-        await async_persist_log(hass, runtime)
+        await runtime.async_persist_analysis_log(hass)
         if persist_recording:
             await runtime.async_persist_recording(hass)
 
@@ -629,7 +619,7 @@ async def async_run_analysis(
         # must leave a trace even when nothing else executes (the harness's
         # generic guard raises before the try block, so it cannot).
         log_run(runtime, "error", "Skipped: another analysis run is already in progress")
-        await async_persist_log(hass, runtime)  # the run path never saves for us
+        await runtime.async_persist_analysis_log(hass)  # the run path never saves for us
         raise AnalysisUnavailableError("a PHIL9000 analysis run is already in progress")
 
     async with llm_pass(
