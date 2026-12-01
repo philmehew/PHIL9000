@@ -887,6 +887,12 @@ class Phil9000Panel extends HTMLElement {
     const el = this.shadow.querySelector("#recording");
     if (!el) return;
     const s = this._recording;
+    // Record's counterpart to Learn's "Learned activities": what has been
+    // demonstrated but not yet proposed. The heading lives here (not in the
+    // tab markup) so a parked revision — which holds no captures at all —
+    // correctly shows no section, and the empty session says so instead of
+    // vanishing.
+    const activities = `<h2 class="section">Recorded activities</h2>`;
     const mode = s ? s.mode : null;
     this.shadow.querySelectorAll("[data-act='record-arm']").forEach((btn) => {
       if (btn.dataset.mode === "off") return;
@@ -913,7 +919,7 @@ class Phil9000Panel extends HTMLElement {
         !s.notes &&
         !s.proposal);
     if (empty) {
-      el.innerHTML = "";
+      el.innerHTML = `${activities}<p class="empty">Nothing recorded yet — press ● Record trigger, go and do the thing, then press ✨ Propose.</p>`;
       const propEl = this.shadow.querySelector("#body-record-proposed");
       if (propEl)
         propEl.innerHTML = `<p class="empty">Nothing proposed yet — record a demonstration and press ✨ Propose.</p>`;
@@ -1014,7 +1020,8 @@ class Phil9000Panel extends HTMLElement {
       if (this._proposing)
         prop += `<div class="running">Asking the model — this can take a minute; progress appears in the Analysis log.</div>`;
     }
-    el.innerHTML = cap;
+    // A parked revision renders no capture card, so no section either.
+    el.innerHTML = cap ? `${activities}${cap}` : "";
     const propEl = this.shadow.querySelector("#body-record-proposed");
     if (propEl)
       propEl.innerHTML = prop || `<p class="empty">Nothing proposed yet — record a demonstration and press ✨ Propose.</p>`;
