@@ -282,6 +282,102 @@ def build_allowed_entities(
     return allowed
 
 
+def _action_calls_in(node: Any, found: set[tuple[str, str]] | None = None) -> set[tuple[str, str]]:
+    """Every (service, entity) pair a script tree invokes, wherever nested.
+
+    choose/sequence, parallel, repeat — a demonstrated action must be
+    reproducible inside any of those shapes, so the scan is whole-tree.
+    A service call without a literal target entity (a notification, say)
+    yields no pair and is judged by the ordinary checks.
+    """
+    if found is None:
+        found = set()
+    if isinstance(node, dict):
+        verb = node.get("action", node.get("service"))
+        if (
+            isinstance(verb, str)
+            and _SERVICE_SHAPE_RE.match(verb)
+            and verb.split(".", 1)[0] not in _NON_SERVICES
+            and is_valid_entity_id(verb)
+        ):
+            target = node.get("target")
+            entities = (
+                target.get("entity_id") if isinstance(target, dict) else node.get("entity_id")
+            )
+            for entity in entities if isinstance(entities, list) else [entities]:
+                if isinstance(entity, str) and is_valid_entity_id(entity.strip()):
+                    found.add((verb, entity.strip()))
+        for value in node.values():
+            _action_calls_in(value, found)
+    elif isinstance(node, list):
+        for item in node:
+            _action_calls_in(item, found)
+    return found
+
+
+def demo_equivalence_errors(
+    config: dict[str, Any],
+    *,
+    trigger_entities: set[str],
+    action_calls: set[tuple[str, str]],
+    tolerated_services: frozenset[str] = frozenset({PLACEHOLDER_SERVICE}),
+) -> list[str]:
+    """Refuse a draft that drops from or adds to the demonstration.
+
+    The demonstration IS the contract — the rule the panel teaches: the
+    automation triggers on EXACTLY the recorded trigger entities and
+    reproduces EVERY demonstrated service call, nothing invented. What a
+    household wants beyond the recording is recorded (Propose again) or
+    asked for afterwards (Refine, where the user's message outranks this).
+
+    ``action_calls`` holds ``(service, entity)`` pairs as
+    ``state_to_action`` derives them — the same suggested calls the prompt
+    lists verbatim. The zero-action candidate's placeholder service is
+    tolerated on the found side: it is PHIL9000's stand-in, not a defect
+    of the draft.
+    """
+    errors: list[str] = []
+    triggers = config.get("triggers", config.get("trigger"))
+    found_triggers: set[str] = set()
+    for index, trigger in enumerate(triggers if isinstance(triggers, list) else []):
+        if not isinstance(trigger, dict):
+            continue
+        if trigger.get("platform", trigger.get("trigger")) != "state":
+            errors.append(
+                f"triggers[{index}]: every trigger comes from the demonstration — "
+                "platform: state on a recorded entity"
+            )
+            continue
+        entities = trigger.get("entity_id")
+        for entity in entities if isinstance(entities, list) else [entities]:
+            if isinstance(entity, str) and is_valid_entity_id(entity.strip()):
+                found_triggers.add(entity.strip())
+    for entity in sorted(trigger_entities - found_triggers):
+        errors.append(
+            f"{entity} was recorded as a trigger — the automation must trigger on it "
+            "(platform: state on the entity)"
+        )
+    for entity in sorted(found_triggers - trigger_entities):
+        errors.append(
+            f"trigger on {entity} was never demonstrated as a trigger — do not add one; "
+            "record it instead"
+        )
+
+    found_calls = {pair for pair in _action_calls_in(config) if pair[0] not in tolerated_services}
+    want = {pair for pair in action_calls if pair[0] not in tolerated_services}
+    for service, entity in sorted(want - found_calls):
+        errors.append(
+            f"the demonstrated action {service} on {entity} is missing — reproduce every "
+            "action the demonstration performed"
+        )
+    for service, entity in sorted(found_calls - want):
+        errors.append(
+            f"action {service} on {entity} was never demonstrated — if it should happen, "
+            "record doing it (Refine can change things after Create)"
+        )
+    return errors
+
+
 def ha_service_exists(hass: Any) -> Any:  # Callable[[str, str], bool]
     """The one adapter for the service-exists seam.
 

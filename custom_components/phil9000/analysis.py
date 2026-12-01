@@ -27,6 +27,7 @@ from .analyser import parse_analysis_reply
 from .analysis_log import llm_pass, log_run
 from .automation_presentation import summarise_automation
 from .automation_validate import (
+    demo_equivalence_errors,
     ha_service_exists,
     report_tolerates_placeholder,
     validate_native_automation,
@@ -101,23 +102,34 @@ async def _author_pattern_yaml(
             config.pop(key, None)
         return config
 
+    # The pattern is the contract: the LAST step's entity carries the
+    # trigger (an earlier step as trigger would fire the chain in reverse)
+    # and every suggested action must appear. Same rule as the recorded
+    # proposal — origin-agnostic parity.
+    last_step = behaviour.steps[-1] if behaviour.steps else None
+    demo_triggers = {last_step.entity_id} if last_step is not None else set()
+    demo_calls = {(f"{a.domain}.{a.service}", a.entity_id) for a in behaviour.actions}
+
     def validate(config: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
         report = validate_native_automation(
             clean(dict(config)), allowed_entities=allowed, service_exists=service_exists
         )
         for warning in report.warnings:
             log_run(runtime, "info", f"Author draft: {warning}")
-        if report.ok:
-            return report.config, ""
         # A missing placeholder notification service is not a defect of the
         # pattern (build_behaviour_draft applies the same tolerance); the
         # create gate re-validates everything against the live whitelist.
-        # Return the validator's normalised config — weekday strings, no
-        # id/alias, corrected mode — so the previewed draft matches what
-        # Create would write.
-        if report_tolerates_placeholder(report):
-            return report.config, ""
-        return None, "; ".join(report.errors[:3])
+        # Both accepted paths return the validator's NORMALISED config —
+        # weekday strings, no id/alias, corrected mode — so the previewed
+        # draft matches what Create would write.
+        if not (report.ok or report_tolerates_placeholder(report)):
+            return None, "; ".join(report.errors[:3])
+        equivalence = demo_equivalence_errors(
+            report.config, trigger_entities=demo_triggers, action_calls=demo_calls
+        )
+        if equivalence:
+            return None, "; ".join(equivalence[:3])
+        return report.config, ""
 
     prompt = authoring.build_pattern_yaml_prompt(behaviour, allowed_entities=allowed)
     reply = await _ask_agent(call, hass, agent_id, prompt)

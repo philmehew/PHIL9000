@@ -75,9 +75,10 @@ expected state and changed within the step's gap of the next one, so the sequenc
 just happened — do not turn earlier steps into separate triggers.
 - The schedule becomes a `condition: time` with `after`/`before` and `weekday` (mon..sun); \
 omit it when the pattern has no schedule.
-- The suggested actions are starting points drawn from what the household actually did; keep \
-their exact service calls and targets. If the pattern shows the same trigger clearly leading to \
-different outcomes you may add a `choose`, but only when the recorded evidence supports it.
+- The suggested actions are what the household actually did: reproduce ALL of their \
+exact service calls and targets. If the pattern shows the same trigger clearly leading \
+to different outcomes you may add a `choose`, but only when the recorded evidence \
+supports it. The pattern is the contract: add no trigger or action it does not show.
 - `mode: single` unless a multi-trigger design genuinely needs `queued`.
 
 Reply with ONLY the automation YAML — no fences needed, no prose, no code comments.

@@ -121,6 +121,10 @@ Example \
                 entity_id: light.big
 - When the notes imply a schedule (weekdays, evenings...) add a `time` condition with \
 `weekday` / `after` / `before` instead of building it into the triggers.
+- The demonstration is the contract: the automation triggers on EXACTLY the recorded \
+entities and performs EVERY recorded action's suggested service call — no recorded \
+action dropped, no trigger or action added that was not demonstrated. If something is \
+missing, the user records it (Refine changes things only after Create).
 - `mode: single` unless the notes say otherwise.
 
 Reply with ONLY the automation YAML — no fences needed, no prose, no code comments.

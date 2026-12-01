@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.19.2 — 2026-12-01
+
+### The demonstration is the contract
+
+- **Proposals must match what you demonstrated.** A proposed automation
+  now has to trigger on **exactly** the entities you recorded and
+  reproduce **every** change you actually made. If the authoring model
+  drops one of your actions, invents a trigger, or adds an action nobody
+  performed, the draft is refused and the model gets one repair — and if
+  it still deviates, teaching stops rather than creating something
+  PHIL9000 cannot vouch for.
+- **Learned candidates are bound the same way:** the pattern's last step
+  carries the trigger. A draft that fires on the start of the chain
+  instead of the moment you arrived is refused.
+- **The rule in one sentence, now shown on the Record tab:** if you want
+  a thing to happen, make that thing happen during the recording.
+  Anything else you can ask for with Refine after Create.
+
 ## v0.19.1 — 2026-12-01
 
 ### Automations taught by button presses now actually fire

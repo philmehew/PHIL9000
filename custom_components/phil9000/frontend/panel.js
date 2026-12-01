@@ -983,7 +983,10 @@ class Phil9000Panel extends HTMLElement {
       if (!simple)
         cap += `<div class="rec-heading">${NOTES_HEADING}</div>
       <textarea id="rec-notes" class="rec-notes" ${locked ? "disabled" : ""}
-        placeholder="${NOTES_PLACEHOLDER}">${esc(notes)}</textarea>`;
+        placeholder="${NOTES_PLACEHOLDER}">${esc(notes)}</textarea>
+      <div class="rec-hint">The proposal uses exactly what you recorded — if you want a
+      thing to happen, make that thing happen during the recording. Anything else can be
+      asked for with Refine after Create.</div>`;
       else
         cap += `<div class="rec-hint">No LLM agent configured — Create automation builds what you demonstrated, exactly as shown. Add an agent in PHIL9000's settings for generalised, refined proposals.</div>`;
       if (simple) {

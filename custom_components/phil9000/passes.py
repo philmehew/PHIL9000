@@ -37,6 +37,7 @@ from .automation_presentation import suggest_native_name, summarise_automation
 from .automation_validate import (
     automation_entities,
     build_allowed_entities,
+    demo_equivalence_errors,
     ha_service_exists,
     validate_native_automation,
 )
@@ -57,7 +58,7 @@ from .history import HistoryProvider, _expand_specs, async_collect_history
 from .models import Behaviour, BehaviourStatus
 from .prompts import build_native_recording_prompt, build_native_refine_prompt
 from .proposal import pattern_evidence_from_recording_demo
-from .recording import RecordingSession, mint_id
+from .recording import RecordingSession, mint_id, state_to_action
 from .support import AGING_DISMISS_RUNS
 from .support import audit as run_support_audit
 from .support import created_feedback as run_created_feedback
@@ -564,6 +565,15 @@ async def async_run_recording_pass(
         else build_native_recording_prompt(session, allowed_entities=allowed)
     )
     kind = "refine" if message is not None else "proposal"
+    # The demonstration is the contract: a PROPOSAL must equal it — every
+    # recorded trigger entity and every suggested service call, nothing
+    # invented. Refine is exempt (the user's message outranks the recording).
+    demo_triggers = {item.entity_id for item in session.triggers}
+    demo_calls = {
+        (f"{call.domain}.{call.service}", call.entity_id)
+        for call in (state_to_action(item.entity_id, item.to_state) for item in session.actions)
+        if call is not None
+    }
     # Structural baseline: re-checked under the command lock before staging
     # (below), so a Create/clear/mode-flip on another connection during the
     # model turn cannot strand this result on a session that no longer holds
@@ -598,6 +608,14 @@ async def async_run_recording_pass(
             )
             for warning in report.warnings:
                 log_run(runtime, "info", f"Recording proposal: {warning}")
+            if report.ok and kind == "proposal":
+                report.errors.extend(
+                    demo_equivalence_errors(
+                        report.config,
+                        trigger_entities=demo_triggers,
+                        action_calls=demo_calls,
+                    )
+                )
             if report.ok:
                 return report.config, ""
             return None, "; ".join(report.errors[:3])
@@ -613,8 +631,9 @@ async def async_run_recording_pass(
             retry_hint=lambda kind: (
                 _YAML_ONLY_RETRY
                 if kind == "yaml"
-                else "Write it again with ONLY the demonstrated entities "
-                "and the suggested service calls."
+                else "Write it again with ONLY the demonstrated entities: trigger on "
+                "exactly the recorded entities and include EVERY suggested service "
+                "call — nothing added, nothing dropped."
             ),
             terminal=lambda kind, detail, last: AnalysisUnavailableError(
                 f"the agent reply was not automation YAML (starts: “{_reply_head(last)}”) — "

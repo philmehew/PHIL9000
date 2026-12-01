@@ -901,7 +901,7 @@ async def test_record_native_propose_and_create(
     assert await async_setup_component(hass, "automation", {"automation": []})
     await hass.async_block_till_done()
     await setup_entry(hass, data={CONF_ENTITIES: [OFFICE, KITCHEN, "switch.desk"]})
-    agent = _FakeRecordAgent(NATIVE_REPLY)
+    agent = _FakeRecordAgent(NATIVE_REPLY_CHAIN)
     monkeypatch.setattr(agent_module, "async_call_agent", agent)
     client = await hass_ws_client(hass)
     runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
@@ -1643,6 +1643,21 @@ async def test_activity_feed_hides_muted_and_stale_presses(
 NATIVE_REPLY = (
     "triggers:\n"
     f"  - platform: state\n    entity_id: {OFFICE}\n"
+    '    to: "on"\n'
+    "actions:\n"
+    "  - action: switch.turn_on\n"
+    "    target:\n"
+    "      entity_id: switch.desk\n"
+    "mode: single\n"
+)
+
+# For the two-trigger morning demo: equivalence demands the proposal trigger
+# on EXACTLY the recorded trigger entities — both of them.
+NATIVE_REPLY_CHAIN = (
+    "triggers:\n"
+    f"  - platform: state\n    entity_id: {OFFICE}\n"
+    '    to: "on"\n'
+    f"  - platform: state\n    entity_id: {KITCHEN}\n"
     '    to: "on"\n'
     "actions:\n"
     "  - action: switch.turn_on\n"

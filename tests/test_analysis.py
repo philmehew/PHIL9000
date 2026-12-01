@@ -1362,11 +1362,13 @@ async def test_author_learned_uses_the_model_when_available(hass: HomeAssistant)
     behaviour = _learned_candidate()
     runtime.behaviours[behaviour.id] = behaviour
 
+    # KITCHEN (the last step) carries the trigger; the earlier office step
+    # is a condition — the shape the equivalence gate enforces.
     model_yaml = (
-        "triggers:\n  - platform: state\n    entity_id: " + OFFICE + '\n    to: "off"\n'
+        "triggers:\n  - platform: state\n    entity_id: " + KITCHEN + '\n    to: "on"\n'
         "conditions:\n  - condition: template\n    value_template: \"{{ states['"
-        + KITCHEN
-        + "'].state == 'on' }}\"\n"
+        + OFFICE
+        + "'].state == 'off' }}\"\n"
         "actions:\n  - action: persistent_notification.create\n    data:\n      message: hi\n"
     )
     agent = FakeAgent(model_yaml)
@@ -1422,8 +1424,7 @@ async def test_author_learned_tolerated_draft_is_the_normalised_config(
 
     model_yaml = (
         "id: model-picked-id\nalias: Model picked alias\nmode: single\n"
-        "triggers:\n  - platform: state\n    entity_id: " + OFFICE + '\n    to: "off"\n'
-        "  - platform: state\n    entity_id: " + KITCHEN + '\n    to: "on"\n'
+        "triggers:\n  - platform: state\n    entity_id: " + KITCHEN + '\n    to: "on"\n'
         "actions:\n  - action: persistent_notification.create\n    data:\n      message: hi\n"
     )
     result = await analysis.async_author_learned(
@@ -1433,7 +1434,7 @@ async def test_author_learned_tolerated_draft_is_the_normalised_config(
     draft = behaviour.draft
     assert draft is not None
     assert "id" not in draft and "alias" not in draft  # PHIL9000's to set at Create
-    assert draft["mode"] == "queued"  # two triggers — the validator's fix
+    assert draft["mode"] == "single"  # the validator's normalised form is what lands
 
 
 class _FlakyAgent:
@@ -1559,3 +1560,105 @@ async def test_native_refine_refusal_gets_one_shared_retry(
     assert "light.halll" not in staged["yaml"] and OFFICE in staged["yaml"]
     messages = [e["message"] for e in runtime.analysis_log]
     assert any("refused" in m and "asking again" in m for m in messages)
+
+
+# -- the demonstration is the contract (proposal equivalence) ----------------
+
+
+class _ScriptedAgent:
+    """Answers with a prepared reply per call; the last reply repeats."""
+
+    def __init__(self, replies: list[str]) -> None:
+        self.replies = replies
+        self.calls: list[tuple[str | None, str]] = []
+
+    async def __call__(self, hass, agent_id, prompt):  # noqa: ANN001
+        self.calls.append((agent_id, prompt))
+        return self.replies[min(len(self.calls) - 1, len(self.replies) - 1)]
+
+
+async def _demo_handoff_session(hass: HomeAssistant, runtime, light: bool = False) -> None:
+    """One recorded trigger (office off→on) and its action(s)."""
+    runtime.recording.clear()
+    capture_calls(hass, "switch", "turn_on")
+    if light:
+        capture_calls(hass, "light", "turn_on")
+    at = datetime(2026, 11, 25, 18, 0, tzinfo=UTC)
+    runtime.recording.set_mode("trigger")
+    runtime.recording.capture("trigger", OFFICE, "off", "on", at)
+    runtime.recording.set_mode("action")
+    runtime.recording.capture("action", "switch.desk", "off", "on", at)
+    if light:
+        runtime.recording.capture("action", "light.kitchen", "off", "on", at)
+
+
+async def test_recording_proposal_refuses_a_draft_that_drops_a_demonstrated_action(
+    hass: HomeAssistant,
+) -> None:
+    """Two demonstrated actions, a draft with one → refused, retried, staged.
+
+    The product rule: if you want a thing to happen, you make it happen
+    during the recording — and the proposal must reproduce EVERY recorded
+    action, not the model's trimmed-down idea of what matters.
+    """
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    await _demo_handoff_session(hass, runtime, light=True)
+
+    partial = NATIVE_YAML  # trigger + switch.turn_on only — light.kitchen dropped
+    full = NATIVE_YAML + "  - action: light.turn_on\n    target:\n      entity_id: light.kitchen\n"
+    agent = _ScriptedAgent([partial, full])
+    proposal = await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
+    await hass.async_block_till_done()
+
+    assert len(agent.calls) == 2
+    # The repair note names the dropped action, inside the full prompt.
+    assert "light.kitchen" in agent.calls[1][1]
+    assert "light.turn_on" in proposal["yaml"]
+
+
+async def test_recording_proposal_refuses_an_invented_trigger_and_fails_loudly(
+    hass: HomeAssistant,
+) -> None:
+    """A demonstrated entity still may not become a trigger it never was."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    await _demo_handoff_session(hass, runtime)
+
+    invented = (
+        "triggers:\n  - platform: state\n    entity_id: " + OFFICE + '\n    to: "on"\n'
+        "  - platform: state\n    entity_id: switch.desk\n"
+        "actions:\n  - action: switch.turn_on\n    target:\n      entity_id: switch.desk\n"
+    )
+    agent = _ScriptedAgent([invented])
+    with pytest.raises(AnalysisUnavailableError) as excinfo:
+        await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
+    assert len(agent.calls) == 2  # one repair, then teaching stops there
+    assert "never demonstrated" in str(excinfo.value)
+
+
+async def test_author_learned_refuses_a_draft_with_the_wrong_trigger_order(
+    hass: HomeAssistant,
+) -> None:
+    """OFFICE as trigger + KITCHEN as condition would fire on LEAVING the
+    office, not on arriving in the kitchen — the reverse of the learned
+    chain. Equivalence refuses it and the deterministic compile takes over."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.llm_available = True
+    behaviour = _learned_candidate()
+    runtime.behaviours[behaviour.id] = behaviour
+
+    model_yaml = (
+        "triggers:\n  - platform: state\n    entity_id: " + OFFICE + '\n    to: "off"\n'
+        "conditions:\n  - condition: template\n    value_template: \"{{ states['"
+        + KITCHEN
+        + "'].state == 'on' }}\"\n"
+        "actions:\n  - action: persistent_notification.create\n    data:\n      message: hi\n"
+    )
+    agent = FakeAgent(model_yaml)
+    result = await analysis.async_author_learned(hass, entry, runtime, behaviour, agent_call=agent)
+    assert result["authored_by"] == "deterministic (fallback)"
+    assert len(agent.calls) == 2
+    # The repair note says plainly which entity must carry the trigger.
+    assert "was recorded as a trigger" in agent.calls[1][1]

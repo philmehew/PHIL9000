@@ -20,6 +20,7 @@ from homeassistant.setup import async_setup_component
 from custom_components.phil9000.automation_validate import (
     NativeValidation,
     build_allowed_entities,
+    demo_equivalence_errors,
     report_tolerates_placeholder,
     validate_native_automation,
 )
@@ -762,3 +763,101 @@ def test_validator_accepts_the_canonical_press_shape() -> None:
         service_exists=_press_services,
     )
     assert report.ok, report.errors
+
+
+# -- demo equivalence: the demonstration is the contract ---------------------
+
+
+def test_equivalence_requires_every_recorded_trigger_and_action() -> None:
+    """A draft that drops a demonstrated trigger or action is refused."""
+    errors = demo_equivalence_errors(
+        {
+            "triggers": [{"platform": "state", "entity_id": OFFICE, "to": "on"}],
+            "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.k"}}],
+        },
+        trigger_entities={OFFICE, "binary_sensor.kitchen"},
+        action_calls={("light.turn_on", "light.k"), ("switch.turn_on", "switch.desk")},
+    )
+    assert any("binary_sensor.kitchen was recorded as a trigger" in e for e in errors)
+    assert any("switch.turn_on" in e and "switch.desk" in e for e in errors)
+
+
+def test_equivalence_refuses_triggers_and_actions_nobody_demonstrated() -> None:
+    """What was not demonstrated may not appear: record it first."""
+    errors = demo_equivalence_errors(
+        {
+            "triggers": [
+                {"platform": "state", "entity_id": OFFICE, "to": "on"},
+                {"platform": "state", "entity_id": "binary_sensor.kitchen"},
+            ],
+            "actions": [
+                {"action": "light.turn_on", "target": {"entity_id": "light.k"}},
+                {"action": "switch.turn_off", "target": {"entity_id": "switch.garage"}},
+            ],
+        },
+        trigger_entities={OFFICE},
+        action_calls={("light.turn_on", "light.k")},
+    )
+    assert any("binary_sensor.kitchen was never demonstrated" in e for e in errors)
+    assert any("switch.turn_off" in e and "switch.garage" in e for e in errors)
+
+
+def test_equivalence_accepts_choose_branches_and_merged_presses() -> None:
+    """The faithful shapes pass: legacy `trigger:` key, entity lists, and
+    demonstrated actions living inside choose branches."""
+    config = {
+        "triggers": [
+            {"trigger": "state", "entity_id": ["event.button", "media_player.tv"], "to": "paused"}
+        ],
+        "actions": [
+            {
+                "choose": [
+                    {
+                        "conditions": [],
+                        "sequence": [
+                            {
+                                "action": "input_boolean.turn_on",
+                                "target": {"entity_id": "input_boolean.x"},
+                            }
+                        ],
+                    },
+                    {
+                        "conditions": [],
+                        "sequence": [
+                            {
+                                "action": "input_boolean.turn_off",
+                                "target": {"entity_id": "input_boolean.x"},
+                            }
+                        ],
+                    },
+                ]
+            }
+        ],
+    }
+    errors = demo_equivalence_errors(
+        config,
+        trigger_entities={"event.button", "media_player.tv"},
+        action_calls={
+            ("input_boolean.turn_on", "input_boolean.x"),
+            ("input_boolean.turn_off", "input_boolean.x"),
+        },
+    )
+    assert errors == []
+
+
+def test_equivalence_tolerates_the_placeholder_service() -> None:
+    """The zero-action candidate's placeholder is not an invented action."""
+    errors = demo_equivalence_errors(
+        {
+            "triggers": [{"platform": "state", "entity_id": OFFICE}],
+            "actions": [
+                {
+                    "action": "persistent_notification.create",
+                    "target": {"entity_id": OFFICE},
+                }
+            ],
+        },
+        trigger_entities={OFFICE},
+        action_calls=set(),
+    )
+    assert errors == []
