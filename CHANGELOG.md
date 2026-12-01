@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.18.2 — 2026-12-01
+
+### One notes box, both tabs
+
+- **A learned candidate's notes box now looks like Record's.** It had the
+  same heading and the same save-as-you-type behaviour, but missed the
+  styling, so it showed as a small default textbox with a different
+  hint. Both tabs now share one heading, one hint and one look.
+
 ## v0.18.1 — 2026-12-01
 
 ### A Record tab that matches the Learn tab
