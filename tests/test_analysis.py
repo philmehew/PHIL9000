@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from homeassistant.core import HomeAssistant, SupportsResponse
@@ -772,6 +772,20 @@ async def test_custom_prompt_reaches_the_agent(hass: HomeAssistant) -> None:
 # -- event ring in the analysis context ---------------------------------------
 
 
+def _recent_press_at(minute: int = 0) -> str:
+    """A ring-row timestamp safely inside the nightly's default 7-day window.
+
+    The digest folds ring rows with ``since = now - lookback days``; a
+    hard-coded date silently ages out of that window and the test starts
+    failing days after it was written (these two did). The time of day is
+    pinned to 22:00 so the ``toggle@22:00`` digest assertion holds.
+    """
+    moment = (datetime.now(UTC) - timedelta(days=1)).replace(
+        hour=22, minute=minute, second=0, microsecond=0
+    )
+    return moment.isoformat()
+
+
 async def test_button_presses_fold_into_the_digest(hass: HomeAssistant) -> None:
     """The recorder never holds presses; the ring is how the LLM sees them."""
     seed_behaviours(hass, end_of_work_day())
@@ -782,7 +796,7 @@ async def test_button_presses_fold_into_the_digest(hass: HomeAssistant) -> None:
         [
             {
                 "entity_id": "event.bedside_button",
-                "at": "2026-11-23T22:00:00+00:00",
+                "at": _recent_press_at(),
                 "old_state": None,
                 "new_state": "toggle",
                 "event": True,
@@ -790,7 +804,7 @@ async def test_button_presses_fold_into_the_digest(hass: HomeAssistant) -> None:
             # Muted after capture: must not leak into the digest.
             {
                 "entity_id": "event.muted_cam_motion",
-                "at": "2026-11-23T22:05:00+00:00",
+                "at": _recent_press_at(minute=5),
                 "old_state": None,
                 "new_state": "motion",
                 "event": True,
@@ -818,7 +832,7 @@ async def test_presses_alone_are_enough_history(hass: HomeAssistant) -> None:
     runtime.event_rows.append(
         {
             "entity_id": "event.bedside_button",
-            "at": "2026-11-23T22:00:00+00:00",
+            "at": _recent_press_at(),
             "old_state": None,
             "new_state": "toggle",
             "event": True,
