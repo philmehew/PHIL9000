@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.18.1 — 2026-12-01
+
+### A Record tab that matches the Learn tab
+
+- **Record now has three sections, like Learn.** What you have
+  demonstrated but not yet proposed gets its own heading —
+  **Recorded activities** — the counterpart to Learn's "Learned
+  activities". An empty session keeps the heading and points at the
+  ● Record trigger button instead of the section vanishing. Refining
+  an existing automation still shows no such section: there are no
+  captures while you are only editing.
+
 ## v0.18.0 — 2026-12-01
 
 ### Hardening release: eight review rounds and a repository diet
