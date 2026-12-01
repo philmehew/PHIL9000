@@ -47,7 +47,10 @@ async def test_unload_flushes_buffered_events(hass: HomeAssistant) -> None:
     runtime.event_rows.append(
         {
             "entity_id": "button.demo_press",
-            "at": "2026-11-29T20:00:00+00:00",
+            # relative time — ring rows must never embed a calendar date
+            # (tests/test_static_guards.py); this row is only ever checked
+            # for surviving the flush, never read through a now-window.
+            "at": (datetime.now(UTC) - timedelta(days=1)).isoformat(),
             "old_state": None,
             "new_state": "press",
             "event": True,
