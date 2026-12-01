@@ -86,6 +86,10 @@ automation traces are the evidence now.
 
 ## Release process
 
+**v0.19.0 is reserved** for the `conversion.py` retirement it promised in
+the v0.18.0 changelog (a household jumping v0.16 → v0.19 gets its only
+startup conversion there; do not spend v0.19.0 on other work).
+
 1. Bump `version` in `custom_components/phil9000/manifest.json`.
 2. Add a `## vX.Y.Z — <date>` section at the top of `CHANGELOG.md`.
 3. Commit (see the commit-message template in the global AGENTS.md). Pre-commit

@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.18.3 — 2026-12-01
+
+### The nightly no longer re-proposes what your automations already do
+
+- **Existing automations now count as known.** The learning model could
+  not see automations you built by hand in Home Assistant, so it
+  happily re-proposed patterns those automations already run. A new
+  pattern whose steps are entities one existing automation uses
+  together is now dropped at discovery, and the Analysis log names the
+  automation that covers it:
+  *“Dropped candidate ‘Evening Projector Movie Night’: ‘Movie night’
+  is an existing automation that already uses the same entities.”*
+  One shared entity is not enough — the whole chain has to appear in
+  the same automation — and an automation you have disabled covers
+  nothing, because it does not run.
+- Candidates discovered before this release are untouched; dismiss by
+  hand any that your own automations already cover.
+
 ## v0.18.2 — 2026-12-01
 
 ### One notes box, both tabs
