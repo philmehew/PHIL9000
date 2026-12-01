@@ -624,7 +624,13 @@ async def test_recording_captures_presses(hass: HomeAssistant) -> None:
     await hass.async_block_till_done()
     config = direct_native_automation(runtime.recording)
     assert config["triggers"][0]["entity_id"] == BUTTON
-    assert config["triggers"][0]["to"] == "toggle"  # event types repeat: exact, not wildcarded
+    # The press kind is kept where it actually fires: an event entity's
+    # state is the press timestamp, so `to:` is dead — the exact type
+    # guards the run through a top-level event_type condition instead.
+    assert "to" not in config["triggers"][0]
+    guard = config["conditions"][0]["value_template"]
+    assert "trigger.to_state.attributes.event_type" in guard
+    assert '== "toggle"' in guard  # event types repeat: exact, not wildcarded
 
 
 async def test_persistence_swallows_non_os_errors(hass: HomeAssistant) -> None:

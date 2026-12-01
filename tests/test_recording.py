@@ -468,6 +468,103 @@ def test_direct_native_build_pairs_a_toggle_demo() -> None:
     assert config["triggers"][0]["id"] == "t1"
 
 
+def test_direct_native_build_single_event_press_bare_trigger() -> None:
+    """A recorded event.* press compiles WITHOUT `to:`.
+
+    An event entity's state is the fire timestamp (never "on"), so a `to:`
+    match on the press type can never fire — the live 2026-12-01 demo proved
+    the direct build emitted exactly that dead trigger.
+    """
+    from custom_components.phil9000.recording import direct_native_automation
+
+    session = RecordingSession()
+    session.set_mode("trigger")
+    session.capture(
+        "trigger",
+        "event.beehive_button_action",
+        "",
+        "on",
+        datetime(2026, 12, 1, 16, 43, tzinfo=UTC),
+    )
+    session.set_mode("action")
+    session.capture(
+        "action",
+        "input_boolean.beehive_occupied",
+        "off",
+        "on",
+        datetime(2026, 12, 1, 16, 44, tzinfo=UTC),
+    )
+
+    config = direct_native_automation(session)
+    assert len(config["triggers"]) == 1
+    assert "to" not in config["triggers"][0]
+    # Not a pair: actions replay flat, no choose; the recorded press kind
+    # survives as a top-level event_type condition (fires, unlike a `to:`).
+    assert config["actions"][0]["action"] == "input_boolean.turn_on"
+    guard = config["conditions"][0]["value_template"]
+    assert "trigger.to_state.attributes.event_type" in guard
+    assert '== "on"' in guard
+
+
+def test_direct_native_build_pairs_an_event_button_demo() -> None:
+    """on-press → occupied on, off-press → occupied off: ONE trigger, two branches.
+
+    Duplicate bare triggers on one event entity would BOTH fire on every
+    press (each press moves the timestamp state), running every branch —
+    so both presses share one trigger and the choose branches on the
+    `event_type` state attribute instead of trigger.id or `to:`.
+    """
+    from custom_components.phil9000.recording import direct_native_automation
+
+    session = RecordingSession()
+    session.set_mode("trigger")
+    session.capture(
+        "trigger",
+        "event.beehive_button_action",
+        "",
+        "on",
+        datetime(2026, 12, 1, 16, 46, tzinfo=UTC),
+    )
+    session.set_mode("action")
+    session.capture(
+        "action",
+        "input_boolean.beehive_occupied",
+        "off",
+        "on",
+        datetime(2026, 12, 1, 16, 46, 1, tzinfo=UTC),
+    )
+    session.set_mode("trigger")
+    session.capture(
+        "trigger",
+        "event.beehive_button_action",
+        "on",
+        "off",
+        datetime(2026, 12, 1, 16, 46, 2, tzinfo=UTC),
+    )
+    session.set_mode("action")
+    session.capture(
+        "action",
+        "input_boolean.beehive_occupied",
+        "on",
+        "off",
+        datetime(2026, 12, 1, 16, 46, 3, tzinfo=UTC),
+    )
+
+    config = direct_native_automation(session)
+    assert len(config["triggers"]) == 1, "both presses must share one trigger"
+    assert "to" not in config["triggers"][0]
+    choose = config["actions"][0]["choose"]
+    assert len(choose) == 2
+    for branch, press in zip(choose, ("on", "off"), strict=True):
+        condition = branch["conditions"][0]
+        assert condition["condition"] == "template"
+        assert "trigger.to_state.attributes.event_type" in condition["value_template"]
+        # jinja_str emits the double-quoted literal form.
+        assert f'== "{press}"' in condition["value_template"]
+    assert choose[0]["sequence"][0]["action"] == "input_boolean.turn_on"
+    assert choose[1]["sequence"][0]["action"] == "input_boolean.turn_off"
+
+
 # -- creating the behaviour ------------------------------------------------
 
 

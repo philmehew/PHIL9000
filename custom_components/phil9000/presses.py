@@ -19,6 +19,7 @@ per button with the press kind as the event type.
 
 from __future__ import annotations
 
+import json
 import re
 
 # Trigger types worth observing: deliberate human actions on a device.
@@ -98,3 +99,32 @@ def press_identity(device_name: str, trigger_type: str, subtype: str = "") -> tu
     event_type = re.sub(r"^(?:remote_)?(?:button_)+", "", ttype) or subtype or "press"
     entity_id = f"event.{base}_{slugify(subtype or ttype)}"
     return entity_id, event_type
+
+
+_EVENT_ENTITY_PREFIX = "event."
+
+
+def is_event_entity(entity_id: str) -> bool:
+    """True for entities that report firings through a state attribute.
+
+    HA's ``event`` domain keeps the *timestamp* of the last firing as its
+    state and carries the firing kind (``on``, ``double_press``…) in the
+    ``event_type`` state attribute. Every route that turns a press into a
+    trigger — the learned compiler and the direct build — must branch on
+    THIS predicate so the ``event_type`` treatment cannot drift: a ``to:``
+    or state-condition match on the kind string is dead forever.
+    """
+    return entity_id.startswith(_EVENT_ENTITY_PREFIX)
+
+
+def jinja_str(value: str) -> str:
+    """One state value as a Jinja string literal, safe whatever it holds.
+
+    json.dumps emits a double-quoted literal escaping " and \\ (the escapes
+    Jinja's own string syntax understands), so a to_state carrying an
+    apostrophe — a media_player source "Bob's Phone" is a real one — can
+    neither close the literal early nor quietly change meaning. Entity ids
+    need no treatment: every caller whitelists them through
+    subscriptions.is_valid_entity_id.
+    """
+    return json.dumps(value, ensure_ascii=False)

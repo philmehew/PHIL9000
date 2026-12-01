@@ -55,14 +55,18 @@ def _summarise_trigger(trigger: dict[str, Any]) -> str:
     return f"custom trigger ({platform})"
 
 
-_BRANCH_LITERAL = re.compile(r"(?:trigger\.to_state\.state|trigger\.id)\s*==\s*['\"]([^'\"]+)['\"]")
+_BRANCH_LITERAL = re.compile(
+    r"(?:trigger\.to_state\.state|trigger\.id|trigger\.to_state\.attributes\.event_type)"
+    r"\s*==\s*['\"]([^'\"]+)['\"]"
+)
 
 
 def _branch_label(condition: Any, id_map: dict[str, str] | None) -> str:
     """Short human label for one choose branch condition.
 
-    The two shapes PHIL9000 actually sees: ``trigger.to_state.state == 'x'``
-    (the model's toggle idiom) and ``trigger.id == 'tN'`` (direct builds).
+    The three shapes PHIL9000 actually emits: ``trigger.to_state.state ==
+    'x'`` (the model's toggle idiom), ``trigger.id == 'tN'`` (direct builds)
+    and the press branch ``trigger.to_state.attributes.event_type == 'x'``.
     Anything else stays honest as “a condition”.
     """
     if isinstance(condition, str):

@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .const import PLACEHOLDER_SERVICE, weekday_name
+from .presses import is_event_entity
 from .subscriptions import ENTITY_ID_CORE, is_valid_entity_id
 
 # Canonical entity-id shape for embedded template scanning: the ONE core from
@@ -65,6 +66,46 @@ _STATE_ATTR_RE = re.compile(rf"""state_attr\(\s*['"]({_ENTITY_CORE})['"]""")
 # loudly so the repair retry fixes it. `trigger.to_state.state ==` is safe:
 # the regex requires the comparison immediately after `to_state`.
 _BARE_TO_STATE_RE = re.compile(r"trigger\.to_state\s*(?:==|!=)")
+
+
+def _trigger_shape_errors(node: Any, path: str, errors: list[str]) -> None:
+    """Refuse trigger shapes that can never fire, wherever they sit.
+
+    Two dead shapes from the 2026-12-01 live incident, both reachable the
+    moment a demonstration names an ``event.*`` entity:
+
+    * ``platform: event`` — models address the bus by an entity's slug
+      (``event_type: beehive_button_action``), but HA event entities report
+      on the generic ``event`` bus event: an entity-named event never fires.
+      PHIL9000 never compiles bus-event triggers.
+    * ``to:`` on an ``event.*`` state trigger — that entity's state is the
+      last firing's timestamp, so a press-kind string can never match it
+      (presses.is_event_entity owns the rule; the press kind lives in the
+      ``event_type`` state attribute).
+    """
+    if isinstance(node, dict):
+        platform = node.get("platform", node.get("trigger"))
+        if platform == "event":
+            errors.append(
+                f"{path}: platform event is refused — a button is triggered with "
+                "platform: state on its event.* entity and NO `to:`; read the press "
+                "from trigger.to_state.attributes.event_type "
+                "(an entity-named bus event can never fire)"
+            )
+        if platform == "state" and "to" in node:
+            entities = node.get("entity_id")
+            for entity in entities if isinstance(entities, list) else [entities]:
+                if isinstance(entity, str) and is_event_entity(entity.strip()):
+                    errors.append(
+                        f"{path}: `to:` can never match an event.* trigger — its state "
+                        "is the press timestamp; drop `to:` and branch on "
+                        "trigger.to_state.attributes.event_type"
+                    )
+        for key, value in node.items():
+            _trigger_shape_errors(value, f"{path}.{key}" if path else str(key), errors)
+    elif isinstance(node, list):
+        for index, item in enumerate(node):
+            _trigger_shape_errors(item, f"{path}[{index}]", errors)
 
 
 @dataclass(slots=True)
@@ -339,6 +380,7 @@ def validate_native_automation(
             report.adjusted = True
     report.config = normalized
 
+    _trigger_shape_errors(normalized, "", report.errors)
     _walk(
         normalized,
         "",

@@ -86,14 +86,19 @@ How to shape it:
 - A recorded trigger becomes a state trigger: `platform: state`, `entity_id: <the exact \
 entity>`, and `to: <recorded to_state>` when a target state was recorded. Buttons and \
 remotes (event.*, input_button) fire whenever they fire: use `platform: state` with NO \
-`to:` key.
+`to:` key — an event entity's state is the last press's timestamp, never a value you \
+can match. NEVER write `platform: event`: the bus event behind an event entity is not \
+named after the entity, and an invented `event_type` can never fire.
 - A recorded action becomes its suggested service call, targeting the recorded entity. \
 Only use an entity outside the whitelist when a note explicitly asks for one — it will \
 be refused otherwise.
 - A PAIRED demonstration — distinct triggers of the same entity, each with its own \
 action — is ONE automation with `choose`, branching on `trigger.to_state.state` (note \
 the `.state`: `trigger.to_state` on its own is an object and comparing it to a string \
-is ALWAYS false). Example \
+is ALWAYS false). For a BUTTON (event.*) pair the state is a press timestamp: write \
+ONE state trigger on the button (duplicate triggers fire more than once per press) and \
+branch on `trigger.to_state.attributes.event_type == '<recorded fired type>'` instead. \
+Example \
 (pause the TV → light on, resume the TV → light off):
   triggers:
     - platform: state

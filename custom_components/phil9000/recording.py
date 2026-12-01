@@ -30,6 +30,7 @@ from .models import (
     action_to_script_call,
     ensure_utc,
 )
+from .presses import is_event_entity, jinja_str
 
 MODES = frozenset({"trigger", "action"})
 # Per-mode capture caps: a chatty sensor in trigger mode must not flood the
@@ -325,26 +326,94 @@ class RecordingSession:
         return session
 
 
+def _event_type_condition(press_kind: str) -> list[dict[str, Any]]:
+    """A press branch on an event entity, matched on the ``event_type``
+    state attribute — the state itself is the press timestamp. The
+    ``is not none`` guard covers HA firing for a removed entity."""
+    return [
+        {
+            "condition": "template",
+            "value_template": (
+                "{{ trigger.to_state is not none and"
+                " trigger.to_state.attributes.event_type"
+                f" == {jinja_str(press_kind)} }}"
+            ),
+        }
+    ]
+
+
+def _trigger_id_condition(trigger_id: str) -> list[dict[str, Any]]:
+    """A press branch: a timestamp (or any-change) capture cannot be
+    matched by state — HA sets trigger.id, so branch on that instead."""
+    return [
+        {
+            "condition": "template",
+            "value_template": f"{{{{ trigger.id == '{trigger_id}' }}}}",
+        }
+    ]
+
+
 def direct_native_automation(session: RecordingSession) -> dict[str, Any]:
     """The no-LLM native configuration: exactly what was demonstrated.
 
     Actions land in the trigger bucket they were recorded in (the actions
     between trigger N and trigger N+1 belong to trigger N). When every
     trigger owns at least one, the demo was a toggle-pair → one `choose`
-    branching on `trigger.to_state`; otherwise the actions replay flat after
+    branching per recorded trigger; otherwise the actions replay flat after
     the triggers. Sensing-domain captures are skipped by state_to_action.
+
+    ``event.*`` triggers carry no ``to:`` — an event entity's state is the
+    press timestamp, so its press kind is matched on the ``event_type``
+    state attribute instead (presses.is_event_entity owns the rule) — and
+    every press of one event entity SHARES a single trigger: duplicate bare
+    triggers would each fire on every press, running every branch. A
+    single-trigger demo keeps press-kind fidelity through a top-level
+    ``event_type`` condition (fires, and honours the recorded kind).
     """
     triggers: list[dict[str, Any]] = []
+    # One branch condition per recorded trigger position (paired demos only).
+    branch_conditions: list[list[dict[str, Any]]] = []
+    # event entity -> id of the single trigger shared by all its presses.
+    event_trigger_id: dict[str, str] = {}
     for position, item in enumerate(session.triggers):
+        normalized = normalise_press_state(item.to_state)
+        if is_event_entity(item.entity_id):
+            trigger_id = event_trigger_id.get(item.entity_id)
+            if trigger_id is None:
+                trigger_id = f"t{position + 1}"
+                event_trigger_id[item.entity_id] = trigger_id
+                triggers.append(
+                    {
+                        "platform": "state",
+                        "entity_id": item.entity_id,
+                        "id": trigger_id,
+                    }
+                )
+            if normalized != ANY_CHANGE:
+                branch_conditions.append(_event_type_condition(normalized))
+            else:
+                branch_conditions.append(_trigger_id_condition(trigger_id))
+            continue
         trigger: dict[str, Any] = {
             "platform": "state",
             "entity_id": item.entity_id,
             "id": f"t{position + 1}",  # choose() branches on trigger.id
         }
-        normalized = normalise_press_state(item.to_state)
         if normalized != ANY_CHANGE:  # a press/timestamp = any-change, no `to`
             trigger["to"] = normalized
         triggers.append(trigger)
+        if normalized != ANY_CHANGE:
+            branch_conditions.append(
+                [
+                    {
+                        "condition": "state",
+                        "entity_id": item.entity_id,
+                        "state": normalized,
+                    }
+                ]
+            )
+        else:
+            branch_conditions.append(_trigger_id_condition(f"t{position + 1}"))
     if not triggers:
         raise ValueError("no triggers captured")
 
@@ -365,31 +434,12 @@ def direct_native_automation(session: RecordingSession) -> dict[str, Any]:
                 index = i
         buckets[index].append(entry)
 
-    paired = len(triggers) > 1 and all(buckets)
+    paired = len(session.triggers) > 1 and all(buckets)
     if paired:
-        branches = []
-        for position, trigger_item in enumerate(session.triggers):
-            bucket = buckets[position]
-            conditions: list[dict[str, Any]]
-            normalized = normalise_press_state(trigger_item.to_state)
-            if normalized != ANY_CHANGE:
-                conditions = [
-                    {
-                        "condition": "state",
-                        "entity_id": trigger_item.entity_id,
-                        "state": normalized,
-                    }
-                ]
-            else:
-                # A press timestamp (or any-change capture) cannot be matched
-                # by state: HA sets trigger.id, so branch on that instead.
-                conditions = [
-                    {
-                        "condition": "template",
-                        "value_template": f"{{{{ trigger.id == 't{position + 1}' }}}}",
-                    }
-                ]
-            branches.append({"conditions": conditions, "sequence": bucket})
+        branches = [
+            {"conditions": branch_conditions[position], "sequence": bucket}
+            for position, bucket in enumerate(buckets)
+        ]
         return {"triggers": triggers, "actions": [{"choose": branches}], "mode": "single"}
 
     actions: list[dict[str, Any]] = []
@@ -400,7 +450,17 @@ def direct_native_automation(session: RecordingSession) -> dict[str, Any]:
             "no actions that can be replayed — record a controllable change "
             "(or describe one in the notes)"
         )
-    return {"triggers": triggers, "actions": actions, "mode": "single"}
+    config: dict[str, Any] = {"triggers": triggers, "actions": actions}
+    if len(session.triggers) == 1:
+        # One typed press on an event entity: keep the press-kind fidelity
+        # where it actually fires — a top-level event_type condition (the
+        # bare trigger catches the press; the condition honours its kind).
+        only = session.triggers[0]
+        kind = normalise_press_state(only.to_state)
+        if is_event_entity(only.entity_id) and kind != ANY_CHANGE:
+            config["conditions"] = _event_type_condition(kind)
+    config["mode"] = "single"
+    return config
 
 
 # States whose replay needs a per-domain service name (everything else maps to

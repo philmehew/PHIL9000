@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.19.1 — 2026-12-01
+
+### Automations taught by button presses now actually fire
+
+- **A recorded button press compiles to a trigger that fires.** An
+  automation demonstrated on a button (any device reporting as `event.*`)
+  could previously come out unable to ever trigger: PHIL9000 matched the
+  recorded press kind ("on", "toggle"…) against the entity's state, but an
+  event entity's state is a *timestamp* — the press kind lives in its
+  `event_type` attribute. Recorded builds now watch the button itself and
+  branch on the press kind where it actually lives, so a paired
+  demonstration (press on → do this, press off → do that) is one trigger
+  with two honest branches.
+- **The Create gate refuses trigger shapes that can never fire**:
+  `platform: event` addressed by an invented bus-event name, and `to:`
+  on an `event.*` trigger. Such a proposal is corrected by the author
+  instead of being written to Home Assistant.
+- Automations you created from a button demonstration before this
+  release carry a dead trigger (pressing the button does nothing).
+  Re-record them, or ask PHIL9000 to refine them.
+
 ## v0.19.0 — 2026-12-01
 
 ### The last bridge to the old engine comes down

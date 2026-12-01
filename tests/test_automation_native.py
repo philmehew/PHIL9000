@@ -673,3 +673,92 @@ def test_native_automation_store_roundtrip(tmp_path) -> None:  # noqa: ANN001
     # NOTE: no upsert/remove convenience on purpose — the runtime mutates in
     # memory and saves under the native lock; disk-based read-modify-write
     # helpers would bypass it (lost-update race), so they were removed.
+
+
+# -- event-entity trigger shapes (2026-12-01 live incident) -------------------
+
+
+_BUTTON = "event.beehive_button_action"
+_OCCUPIED = "input_boolean.beehive_occupied"
+
+
+def _press_services(domain: str, service: str) -> bool:
+    return _service_exists(domain, service) or (
+        domain == "input_boolean" and service in {"turn_on", "turn_off"}
+    )
+
+
+def test_validator_refuses_bus_event_triggers() -> None:
+    """`platform: event` addressed by an entity's slug can never fire.
+
+    The live LLM pass turned an event.* press demo into
+    `platform: event / event_type: beehive_button_action`: HA event entities
+    report on the generic `event` bus event, not under an entity-named one.
+    PHIL9000 never compiles bus-event triggers, so the gate refuses them.
+    """
+    config = {
+        "triggers": [
+            {
+                "platform": "event",
+                "event_type": "beehive_button_action",
+                "event_data": {"action": True},
+            }
+        ],
+        "actions": [{"action": "input_boolean.turn_on", "target": {"entity_id": _OCCUPIED}}],
+    }
+    report = validate_native_automation(
+        config,
+        allowed_entities=_ALLOWED | {_BUTTON, _OCCUPIED},
+        service_exists=_press_services,
+    )
+    assert not report.ok
+    assert any("platform event" in error for error in report.errors)
+
+
+def test_validator_refuses_to_on_event_entity_state_trigger() -> None:
+    """An event entity's state is the fire timestamp: `to: on` is dead."""
+    config = {
+        "triggers": [{"platform": "state", "entity_id": _BUTTON, "to": "on"}],
+        "actions": [{"action": "input_boolean.turn_on", "target": {"entity_id": _OCCUPIED}}],
+    }
+    report = validate_native_automation(
+        config,
+        allowed_entities=_ALLOWED | {_BUTTON, _OCCUPIED},
+        service_exists=_press_services,
+    )
+    assert not report.ok
+    assert any("timestamp" in error for error in report.errors)
+
+
+def test_validator_accepts_the_canonical_press_shape() -> None:
+    """Bare state trigger on the button + event_type attribute branch passes."""
+    config = {
+        "triggers": [{"platform": "state", "entity_id": _BUTTON, "id": "t1"}],
+        "actions": [
+            {
+                "choose": [
+                    {
+                        "conditions": [
+                            {
+                                "condition": "template",
+                                "value_template": (
+                                    "{{ trigger.to_state is not none and"
+                                    " trigger.to_state.attributes.event_type == 'on' }}"
+                                ),
+                            }
+                        ],
+                        "sequence": [
+                            {"action": "input_boolean.turn_on", "target": {"entity_id": _OCCUPIED}}
+                        ],
+                    }
+                ]
+            }
+        ],
+        "mode": "single",
+    }
+    report = validate_native_automation(
+        config,
+        allowed_entities=_ALLOWED | {_BUTTON, _OCCUPIED},
+        service_exists=_press_services,
+    )
+    assert report.ok, report.errors

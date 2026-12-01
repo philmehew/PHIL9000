@@ -68,7 +68,8 @@ The user's own notes about what this should mean (these outrank your guesses):
 How to shape it:
 - The LAST step is the trigger: `platform: state` on its entity, with `to:` its target state \
 (a `to:` is omitted for any-change steps marked `*` and for `event.*` buttons/remotes, which \
-fire on every press).
+fire on every press — their state is the press timestamp). Never write `platform: event`: \
+it is always refused, because the bus event behind an event entity is not named after it.
 - Each EARLIER step becomes a `condition: template` asserting that entity is still in its \
 expected state and changed within the step's gap of the next one, so the sequence must have \
 just happened — do not turn earlier steps into separate triggers.

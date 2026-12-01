@@ -44,7 +44,6 @@ the result like on every other proposal.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -56,8 +55,8 @@ from .const import (
     weekday_name,
 )
 from .models import Behaviour, BehaviourStep, action_to_script_call
+from .presses import is_event_entity, jinja_str
 
-_EVENT_DOMAIN = "event"
 _NOTIFICATION_ID_PREFIX = "phil9000-detected-"
 
 
@@ -69,23 +68,6 @@ class CompiledPattern:
     notes: list[str] = field(default_factory=list)
 
 
-def _is_event_step(step: BehaviourStep) -> bool:
-    return step.entity_id.startswith(_EVENT_DOMAIN + ".")
-
-
-def _jinja_str(value: str) -> str:
-    """One state value as a Jinja string literal, safe whatever it holds.
-
-    json.dumps emits a double-quoted literal escaping " and \\ (the escapes
-    Jinja's own string syntax understands), so a to_state carrying an
-    apostrophe — a media_player source "Bob's Phone" is a real one — can
-    neither close the literal early nor quietly change meaning. Entity ids
-    need no treatment: every caller whitelists them through
-    subscriptions.is_valid_entity_id.
-    """
-    return json.dumps(value, ensure_ascii=False)
-
-
 def _state_check(step: BehaviourStep) -> str | None:
     """The Jinja expression asserting the step's expected state still holds.
 
@@ -94,9 +76,9 @@ def _state_check(step: BehaviourStep) -> str | None:
     """
     if step.to_state == "*":
         return None
-    if _is_event_step(step):
-        return f"state_attr('{step.entity_id}', 'event_type') == {_jinja_str(step.to_state)}"
-    return f"states['{step.entity_id}'].state == {_jinja_str(step.to_state)}"
+    if is_event_entity(step.entity_id):
+        return f"state_attr('{step.entity_id}', 'event_type') == {jinja_str(step.to_state)}"
+    return f"states['{step.entity_id}'].state == {jinja_str(step.to_state)}"
 
 
 def _step_condition(step: BehaviourStep, next_step: BehaviourStep) -> str:
@@ -156,11 +138,11 @@ def compile_behaviour(behaviour: Behaviour) -> CompiledPattern:
         "platform": "state",
         "entity_id": last.entity_id,
     }
-    if last.to_state != "*" and not _is_event_step(last):
+    if last.to_state != "*" and not is_event_entity(last.entity_id):
         trigger["to"] = last.to_state
 
     conditions: list[dict[str, Any]] = []
-    if last.to_state != "*" and _is_event_step(last):
+    if last.to_state != "*" and is_event_entity(last.entity_id):
         # The trigger fires on any press of this entity; require the type.
         # When the entity is removed HA fires with to_state
         # None, so the attribute read is guarded — without it every firing
@@ -170,7 +152,7 @@ def compile_behaviour(behaviour: Behaviour) -> CompiledPattern:
                 "condition": "template",
                 "value_template": (
                     "{{ trigger.to_state is not none and trigger.to_state.attributes.event_type"
-                    f" == {_jinja_str(last.to_state)}"
+                    f" == {jinja_str(last.to_state)}"
                     " }}"
                 ),
             }
