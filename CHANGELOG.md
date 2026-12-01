@@ -1,5 +1,42 @@
 # Changelog
 
+## v0.18.0 — 2026-12-01
+
+### Hardening release: eight review rounds and a repository diet
+
+No new behaviour — what you see is what v0.17.0 did, only less able to go
+wrong. Every change here came from eight external code reviews or the
+refactoring plan they fed.
+
+- **Your data survives restarts better.** The shutdown windows that could
+  lose writes or stamp a dying instance's stale state over a fresh one are
+  closed: background tasks die with the integration, a stopped instance is
+  write-frozen, and the unload flush now covers presses, behaviours *and*
+  the analysis log.
+- **Bad data can't crash setup.** A damaged or hand-mangled store file
+  loads as an empty store with a warning, the panel survives corrupt rows,
+  and odd values (falsy triggers, poisoned dicts) are refused rather than
+  fatal.
+- **One whitelist, honest refusals.** Every gate — propose, record-save,
+  refine, Create, learned-create — is now checked against the same
+  household entity whitelist through one shared rule, and gate errors
+  reach the panel through one mapping, so the answers can't disagree.
+- **Templates can't be broken by weird states.** Compiled automations
+  embed state values as safe JSON literals — a source name carrying an
+  apostrophe no longer corrupts the automation it belongs to.
+- **Legacy retired.** The pre-native JSON refine pipeline is gone (refine
+  is registry-only), PHIL9000 no longer keeps a private copy of Home
+  Assistant's `automations.yaml`, and unused leftovers (a `cooldown`
+  field, dead stores, never-wired code) are deleted. The startup
+  conversion for ancient engine-run rows still runs; it retires in
+  v0.19.0.
+- **Invisible but real:** the four biggest modules split into named ones
+  (agent, passes, runtime, ws_recording…), and every duplicated rule —
+  whitelist, error mapping, YAML shape, id shape, text caps — now lives
+  in exactly one place. The test suite can no longer fail because of the
+  calendar: date-dependent tests were fixed and a static guard rejects
+  new ones at write time.
+
 ## v0.17.0 — 2026-11-29
 
 ### The detection engine retires — Home Assistant runs everything now
