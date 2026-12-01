@@ -26,6 +26,7 @@ from .agent import (
 from .analyser import (
     DEFAULT_LOOKBACK_DAYS,
     build_prompt,
+    covered_by_automation,
     evidence_trigger_key,
     extract_reply_json,
     parse_analysis_reply,
@@ -34,6 +35,7 @@ from .analyser import (
 from .analysis_log import llm_pass, log_run
 from .automation_presentation import suggest_native_name, summarise_automation
 from .automation_validate import (
+    automation_entities,
     build_allowed_entities,
     ha_service_exists,
     validate_native_automation,
@@ -224,6 +226,33 @@ def _analysis_whitelist(
     return allowed
 
 
+async def _automation_covers(hass: HomeAssistant) -> list[tuple[str, frozenset[str]]]:
+    """``(name, entities)`` for every automation Home Assistant holds.
+
+    UI-built automations arrive as config entries (their data IS the
+    automation config); YAML-file items come through the writer. A disabled
+    automation covers nothing — it does not run.
+    """
+    from .automation_writer import async_list_items  # function-local: purity guard
+
+    covers: list[tuple[str, frozenset[str]]] = []
+    for entry in hass.config_entries.async_entries("automation"):
+        if entry.disabled_by is not None:
+            continue
+        entities = frozenset(automation_entities(dict(entry.data)))
+        if entities:
+            name = str(entry.data.get("alias") or entry.title or entry.entry_id)
+            covers.append((name, entities))
+    for item in await async_list_items(hass):
+        if item.get("enabled") is False:
+            continue
+        entities = frozenset(automation_entities(item))
+        if entities:
+            name = str(item.get("alias") or item.get("id") or "unnamed automation")
+            covers.append((name, entities))
+    return covers
+
+
 def _created_learned(runtime: Phil9000Runtime) -> list[Behaviour]:
     """Pseudo-behaviours for learned automations that already exist in HA.
 
@@ -386,6 +415,28 @@ async def _async_analysis_pass(
     dismissed_ids = {b.id for b in support_run.dismissed}
     if dismissed_ids:
         result.refined = [b for b in result.refined if b.id not in dismissed_ids]
+
+    # Hand-built parity: the model has never seen the automations this
+    # household already built in Home Assistant. A new pattern whose steps
+    # are entities one existing automation uses together restates finished
+    # work — drop it, naming the automation so the reason stays auditable.
+    covers = await _automation_covers(hass)
+    survivors = []
+    for behaviour in result.new:
+        automation_name = covered_by_automation(
+            frozenset(step.entity_id for step in behaviour.steps), covers
+        )
+        if automation_name is None:
+            survivors.append(behaviour)
+        else:
+            result.dropped.append(
+                (
+                    behaviour.name,
+                    f"'{automation_name}' is an existing automation that already "
+                    "uses the same entities",
+                )
+            )
+    result.new = survivors
 
     # Guardrail drops are visible: a run that silently eats everything the
     # model proposed is indistinguishable from a model that proposed nothing.

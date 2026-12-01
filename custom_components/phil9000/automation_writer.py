@@ -203,6 +203,15 @@ async def async_get_item(hass: HomeAssistant, item_id: str) -> dict[str, Any] | 
     return None
 
 
+async def async_list_items(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """Every stored YAML-file automation ([] when the file is absent).
+
+    No writer lock: ``_write_items`` is an atomic rename, so a plain read
+    always sees a whole file — the old one or the new one, never a torn one.
+    """
+    return await hass.async_add_executor_job(_read_items, _automations_path(hass))
+
+
 def async_lookup_entity_id(hass: HomeAssistant, item_id: str) -> str | None:
     """The automation entity HA created for this item id, if any."""
     from homeassistant.helpers import entity_registry as er  # function-local import

@@ -15,6 +15,7 @@ from custom_components.phil9000.analyser import (
     PROPOSAL_PREFIX,
     behaviour_signature,
     build_prompt,
+    covered_by_automation,
     parse_analysis_reply,
     summarise_history,
 )
@@ -668,3 +669,30 @@ def test_created_learned_pattern_is_not_reproposed():
 
     assert result.new == []
     assert result.dropped and "duplicates" in result.dropped[0][1]
+
+
+# -- covered_by_automation: the hand-built parity rule ----------------------------
+
+
+def test_covered_requires_every_entity_in_one_automation():
+    covers = [("Movie night", frozenset({OFFICE, KITCHEN, "light.stairs"}))]
+
+    assert covered_by_automation(frozenset({OFFICE, KITCHEN}), covers) == "Movie night"
+    assert covered_by_automation(frozenset({OFFICE, "light.zzz"}), covers) is None
+
+
+def test_covered_never_matches_a_single_entity():
+    """Every bathroom automation 'uses' the bathroom light — one shared
+    entity is not a chain, so it must not drop anything."""
+    covers = [("Bathroom light", frozenset({OFFICE, "light.bathroom"}))]
+
+    assert covered_by_automation(frozenset({OFFICE}), covers) is None
+
+
+def test_covered_first_match_names_the_automation():
+    covers = [
+        ("Later one", frozenset({OFFICE, KITCHEN})),
+        ("First one", frozenset({OFFICE, "light.x"})),
+    ]
+
+    assert covered_by_automation(frozenset({OFFICE, "light.x"}), covers) == "First one"

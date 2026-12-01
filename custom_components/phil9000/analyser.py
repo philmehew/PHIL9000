@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -507,6 +508,27 @@ def parse_analysis_reply(
         if len(proposals) >= MAX_PROPOSALS_PER_RUN:
             break
     return AnalysisResult(refined=refined, new=proposals, dropped=dropped)
+
+
+def covered_by_automation(
+    entities: frozenset[str],
+    covers: Iterable[tuple[str, frozenset[str]]],
+) -> str | None:
+    """The name of an existing automation that uses ALL of ``entities`` together.
+
+    The model cannot see automations hand-built in Home Assistant's UI; when
+    every entity a new pattern chains appears together inside one existing
+    automation, the household has already built that thing and the automation
+    is the authoritative version. One shared entity never matches: single
+    entities overlap with many automations, and one entity is not yet a
+    sequence.
+    """
+    if len(entities) < 2:
+        return None
+    for name, used in covers:
+        if entities <= used:
+            return name
+    return None
 
 
 # -- proposal validation ---------------------------------------------------------

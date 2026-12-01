@@ -10,8 +10,10 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
+import yaml
 from homeassistant.core import HomeAssistant, SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
 
@@ -261,6 +263,128 @@ async def test_nightly_wont_repropose_a_recorded_chain(hass: HomeAssistant, tmp_
     assert [b for b in reload_behaviours(hass) if b.name == "Evening handoff"] == []
     messages = [e["message"] for e in runtime.analysis_log]
     assert any("already recorded" in m for m in messages)
+
+
+# -- candidates covered by existing (hand-built) automations ---------------------
+
+
+def _ui_automation(
+    hass: HomeAssistant,
+    alias: str,
+    trigger: str,
+    targets: list[str],
+    *,
+    disabled: bool = False,
+) -> None:
+    """A UI-style automation: a config entry whose data IS the config."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    config_entry = MockConfigEntry(
+        domain="automation",
+        title=alias,
+        data={
+            "alias": alias,
+            "trigger": [{"platform": "state", "entity_id": trigger, "to": "off"}],
+            "action": [{"service": "light.turn_on", "target": {"entity_id": targets}}],
+        },
+    )
+    if disabled:
+        config_entry.disabled_by = "user"
+    config_entry.add_to_hass(hass)
+
+
+async def test_candidate_covered_by_a_ui_automation_is_dropped_and_logged(
+    hass: HomeAssistant,
+) -> None:
+    """Hand-built parity: the model proposes a chain an existing automation
+    already does with the same entities — dropped, and the log names the
+    automation so the reason is auditable."""
+    seed_behaviours(hass)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.analysis_log.clear()
+    _ui_automation(hass, "Evening lights", OFFICE, [KITCHEN])
+
+    summary = await async_run_analysis(
+        hass, entry, runtime, history_provider=_fake_history, agent_call=FakeAgent()
+    )
+    assert summary == {"refined": [], "new": []}
+    assert [b for b in runtime.behaviours.values() if b.name == "Evening handoff"] == []
+    messages = [e["message"] for e in runtime.analysis_log]
+    assert any(
+        "Dropped candidate 'Evening handoff'" in m and "Evening lights" in m for m in messages
+    )
+
+
+async def test_disabled_automation_covers_nothing(hass: HomeAssistant) -> None:
+    seed_behaviours(hass)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    _ui_automation(hass, "Old evening lights", OFFICE, [KITCHEN], disabled=True)
+
+    summary = await async_run_analysis(
+        hass, entry, runtime, history_provider=_fake_history, agent_call=FakeAgent()
+    )
+    assert summary == {"refined": [], "new": ["Evening handoff"]}
+
+
+async def test_partial_entity_overlap_does_not_cover(hass: HomeAssistant) -> None:
+    """One shared entity is not 'the same entities together' — an automation
+    that only touches the office trigger must not swallow the chain."""
+    seed_behaviours(hass)
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    _ui_automation(hass, "Office only", OFFICE, ["light.desk_lamp"])
+
+    summary = await async_run_analysis(
+        hass, entry, runtime, history_provider=_fake_history, agent_call=FakeAgent()
+    )
+    assert summary == {"refined": [], "new": ["Evening handoff"]}
+
+
+async def test_candidate_covered_by_yaml_file_automation_is_dropped(
+    hass: HomeAssistant,
+) -> None:
+    path = Path(hass.config.path("automations.yaml"))
+    original = path.read_text(encoding="utf-8") if path.exists() else None
+    path.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "id": "movie-night",
+                    "alias": "Projector movie night",
+                    "trigger": [{"platform": "state", "entity_id": OFFICE, "to": "off"}],
+                    "action": [
+                        {
+                            "service": "switch.turn_on",
+                            "target": {"entity_id": KITCHEN},
+                        }
+                    ],
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    try:
+        seed_behaviours(hass)
+        entry = await setup_entry(hass)
+        runtime = hass.data[DOMAIN][entry.entry_id]
+        runtime.analysis_log.clear()
+
+        summary = await async_run_analysis(
+            hass, entry, runtime, history_provider=_fake_history, agent_call=FakeAgent()
+        )
+        assert summary == {"refined": [], "new": []}
+        messages = [e["message"] for e in runtime.analysis_log]
+        assert any(
+            "Dropped candidate 'Evening handoff'" in m and "Projector movie night" in m
+            for m in messages
+        )
+    finally:
+        if original is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(original, encoding="utf-8")
 
 
 async def test_run_analysis_stores_uncompilable_pattern(hass: HomeAssistant) -> None:
