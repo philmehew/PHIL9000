@@ -29,6 +29,12 @@ const WEEKDAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 // capped) available without re-fetching.
 const FEED_MAX = 1000;
 
+// The notes box is one look and one hint across both teaching tabs — the
+// recording card and every Learn candidate. Literal lives here only.
+const NOTES_HEADING = "Notes for the proposal (auto-saved)";
+const NOTES_PLACEHOLDER =
+  "What should the LLM know? e.g. weekdays only; dim the strip to 30% warm…";
+
 const esc = (value) =>
   String(value ?? "").replace(
     /[&<>"']/g,
@@ -975,9 +981,9 @@ class Phil9000Panel extends HTMLElement {
       // propose/refine flow; without one the card simplifies: no notes, no
       // proposal — Create automation builds exactly what was demonstrated.
       if (!simple)
-        cap += `<div class="rec-heading">Notes for the proposal (auto-saved)</div>
+        cap += `<div class="rec-heading">${NOTES_HEADING}</div>
       <textarea id="rec-notes" class="rec-notes" ${locked ? "disabled" : ""}
-        placeholder="What should the LLM know? e.g. weekdays only; dim the strip to 30% warm…">${esc(notes)}</textarea>`;
+        placeholder="${NOTES_PLACEHOLDER}">${esc(notes)}</textarea>`;
       else
         cap += `<div class="rec-hint">No LLM agent configured — Create automation builds what you demonstrated, exactly as shown. Add an agent in PHIL9000's settings for generalised, refined proposals.</div>`;
       if (simple) {
@@ -1659,9 +1665,9 @@ class Phil9000Panel extends HTMLElement {
             ? this._learnedNotesDrafts[b.id]
             : b.notes || "";
         parts.push(
-          `<div class="rec-heading">Notes for the proposal (auto-saved)</div>
-           <textarea class="learned-notes" data-id="${esc(b.id)}" ${disabled}
-             placeholder="What should the model know? e.g. only when the house is dark; dim to 30% warm…">${esc(note)}</textarea>`,
+          `<div class="rec-heading">${NOTES_HEADING}</div>
+           <textarea class="learned-notes rec-notes" data-id="${esc(b.id)}" ${disabled}
+             placeholder="${NOTES_PLACEHOLDER}">${esc(note)}</textarea>`,
         );
         if (b.preview_error)
           // Not a failure: the pattern simply has no draft yet.
