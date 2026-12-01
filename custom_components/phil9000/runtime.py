@@ -46,8 +46,8 @@ _LOGGER = logging.getLogger(__name__)
 class Phil9000Runtime:
     """Per-config-entry runtime state, stored in hass.data[DOMAIN]."""
 
-    # The loaded rows (candidates + dismissed memory + any legacy row awaiting
-    # conversion), keyed by id. The detector is retired; the live matcher
+    # The loaded rows (candidates + dismissed memory + any legacy CONFIRMED
+    # row awaiting the user's retry), keyed by id. The detector is retired; the live matcher
     # now lives in ``support`` as a history checker, so this is a plain row
     # container.
     behaviours: dict[str, Behaviour]
@@ -88,7 +88,7 @@ class Phil9000Runtime:
     # detection evidence and the LLM digest read.
     event_rows: list[dict] = field(default_factory=list)
     event_store: EventRingStore | None = None
-    # Background tasks this entry started (legacy conversion, nightly
+    # Background tasks this entry started (nightly
     # analysis). Fire-and-forget tasks outlived the entry —
     # a nightly mid-run kept persisting against the popped runtime and
     # could land its write after the unload stop-flush, the data-loss
@@ -237,8 +237,8 @@ class Phil9000Runtime:
 
         Confirmation always means "create the Home Assistant
         automation" (the engine runs nothing): a CANDIDATE goes through the
-        create gate, and a legacy CONFIRMED row — one the startup conversion
-        could not take — retries through the same gate. A dismissed pattern
+        create gate, and a legacy CONFIRMED row — one that predates drafts —
+        retries through the same gate. A dismissed pattern
         refuses confirmation: the nightly no longer learns it. Dismiss stays
         available for any row.
         """

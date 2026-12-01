@@ -128,9 +128,9 @@ def _draft_for_create(
     without a draft is an inconsistency (or a hand-written row) and refuses
     with instructions instead of inventing a config the user never reviewed.
 
-    Pre-migration CONFIRMED rows — the startup conversion's and the retry
-    button's targets — predate drafts by definition, so the gate builds one
-    in-pass, against the same live whitelist Create enforces.
+    Legacy CONFIRMED rows — the retry button's targets — predate drafts by
+    definition, so the gate builds one in-pass, against the same live
+    whitelist Create enforces.
     """
     if behaviour.draft:
         return behaviour.draft
@@ -140,7 +140,7 @@ def _draft_for_create(
             "(or Build from what I have) to author one; Create appears once a "
             "draft exists"
         )
-    # Strictly OBSERVED here, deliberately: this auto-conversion path compiles
+    # Strictly OBSERVED here, deliberately: this retry path compiles
     # without a user reviewing a draft, so an entity that no longer exists at
     # all (a deleted sensor) must refuse the row — unlike the draft/Create
     # gates, which share allowed_entities_for() so a reviewed draft never
@@ -169,8 +169,8 @@ async def async_commit_automation(
     """Write one validated automation to HA and store its registry row.
 
     The shared tail of every create path — recorded (``record_save``),
-    learned (``async_create_from_behaviour``) and the startup conversion that
-    routes through it: the P9000 alias, the item in HA's config collection,
+    learned (``async_create_from_behaviour``) and the legacy-row retry that
+    route through it: the P9000 alias, the item in HA's config collection,
     the registry row. Both flows run their validators BEFORE this call, so
     what lands here is already-checked config; nothing here re-judges it.
     """
@@ -213,11 +213,10 @@ async def async_create_from_behaviour(
     Raises ``LearnedCreateError`` with a user-presentable reason when there
     is no draft (and none can be built) or the config fails validation — no
     HA write has happened at that point, and the behaviour stays untouched.
-    ``name`` (typed by the user) beats the stored name. Origin:
-    ``source``/``created_at`` are explicit for the startup conversion pass
-    (``converted``, row created when the behaviour was); the user-facing
-    paths derive it — legacy recorded automations (``rec-`` ids) keep provenance
-    ``recorded``, nightly candidates become ``learned``.
+    ``name`` (typed by the user) beats the stored name. Origin derives
+    itself: legacy recorded automations (``rec-`` ids) keep provenance
+    ``recorded``, nightly candidates become ``learned``; ``converted`` rows
+    were tagged by the startup conversion pass that retired in v0.19.0.
     """
     base = _draft_for_create(hass, runtime, behaviour)
     allowed = allowed_entities_for(hass, runtime, behaviour)

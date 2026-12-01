@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-# The single external address: panel handlers, services and conversion keep
+# The single external address: panel handlers and services keep
 # importing names through ``analysis`` even though they now live in the split
 # modules. async_call_agent and its timeout are deliberately
 # NOT re-exported — they are the tests' patch seam into ``agent``, and a dead

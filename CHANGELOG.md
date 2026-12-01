@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.19.0 — 2026-12-01
+
+### The last bridge to the old engine comes down
+
+- **The startup conversion is retired**, exactly as promised. Through
+  v0.18.x, any row that PHIL9000's own (v0.17-retired) engine used to run
+  was turned into a real Home Assistant automation at startup. That pass
+  has now done its job in the field and is removed.
+- **Anything it could not convert still has a path.** Such a row stays in
+  the list with its reason, and its card's **Confirm** (or the
+  `phil9000.confirm_behaviour` service) still builds the automation from
+  it on demand — validated against the household like everything else.
+  What is gone is only the automatic sweep at boot.
+- Rows converted earlier keep their **"converted from a PHIL9000
+  behaviour"** provenance tag; it remains a permanent value, as do the
+  `recorded` and `learned` tags.
+
 ## v0.18.3 — 2026-12-01
 
 ### The nightly no longer re-proposes what your automations already do

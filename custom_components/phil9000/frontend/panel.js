@@ -1604,9 +1604,9 @@ class Phil9000Panel extends HTMLElement {
   _renderBehaviourList(body, items, emptyHtml, prependHtml = "") {
     // One list renderer for every Learned section: prependHtml (the created
     // native cards) heads the rows, then the engine rows this section owns.
-    // Nothing on these lists runs any more (Phase 4): confirming converts a row
-    // into a Home Assistant automation — which then lives on the native cards —
-    // so a row that stays "confirmed" is one that conversion refused.
+    // Nothing on these lists runs in PHIL9000: confirming creates a Home
+    // Assistant automation — which then lives on the native cards — so a
+    // row that stays "confirmed" is one the create gate refused.
     body.innerHTML = items.length || prependHtml
       ? prependHtml + items.map((b) => this._card(b)).join("")
       : `<p class="empty">${emptyHtml}</p>`;
@@ -1631,9 +1631,9 @@ class Phil9000Panel extends HTMLElement {
         : "",
     ];
 
-    // Phase 4: the engine runs nothing. A row still marked confirmed means
-    // the startup conversion refused it — say so, because right now nothing
-    // fires it (the Analysis log holds the reason).
+    // The engine runs nothing. A row still marked confirmed means a create
+    // attempt refused it — say so, because right now nothing fires it
+    // (the Analysis log holds the reason).
     if (b.status === "confirmed") {
       parts.push(
         `<div class="warn lines">nothing runs this legacy row any more: PHIL9000 could
@@ -1706,10 +1706,10 @@ class Phil9000Panel extends HTMLElement {
       buttons.push(`<button data-act="learned-create" data-id="${esc(b.id)}" ${disabled}
         title="Create a Home Assistant automation from this pattern — you can Refine it afterwards">Create automation</button>`);
     if (b.status === "confirmed")
-      // A conversion leftover: re-running the create gate is the retry
-      // (set_status confirmed goes straight through it since Phase 4).
+      // A legacy-row leftover: re-running the create gate is the retry
+      // (set_status confirmed goes straight through it).
       buttons.push(`<button data-act="confirm" data-id="${esc(b.id)}" ${locked ? "disabled" : ""}
-        title="Try again to create the Home Assistant automation">Retry conversion</button>`);
+        title="Try again to create the Home Assistant automation">Retry create</button>`);
     if (b.status !== "dismissed" && !b.id.startsWith("rec-"))
       // Reopen means "back to candidate so the nightly keeps refining it" —
       // meaningless for recorded automations (whose lifecycle is

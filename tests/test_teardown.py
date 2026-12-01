@@ -349,7 +349,7 @@ async def test_ui_registration_recovers_after_a_partial_failure(
 async def test_unload_cancels_background_tasks_before_flushing(
     hass: HomeAssistant, tmp_path, monkeypatch
 ) -> None:
-    """Review #5 F2: the conversion and nightly tasks were fire-and-forget —
+    """Fire-and-forget tasks once —
     they outlived the entry, kept persisting against the popped runtime and
     could land writes AFTER async_unload_entry's stop-flush. Background tasks
     are tracked on the runtime now, and the unload cancels them first."""

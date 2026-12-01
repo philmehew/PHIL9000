@@ -1,7 +1,7 @@
 """Integration tests for the HA adapter: events → feed/ring/recording/services.
 
-Since Phase 4 nothing detects here: confirmed rows become native automations
-(see tests/test_conversion.py), and the adapter only feeds the activity feed,
+Nothing detects here: execution lives in Home Assistant, and the adapter
+only feeds the activity feed,
 the event ring and the teaching session. Refactor 2.5 split the two big
 families out: device-trigger presses in tests/test_events.py, unload/
 stop-flush/background-task regressions in tests/test_teardown.py — what
@@ -73,7 +73,7 @@ def auto_enable_custom(enable_custom_integrations):  # noqa: ANN001, ARG001
 # -- observation: subscriptions decide what reaches the live feed ------------
 # Phase 4 retired the detector: the feed is the observable proof of what
 # the subscription model covers (the analysis digest and teaching share
-# that model). Execution lives in Home Assistant, see tests/test_conversion.py.
+# that model). Execution lives in Home Assistant.
 
 
 async def test_events_for_unobserved_entities_ignored(hass: HomeAssistant) -> None:
@@ -254,8 +254,8 @@ async def test_create_gate_allows_pattern_entities_not_currently_observed(
     republished a state since a restart therefore authored fine nightly
     and then refused at Create ("was never demonstrated or observed"). Both
     user-facing gates now share learned.allowed_entities_for(). The startup
-    conversion gate, which compiles with no reviewed draft, deliberately
-    stays strict on observed-only (see test_broken_rows_stay_with_a_reason)."""
+    legacy-CONFIRMED retry gate, which compiles with no reviewed draft,
+    deliberately stays strict on observed-only."""
     capture_calls(hass, ACTION_DOMAIN, ACTION_SERVICE)
     capture_calls(hass, "notify", "send_message")
     behaviour = Behaviour(

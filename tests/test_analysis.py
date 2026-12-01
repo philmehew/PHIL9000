@@ -807,9 +807,7 @@ async def test_analysis_log_records_failures_as_errors(hass: HomeAssistant) -> N
 
 
 async def test_analysis_log_survives_restart(hass: HomeAssistant) -> None:
-    # A candidate (not confirmed): a confirmed row would trigger the Phase 4
-    # conversion pass on every setup, and its log lines are tested in
-    # tests/test_conversion.py.
+    # A candidate: what the nightly actually stores.
     seed_behaviours(hass, end_of_work_day(status=BehaviourStatus.CANDIDATE))
     entry = await setup_entry(hass)
     runtime = hass.data[DOMAIN][entry.entry_id]

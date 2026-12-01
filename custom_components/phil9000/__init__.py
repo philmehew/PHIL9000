@@ -23,7 +23,7 @@ from collections.abc import Coroutine
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from . import analysis, conversion, learned, websocket_api
+from . import analysis, learned, websocket_api
 from .const import (
     ANALYSIS_LOG_FILE,
     ATTR_BEHAVIOUR_ID,
@@ -96,7 +96,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:  # noqa: ARG00
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Load rows from YAML, run the startup conversion, watch the event bus."""
+    """Load rows from YAML, watch the event bus, serve the panel."""
     import voluptuous as vol  # function-local: purity guard
     from homeassistant.config_entries import (  # function-local: purity guard
         ConfigEntryNotReady,
@@ -210,37 +210,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     entry.async_on_unload(stop_press_watch)
 
-    # Hand legacy engine-run rows over to Home Assistant once at startup. The create
-    # gate's whitelist expands against the live state machine, so a fresh
-    # boot must wait for startup to finish; an entry reload runs with the
-    # whole household already present and converts immediately.
-    async def _convert_legacy_rows() -> None:
-        try:
-            report = await conversion.async_run_conversion(hass, runtime)
-        except Exception:  # noqa: BLE001 — a broken conversion must not sink setup
-            _LOGGER.exception("PHIL9000 could not finish the legacy conversion")
-        else:
-            if report.converted:
-                _LOGGER.info(
-                    "PHIL9000 converted %d legacy behaviour(s) to Home Assistant automations",
-                    len(report.converted),
-                )
-
-    if hass.is_running:
-        _spawn(_convert_legacy_rows())
-    else:
-        from homeassistant.const import (  # function-local: purity guard
-            EVENT_HOMEASSISTANT_START,
-        )
-        from homeassistant.core import callback  # function-local: purity guard
-
-        @callback
-        def _kick_conversion(_event: Event) -> None:
-            _spawn(_convert_legacy_rows())
-
-        entry.async_on_unload(
-            hass.bus.async_listen_once(EVENT_HOMEASSISTANT_START, _kick_conversion)
-        )
     # No LLM route configured (and none installed)? The panel switches to a
     # simplified record flow: no notes, no Propose — Create automation
     # builds exactly what was demonstrated, mechanically. Recomputed on
@@ -368,8 +337,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # while we flush. Without the flag an arriving press would re-capture
         # into the flushed session and re-arm the save debounce.
         runtime.stopped = True
-        # Then stop the background tasks: a nightly analysis
-        # or legacy conversion still running would keep persisting against
+        # Then stop the background tasks: a nightly analysis still running
+        # would keep persisting against
         # this popped runtime and could land its write AFTER the flushes
         # below. Cancelling is safe by construction — every store write is
         # atomic (atomic_yaml_dump), so a cancelled save is no write.

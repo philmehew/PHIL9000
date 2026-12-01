@@ -86,9 +86,8 @@ automation traces are the evidence now.
 
 ## Release process
 
-**v0.19.0 is reserved** for the `conversion.py` retirement it promised in
-the v0.18.0 changelog (a household jumping v0.16 → v0.19 gets its only
-startup conversion there; do not spend v0.19.0 on other work).
+v0.19.0 carried that retirement (2026-12-01): `conversion.py` is gone;
+the `converted` origin tag survives on rows converted through v0.18.x.
 
 1. Bump `version` in `custom_components/phil9000/manifest.json`.
 2. Add a `## vX.Y.Z — <date>` section at the top of `CHANGELOG.md`.
@@ -220,12 +219,12 @@ Accepted residuals (known, deliberate — same no-re-flag rule):
 
 - **The stopped-runtime write-freeze covers PHIL9000's own stores only.**
   `automation_writer.py` writes Home Assistant's `automations.yaml`
-  directly (shared file, HA's durability rules), so a legacy-conversion
-  task cancelled past its last await could in principle still land one
-  HA write after unload. The window is far narrower than the frozen
-  runtime stores (where all learned data lives), the conversion runs once
-  at startup, and the item write is atomic — accepted. (noted in the
-  post-#6 audit)
+  directly (shared file, HA's durability rules), so a create/delete task
+  cancelled past its last await could in principle still land one HA
+  write after unload. The window is far narrower than the frozen runtime
+  stores (where all learned data lives) and the item write is atomic —
+  accepted. (noted in the post-#6 audit; reworded at v0.19.0, when the
+  startup-conversion task it first named was retired)
 
 - **The empty-evidence Create message is one string for two paths**
   (review #8 F2 residual). "…its automation no longer exists to revise"
