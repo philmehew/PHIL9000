@@ -27,16 +27,18 @@ from .analyser import parse_analysis_reply
 from .analysis_log import llm_pass, log_run
 from .automation_presentation import summarise_automation
 from .automation_validate import (
-    demo_equivalence_errors,
     ha_service_exists,
     report_tolerates_placeholder,
     validate_native_automation,
 )
+from .const import PLACEHOLDER_SERVICE
 from .errors import AnalysisUnavailableError, AuthoringError
 from .history import ACTIVITY_LOOKBACK_HOURS, HistoryProvider, async_fetch_activity
 from .learned import allowed_entities_for as learned_allowed_entities_for
 from .models import Behaviour
 from .passes import async_run_analysis, async_run_native_refine, async_run_recording_pass
+from .pattern_native import compile_behaviour
+from .proposal import containment_errors
 from .yaml_store import dump_yaml_string
 
 if TYPE_CHECKING:
@@ -102,13 +104,28 @@ async def _author_pattern_yaml(
             config.pop(key, None)
         return config
 
-    # The pattern is the contract: the LAST step's entity carries the
-    # trigger (an earlier step as trigger would fire the chain in reverse)
-    # and every suggested action must appear. Same rule as the recorded
-    # proposal — origin-agnostic parity.
-    last_step = behaviour.steps[-1] if behaviour.steps else None
-    demo_triggers = {last_step.entity_id} if last_step is not None else set()
-    demo_calls = {(f"{a.domain}.{a.service}", a.entity_id) for a in behaviour.actions}
+    # v0.20.0: the contract is the compiled skeleton, not an opinion to
+    # grade. A pattern that cannot compile natively — an earlier-step button
+    # press, contradictory states, a legacy press with no device-trigger
+    # config — cannot be authored around by the model either, so the
+    # refusal fires BEFORE the ask. Triggers and learned actions are
+    # evidence: containment below proves they survive the model's draft
+    # verbatim. What the model IS free to rewrite is the temporal
+    # conditions — that reasoning is the LLM route's whole purpose.
+    try:
+        skeleton = compile_behaviour(behaviour, press_triggers=runtime.press_triggers)
+    except ValueError as err:
+        raise AuthoringError(str(err)) from err
+    contract: dict[str, Any] = {
+        "triggers": list(skeleton.config.get("triggers") or []),
+        # The no-actions placeholder is not a taught action: choosing a real
+        # one there is the model's job, and the create gate re-validates.
+        "actions": [
+            action
+            for action in skeleton.config.get("actions") or []
+            if action.get("action") != PLACEHOLDER_SERVICE
+        ],
+    }
 
     def validate(config: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
         report = validate_native_automation(
@@ -124,14 +141,14 @@ async def _author_pattern_yaml(
         # draft matches what Create would write.
         if not (report.ok or report_tolerates_placeholder(report)):
             return None, "; ".join(report.errors[:3])
-        equivalence = demo_equivalence_errors(
-            report.config, trigger_entities=demo_triggers, action_calls=demo_calls
-        )
-        if equivalence:
-            return None, "; ".join(equivalence[:3])
+        containment = containment_errors(report.config, contract)
+        if containment:
+            return None, "; ".join(containment[:3])
         return report.config, ""
 
-    prompt = authoring.build_pattern_yaml_prompt(behaviour, allowed_entities=allowed)
+    prompt = authoring.build_pattern_yaml_prompt(
+        behaviour, allowed_entities=allowed, triggers=list(skeleton.config.get("triggers") or [])
+    )
     reply = await _ask_agent(call, hass, agent_id, prompt)
     result, _reply = await _negotiate_automation(
         runtime,
@@ -188,6 +205,7 @@ async def _draft_via_switch(
                 behaviour,
                 allowed_entities=allowed,
                 service_exists=ha_service_exists(hass),
+                press_triggers=runtime.press_triggers,
             )
         except learned.LearnedCreateError as err:
             raise AuthoringError(str(err)) from err

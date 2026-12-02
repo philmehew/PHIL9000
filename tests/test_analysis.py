@@ -981,10 +981,16 @@ NATIVE_YAML = (
     "actions:\n  - action: switch.turn_on\n    target:\n      entity_id: switch.desk\n"
 )
 
+ENRICH_REPLY = (
+    '{"alias": "Evening handoff", "description": "Desk on after the office.", '
+    '"conditions": [], "actions": []}'
+)
+
 
 async def test_recording_proposal_stages_a_native_automation(hass: HomeAssistant) -> None:
-    """Propose → a staged NATIVE automation: nothing enters the engine and
-    nothing is written to HA — Create is the only door."""
+    """Propose → a staged automation COPIED from the demonstration (the
+    deterministic skeleton) with the model's enrichment folded in — nothing
+    enters the engine and nothing is written to HA. Create is the only door."""
     entry = await setup_entry(hass)
     runtime = hass.data[DOMAIN][entry.entry_id]
     runtime.recording.clear()
@@ -996,16 +1002,31 @@ async def test_recording_proposal_stages_a_native_automation(hass: HomeAssistant
     runtime.recording.capture("action", "switch.desk", "off", "on", at)
     runtime.recording.notes = "evenings"
 
-    agent = FakeAgent(NATIVE_YAML)
+    agent = _ScriptedAgent([ENRICH_REPLY, NATIVE_YAML])
     proposal = await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
     await hass.async_block_till_done()
 
     assert proposal["native"] is True
-    assert proposal["name"] == "Evening handoff"  # from the YAML's alias
+    assert proposal["name"] == "Evening handoff"  # from the enrichment's alias
+    assert "note" not in proposal  # the enrichment was accepted
+    # The config is the deterministic compile's, not the model's — every
+    # skeleton trigger/action survives the fold verbatim (v0.20.0: authored
+    # is not an option; the validator normalises around them, hence
+    # containment rather than equality).
+    from custom_components.phil9000.proposal import containment_errors
+    from custom_components.phil9000.recording import direct_native_automation
+
+    skeleton = direct_native_automation(
+        runtime.recording, press_triggers=runtime.press_triggers, require_actions=False
+    )
+    assert containment_errors(proposal["config"], skeleton) == []
     assert runtime.recording.proposal_id == proposal["automation_id"]
     assert str(runtime.recording.proposal_id).startswith("rec-")
     assert any(OFFICE in line for line in proposal["summary"])
     assert "triggers:" in proposal["yaml"]
+    # The prompt shows the skeleton and demands only a JSON add-on back.
+    assert "ALREADY written the automation" in agent.calls[0][1]
+    assert '"conditions"' in agent.calls[0][1]
     # HA will run it — nothing engine-side, no rec- rows pile up.
     assert not [bid for bid in runtime.behaviours if bid.startswith("rec-")]
 
@@ -1014,7 +1035,8 @@ async def test_recording_proposal_stages_a_native_automation(hass: HomeAssistant
     assert any(m.startswith("Recording proposal started") for m in messages)
     assert any(m.startswith("Recording proposal finished") for m in messages)
 
-    # A refinement rewrites the SAME staged proposal: no piling up.
+    # A refinement rewrites the SAME staged proposal as full YAML (the
+    # escape hatch): the user's word outranks the recording. No piling up.
     proposal_id = runtime.recording.proposal_id
     await async_run_recording_pass(hass, entry, runtime, message="only weekdays", agent_call=agent)
     assert runtime.recording.proposal_id == proposal_id
@@ -1057,13 +1079,13 @@ async def test_staging_aborts_when_the_recording_changed_during_the_pass(
 # -- the AI master switch -----------------------------------------------------
 
 
-async def test_recording_propose_retries_when_the_reply_is_not_yaml(
+async def test_recording_propose_retries_when_the_reply_is_not_json(
     hass: HomeAssistant,
 ) -> None:
     """A prose reply (HA's ai_task persona makes small models analyze instead
-    of emitting YAML) gets one reformat retry that re-sends the FULL original
-    instructions with the failure stated — a truncated YAML tail can be
-    re-derived that way, unlike a bare "fix this text" prompt."""
+    of emitting JSON) gets one reformat retry that re-sends the FULL original
+    instructions with the failure stated — so the enrichment can be produced
+    on the second try."""
     entry = await setup_entry(hass)
     runtime = hass.data[DOMAIN][entry.entry_id]
     runtime.recording.clear()
@@ -1074,39 +1096,31 @@ async def test_recording_propose_retries_when_the_reply_is_not_yaml(
     runtime.recording.set_mode("action")
     runtime.recording.capture("action", "switch.desk", "off", "on", at)
 
-    class TwoStepAgent:
-        """First call babbles like a reasoning model, second returns YAML."""
-
-        def __init__(self) -> None:
-            self.calls: list[str] = []
-
-        async def __call__(self, hass, agent_id, prompt):  # noqa: ANN001
-            self.calls.append(prompt)
-            return (
-                "Let me analyze the demonstration carefully.\n\n**Triggers recorded:** 1. …"
-                if len(self.calls) == 1
-                else NATIVE_YAML
-            )
-
-    agent = TwoStepAgent()
+    agent = _ScriptedAgent(
+        [
+            "Let me analyze the demonstration carefully.\n\n**Triggers recorded:** 1. …",
+            ENRICH_REPLY,
+        ]
+    )
     proposal = await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
     await hass.async_block_till_done()
 
     assert proposal["name"] == "Evening handoff"
     assert len(agent.calls) == 2
     # The retry carries the failure note AND the full original instructions.
-    assert "not valid automation YAML" in agent.calls[1]
-    assert "Recorded TRIGGERS" in agent.calls[1]
+    assert "not valid JSON" in agent.calls[1][1]
+    assert "ALREADY written the automation" in agent.calls[1][1]
     # The recovery is visible in the analysis log, not silent.
     messages = [e["message"] for e in runtime.analysis_log]
-    assert any("The reply was not automation YAML — asking again" in m for m in messages)
+    assert any("The reply was not JSON — asking the agent to reformat" in m for m in messages)
 
 
-async def test_recording_propose_two_bad_replies_fail_with_evidence(
+async def test_recording_propose_persistent_prose_falls_back_to_the_skeleton(
     hass: HomeAssistant,
 ) -> None:
-    """When even the reformat retry is prose, the run fails loudly with the
-    second reply's head as the diagnostic evidence."""
+    """A garnish must never sink a valid demonstration: when every reply is
+    prose, the run stages the automation EXACTLY as demonstrated, loudly
+    (a warning plus a note on the proposal) rather than failing."""
     entry = await setup_entry(hass)
     runtime = hass.data[DOMAIN][entry.entry_id]
     runtime.recording.clear()
@@ -1118,11 +1132,20 @@ async def test_recording_propose_two_bad_replies_fail_with_evidence(
     runtime.recording.capture("action", "switch.desk", "off", "on", at)
 
     agent = FakeAgent("I'm not sure what you demonstrated, honestly.")
-    with pytest.raises(AnalysisUnavailableError) as excinfo:
-        await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
-    assert "not automation YAML" in str(excinfo.value)
-    assert "I'm not sure what you demonstrated" in str(excinfo.value)
-    assert len(agent.calls) == 2  # first reply + reformat retry, then give up
+    proposal = await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
+
+    assert "enhancement was refused" in proposal["note"]
+    assert "exactly what was demonstrated" in proposal["note"]
+    # The plain skeleton is staged: the demonstrated build, nothing invented.
+    assert "no_such" not in str(proposal["config"]) and proposal["config"]["actions"]
+    assert proposal["name"] != "I'm not sure what you demonstrated"
+    # The give-up is loud: json-repair retry + enrichment repair retry, and a
+    # warning line naming both refusals.
+    assert len(agent.calls) == 3
+    messages = [e["message"] for e in runtime.analysis_log]
+    warnings = [e for e in runtime.analysis_log if e["level"] == "warning"]
+    assert any("refused twice" in e["message"] for e in warnings)
+    assert any(m.startswith("Recording proposal finished") for m in messages)
 
 
 # -- refining created recorded automations ---------------------------------------
@@ -1592,49 +1615,136 @@ async def _demo_handoff_session(hass: HomeAssistant, runtime, light: bool = Fals
         runtime.recording.capture("action", "light.kitchen", "off", "on", at)
 
 
-async def test_recording_proposal_refuses_a_draft_that_drops_a_demonstrated_action(
+async def test_recording_proposal_notes_only_demo_lands_the_model_action(
     hass: HomeAssistant,
 ) -> None:
-    """Two demonstrated actions, a draft with one → refused, retried, staged.
+    """A notes-only demonstration: the model's action arrives as enrichment
+    and the staged config carries it — Create cannot die on empty actions."""
+    entry = await setup_entry(hass, data={CONF_ENTITIES: [OFFICE, "switch.desk"]})
+    # An OBSERVED entity (the whitelist's other source besides teaching):
+    # subscribed AND present in the state machine.
+    hass.states.async_set("switch.desk", "off")
+    await hass.async_block_till_done()
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+    capture_calls(hass, "switch", "turn_on")
+    at = datetime(2026, 11, 25, 18, 0, tzinfo=UTC)
+    runtime.recording.set_mode("trigger")
+    runtime.recording.capture("trigger", OFFICE, "off", "on", at)
+    runtime.recording.notes = "turn the desk on"
 
-    The product rule: if you want a thing to happen, you make it happen
-    during the recording — and the proposal must reproduce EVERY recorded
-    action, not the model's trimmed-down idea of what matters.
-    """
+    agent = _ScriptedAgent(
+        [
+            json.dumps(
+                {"actions": [{"action": "switch.turn_on", "target": {"entity_id": "switch.desk"}}]}
+            )
+        ]
+    )
+    proposal = await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
+    await hass.async_block_till_done()
+
+    assert proposal["config"]["actions"] == [
+        {"action": "switch.turn_on", "target": {"entity_id": "switch.desk"}}
+    ]
+    assert len(agent.calls) == 1
+    assert "note" not in proposal
+
+
+async def test_recording_proposal_notes_only_demo_fails_when_enrichment_is_refused(
+    hass: HomeAssistant,
+) -> None:
+    """The no-sink rule protects a valid DEMONSTRATION, it is not a licence
+    to park a broken proposal: a notes-only demo whose every enhancement is
+    refused raises loudly and stages nothing Create could only refuse."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+    at = datetime(2026, 11, 25, 18, 0, tzinfo=UTC)
+    runtime.recording.set_mode("trigger")
+    runtime.recording.capture("trigger", OFFICE, "off", "on", at)
+    runtime.recording.notes = "do something nice"
+
+    agent = _ScriptedAgent([json.dumps({"actions": [{"action": "no_such.turn_on"}]})])
+    with pytest.raises(AnalysisUnavailableError) as excinfo:
+        await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
+    assert "no usable action" in str(excinfo.value)
+    assert len(agent.calls) == 2  # one repair, then the loud stop
+    assert runtime.recording.proposal is None
+
+
+async def test_recording_proposal_always_carries_every_demonstrated_action(
+    hass: HomeAssistant,
+) -> None:
+    """Dropping a demonstrated action is STRUCTURALLY impossible now: the
+    skeleton carries every recorded action and enrichment only appends. Two
+    demonstrated actions, an enrichment that adds nothing → both replay."""
     entry = await setup_entry(hass)
     runtime = hass.data[DOMAIN][entry.entry_id]
     await _demo_handoff_session(hass, runtime, light=True)
 
-    partial = NATIVE_YAML  # trigger + switch.turn_on only — light.kitchen dropped
-    full = NATIVE_YAML + "  - action: light.turn_on\n    target:\n      entity_id: light.kitchen\n"
-    agent = _ScriptedAgent([partial, full])
+    agent = _ScriptedAgent(['{"alias": "Both actions"}'])
     proposal = await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
     await hass.async_block_till_done()
 
-    assert len(agent.calls) == 2
-    # The repair note names the dropped action, inside the full prompt.
-    assert "light.kitchen" in agent.calls[1][1]
-    assert "light.turn_on" in proposal["yaml"]
+    assert len(agent.calls) == 1
+    assert "switch.turn_on" in proposal["yaml"]
+    assert "light.kitchen" in proposal["yaml"]  # not the model's trimmed-down idea
 
 
-async def test_recording_proposal_refuses_an_invented_trigger_and_fails_loudly(
+async def test_recording_proposal_refuses_an_invented_trigger_and_keeps_the_skeleton(
     hass: HomeAssistant,
 ) -> None:
-    """A demonstrated entity still may not become a trigger it never was."""
+    """A demonstrated entity still may not become a trigger it never was:
+    reaching for `triggers` in the enrichment is refused (one repair), and if
+    the model will not let go the staged config stays the plain skeleton."""
     entry = await setup_entry(hass)
     runtime = hass.data[DOMAIN][entry.entry_id]
     await _demo_handoff_session(hass, runtime)
 
-    invented = (
-        "triggers:\n  - platform: state\n    entity_id: " + OFFICE + '\n    to: "on"\n'
-        "  - platform: state\n    entity_id: switch.desk\n"
-        "actions:\n  - action: switch.turn_on\n    target:\n      entity_id: switch.desk\n"
+    invented = json.dumps(
+        {
+            "triggers": [
+                {"platform": "state", "entity_id": OFFICE, "to": "on"},
+                {"platform": "state", "entity_id": "switch.desk"},
+            ],
+            "actions": [],
+        }
     )
     agent = _ScriptedAgent([invented])
-    with pytest.raises(AnalysisUnavailableError) as excinfo:
-        await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
-    assert len(agent.calls) == 2  # one repair, then teaching stops there
-    assert "never demonstrated" in str(excinfo.value)
+    proposal = await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
+    await hass.async_block_till_done()
+
+    assert len(agent.calls) == 2  # one repair naming the refusal, then fallback
+    # The invented switch.desk trigger never reaches the staged config…
+    assert all(
+        trigger.get("entity_id") != "switch.desk" for trigger in proposal["config"]["triggers"]
+    )
+    assert "enhancement was refused" in proposal["note"]
+    # …and the repair note says why, plainly.
+    assert "copied, not authored" in agent.calls[1][1]
+    assert any("The enrichment was refused" in e["message"] for e in runtime.analysis_log)
+
+
+async def test_recording_proposal_additions_pass_both_validators(
+    hass: HomeAssistant,
+) -> None:
+    """Enrichment is not trusted because it is small: added actions must name
+    a real service (HA validator preview) and a whitelisted entity, or the
+    whole add-on is refused and the skeleton stages alone."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    await _demo_handoff_session(hass, runtime)
+
+    bad_service = json.dumps(
+        {"actions": [{"action": "no_such.turn_on", "target": {"entity_id": "switch.desk"}}]}
+    )
+    agent = _ScriptedAgent([bad_service])
+    proposal = await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
+    await hass.async_block_till_done()
+
+    assert len(agent.calls) == 2
+    assert "enhancement was refused" in proposal["note"]
+    assert "no_such.turn_on" not in proposal["yaml"]
 
 
 async def test_author_learned_refuses_a_draft_with_the_wrong_trigger_order(
@@ -1660,5 +1770,5 @@ async def test_author_learned_refuses_a_draft_with_the_wrong_trigger_order(
     result = await analysis.async_author_learned(hass, entry, runtime, behaviour, agent_call=agent)
     assert result["authored_by"] == "deterministic (fallback)"
     assert len(agent.calls) == 2
-    # The repair note says plainly which entity must carry the trigger.
-    assert "was recorded as a trigger" in agent.calls[1][1]
+    # The repair note says plainly that the compile's triggers are the contract.
+    assert "copied from the demonstration" in agent.calls[1][1]

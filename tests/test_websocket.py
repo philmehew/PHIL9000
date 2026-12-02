@@ -1443,12 +1443,7 @@ async def test_record_save_user_name_wins(
     assert ours["alias"] == "P9000 - Morning desk"
 
     # Proposal path: the typed name beats both the model alias and the derive.
-    agent = _FakeRecordAgent(
-        "alias: Model name\n"
-        f"triggers:\n  - platform: state\n    entity_id: {OFFICE}\n"
-        '    to: "on"\n'
-        "actions:\n  - action: switch.turn_on\n    target:\n      entity_id: switch.desk\n"
-    )
+    agent = _FakeRecordAgent('{"alias": "Model name"}')
     monkeypatch.setattr(agent_module, "async_call_agent", agent)
     assert (await _send(client, 10, {"type": "phil9000/record_clear"}))["success"] is True
     await _send(client, 11, {"type": "phil9000/record_mode", "mode": "trigger"})
@@ -1487,12 +1482,7 @@ async def test_record_save_keeps_a_user_chosen_recorded_routine_name(
     client = await hass_ws_client(hass)
 
     # A model honouring "call it Recorded routine" puts it in the alias.
-    agent = _FakeRecordAgent(
-        "alias: Recorded routine\n"
-        f"triggers:\n  - platform: state\n    entity_id: {OFFICE}\n"
-        '    to: "on"\n'
-        "actions:\n  - action: switch.turn_on\n    target:\n      entity_id: switch.desk\n"
-    )
+    agent = _FakeRecordAgent('{"alias": "Recorded routine"}')
     monkeypatch.setattr(agent_module, "async_call_agent", agent)
     assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True
     await _recording_with_native_proposal(hass, client, 2, agent.reply)

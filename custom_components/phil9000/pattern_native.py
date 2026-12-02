@@ -4,9 +4,9 @@ Part of the native-automation migration (docs/native-automations-migration.md,
 decision amendment 2026-11-29): learned patterns all have ONE shape — ordered
 steps with gap limits, an optional weekday set and time window, and a flat
 action list — so the translation to automation YAML is mechanical and stays
-pure Python (AGENTS.md: LLM for discovery, Python for execution). Recorded
-demonstrations keep the LLM-written-YAML path, where the shapes vary and
-``choose`` branches matter.
+pure Python (AGENTS.md: LLM for discovery, Python for execution). Since
+v0.20.0 recorded demonstrations compile the same way: the teaching is
+copied, never authored, on either route.
 
 Encoding (fidelity notes included):
 
@@ -21,6 +21,10 @@ Encoding (fidelity notes included):
   press step is a state trigger with no ``to:`` plus an ``event_type``
   comparison — repeated presses of the same type change the state and fire,
   unlike a ``to:`` match on the type string (which is never the state).
+  A LEGACY button press (no entity at all — the synthesized ``event.*`` id
+  from presses.py) instead compiles to its device-trigger config copied
+  verbatim from the live press map; a press whose (entity, kind) is unknown
+  or sits in an earlier step is refused rather than aimed at a dead name.
 - ``to_state == "*"`` (any-change steps: input_button helpers, sensors whose
   state never repeats) compiles to a state trigger with no ``to:`` and no
   equality condition. Attribute-only changes fire too — an accepted
@@ -44,6 +48,7 @@ the result like on every other proposal.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -101,14 +106,24 @@ def _step_condition(step: BehaviourStep, next_step: BehaviourStep) -> str:
     return "{{\n  " + "\n  and ".join(parts) + "\n}}"
 
 
-def compile_behaviour(behaviour: Behaviour) -> CompiledPattern:
+def compile_behaviour(
+    behaviour: Behaviour,
+    *,
+    press_triggers: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
+) -> CompiledPattern:
     """Translate one Behaviour into an automation config mapping.
 
-    Raises ``ValueError`` when the pattern cannot be expressed natively —
-    a sequence that expects two different states of the same entity cannot
-    be checked from the current state machine (the older expectation is
-    invisible once the entity has moved), and creating something silently
-    wrong is worse than refusing.
+    ``press_triggers`` is the live device-trigger press map (see
+    device_triggers): a last-step press whose (entity, kind) appears there
+    compiles to that trigger config copied verbatim — the synthesized
+    ``event.*`` id has no entity, so no state trigger aimed at it could
+    ever fire. Raises ``ValueError`` when the pattern cannot be expressed
+    natively — a sequence that expects two different states of the same
+    entity cannot be checked from the current state machine (the older
+    expectation is invisible once the entity has moved), and a PRESSED
+    button in an EARLIER step is the same problem one level up: no native
+    condition asks "was the button pressed in the last five minutes".
+    Creating something silently wrong is worse than refusing.
     """
     steps = behaviour.steps
     if not steps:
@@ -119,6 +134,19 @@ def compile_behaviour(behaviour: Behaviour) -> CompiledPattern:
     last = steps[-1]
     earlier = steps[:-1]
     notes: list[str] = []
+    triggers_map: Mapping[tuple[str, str], Mapping[str, Any]] = press_triggers or {}
+    synthesized = {entity_id for entity_id, _kind in triggers_map}
+
+    # A legacy press before the trigger step cannot be conditioned on (see
+    # docstring). Native event entities are exempt — they own real state
+    # rows whose last_changed the existing template conditions already read.
+    for step in earlier:
+        if step.entity_id in synthesized:
+            raise ValueError(
+                f"{step.entity_id} is a button press earlier in the sequence — a native "
+                "automation cannot see a past button press — dismiss it, or teach "
+                "this via Record instead"
+            )
 
     # Same entity expected in two different states: the earlier expectation
     # is uncheckable once the entity sits in the later one.
@@ -134,15 +162,30 @@ def compile_behaviour(behaviour: Behaviour) -> CompiledPattern:
             )
         expectations.setdefault(step.entity_id, step.to_state)
 
-    trigger: dict[str, Any] = {
-        "platform": "state",
-        "entity_id": last.entity_id,
-    }
-    if last.to_state != "*" and not is_event_entity(last.entity_id):
-        trigger["to"] = last.to_state
+    press_config = triggers_map.get((last.entity_id, last.to_state))
+    if press_config is None and last.entity_id in synthesized:
+        # The id proves itself legacy: no entity exists, and no config was
+        # observed for this kind — the dead state trigger must not compile.
+        raise ValueError(
+            f"{last.entity_id} is a legacy button press this build has no device "
+            "trigger for (the device changed or the kind is unknown) — press the "
+            "button once while recording armed, or let the nightly rebuild"
+        )
+    if press_config is not None:
+        # The subtype/kinds filter inside the device trigger IS the press
+        # kind: no `to:`, no event_type condition (trigger.to_state does
+        # not even exist for a device trigger).
+        trigger: dict[str, Any] = dict(press_config)
+    else:
+        trigger = {
+            "platform": "state",
+            "entity_id": last.entity_id,
+        }
+        if last.to_state != "*" and not is_event_entity(last.entity_id):
+            trigger["to"] = last.to_state
 
     conditions: list[dict[str, Any]] = []
-    if last.to_state != "*" and is_event_entity(last.entity_id):
+    if press_config is None and last.to_state != "*" and is_event_entity(last.entity_id):
         # The trigger fires on any press of this entity; require the type.
         # When the entity is removed HA fires with to_state
         # None, so the attribute read is guarded — without it every firing

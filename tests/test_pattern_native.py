@@ -267,3 +267,62 @@ def test_wildcard_and_typed_expectations_of_one_entity_do_not_conflict():
     # No exception; the typed earlier step is still checked by attribute.
     (condition,) = [c for c in compiled.config["conditions"] if c["condition"] == "template"]
     assert "state_attr('event.remote', 'event_type') == \"toggle\"" in (condition["value_template"])
+
+
+# -- legacy button presses: the device-trigger map is the only door ------------
+
+PRESSED = "event.bedside_button_action"  # the synthesized bookkeeping id
+PRESS_CONFIG = {
+    "platform": "device",
+    "domain": "mqtt",
+    "device_id": "cafe01",
+    "type": "button_short_press",
+    "subtype": "button_1",
+}
+PRESS_MAP = {(PRESSED, "click"): PRESS_CONFIG}
+
+
+def test_press_last_step_compiles_the_map_config_verbatim():
+    """The synthesized id has no entity — the map's device trigger copied
+    IS the firing shape (v0.20.0). No `to:`, no event_type condition: the
+    subtype inside the trigger already is the kind."""
+    behaviour = _behaviour(
+        BehaviourStep(OFFICE, "off"),
+        BehaviourStep(PRESSED, "click", max_gap_seconds=30),
+    )
+    compiled = compile_behaviour(behaviour, press_triggers=PRESS_MAP)
+    assert compiled.config["triggers"] == [dict(PRESS_CONFIG)]
+    (condition,) = compiled.config["conditions"]
+    # only the ordering condition remains — no event_type template.
+    assert "event_type" not in condition["value_template"]
+    assert f"states['{OFFICE}'].state == \"off\"" in condition["value_template"]
+
+
+def test_press_with_no_config_for_its_kind_refuses_to_compile():
+    """A press whose id the map knows but whose kind was never observed is
+    indistinguishable from the dead `platform: state` shape — refused."""
+    behaviour = _behaviour(BehaviourStep(PRESSED, "double"))
+    with pytest.raises(ValueError, match="no device trigger"):
+        compile_behaviour(behaviour, press_triggers=PRESS_MAP)
+
+
+def test_press_as_an_earlier_step_is_refused():
+    """No native condition asks "was the button pressed in the last five
+    minutes" — teach that via Record, says the message."""
+    behaviour = _behaviour(
+        BehaviourStep(PRESSED, "click"),
+        BehaviourStep(KITCHEN, "on", max_gap_seconds=120),
+    )
+    with pytest.raises(ValueError, match="cannot see a past button press"):
+        compile_behaviour(behaviour, press_triggers=PRESS_MAP)
+
+
+def test_real_event_entity_steps_ignore_the_press_map():
+    """A genuine event.* entity is not in the map — its canonical state-row
+    handling is unchanged, and an earlier step of one is not refused."""
+    behaviour = _behaviour(
+        BehaviourStep("event.remote", "toggle"),
+        BehaviourStep(KITCHEN, "on", max_gap_seconds=120),
+    )
+    compiled = compile_behaviour(behaviour, press_triggers=PRESS_MAP)
+    assert compiled.config["triggers"] == [{"platform": "state", "entity_id": KITCHEN, "to": "on"}]

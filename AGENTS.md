@@ -63,6 +63,26 @@ Id shapes are contracts too: `Behaviour` ids are bare 12-char hex; demonstrated 
 are `BEHAVIOUR_ID_PREFIX` ("rec-") + hex, the prefix doubling as legacy-origin detection.
 Never unify the two shapes.
 
+## Button-press contract (v0.20.0)
+
+- A legacy button (MQTT/Z2M legacy style) exposes **no entity** — its presses travel only
+  through Home Assistant's **device-trigger platform**. The `event.<device>_<type>` id from
+  `presses.py` is a bookkeeping name: never compile a `platform: state` trigger against it.
+  That is a silent dead automation (the incident of 2026-12-01).
+- The firing shape is the device-trigger block (platform/domain/device_id/type/subtype).
+  `device_triggers.async_start_press_watch` publishes the live `(entity_id, kind) -> config`
+  map as `runtime.press_triggers`, replaced wholesale on every rescan.
+- Everything that consumes a press — recording capture rows, `recording.direct_native_automation`,
+  `pattern_native.compile_behaviour` — copies the map's config **verbatim**. A press without a
+  config is refused with the re-record remedy; never synthesize a trigger for it.
+- The taught is copied, never authored: the deterministic compile writes the automation. The
+  LLM's writing surface is the JSON add-on `proposal.parse_enrichment` accepts and
+  `proposal.containment_errors` proves — conditions and extra actions, triggers immutable.
+  Refine is the only escape hatch.
+- HA's own validator (`async_validate_device_automation_config`, reached through
+  `async_validate_config_item`) is the single device-existence gate; do not duplicate that
+  rule at the writer level.
+
 ## Technical constraints
 
 - Python 3.13, managed with `uv` (`pyproject.toml`, `.python-version`).

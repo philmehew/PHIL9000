@@ -21,6 +21,7 @@ from .agent import (
     _log_sending,
     _negotiate_automation,
     _pass_preamble,
+    _repair_prompt,
     _reply_head,
 )
 from .analyser import (
@@ -37,7 +38,6 @@ from .automation_presentation import suggest_native_name, summarise_automation
 from .automation_validate import (
     automation_entities,
     build_allowed_entities,
-    demo_equivalence_errors,
     ha_service_exists,
     validate_native_automation,
 )
@@ -56,9 +56,14 @@ from .const import (
 from .errors import AnalysisUnavailableError
 from .history import HistoryProvider, _expand_specs, async_collect_history
 from .models import Behaviour, BehaviourStatus
-from .prompts import build_native_recording_prompt, build_native_refine_prompt
-from .proposal import pattern_evidence_from_recording_demo
-from .recording import RecordingSession, mint_id, state_to_action
+from .prompts import build_native_enrichment_prompt, build_native_refine_prompt
+from .proposal import (
+    containment_errors,
+    merge_enrichment,
+    parse_enrichment,
+    pattern_evidence_from_recording_demo,
+)
+from .recording import RecordingSession, direct_native_automation, mint_id
 from .support import AGING_DISMISS_RUNS
 from .support import audit as run_support_audit
 from .support import created_feedback as run_created_feedback
@@ -511,20 +516,22 @@ async def async_run_recording_pass(
     message: str | None = None,
     agent_call: AgentCall | None = None,
 ) -> dict[str, Any]:
-    """One LLM turn over the recorded demonstration → a staged NATIVE proposal.
+    """One teaching turn over the recorded demonstration → a staged proposal.
 
-    The migration runs recordings onto Home Assistant's own automation
-    platform (docs/native-automations-migration.md): the reply is
-    automation YAML, validated against the household whitelist (entities
-    observed/recorded; template references included) and checked for real
-    services, then staged on the recording session for the panel to show.
-    NOTHING is written to Home Assistant at this stage — Create
-    automation (record_save) is the gate that applies it through the
-    writer. A reply that is not YAML, or that fails the whitelist, gets
-    one repair retry with the failure stated; a second failure fails the
-    run loudly with the evidence. ``message`` (the legacy in-card refine)
-    is not supported for native proposals yet — the staged proposal is
-    replaced by re-proposing with updated notes instead.
+    v0.20.0 architecture ("the taught triggers and actions are copied, never
+    authored"): a FRESH proposal is compiled deterministically from the
+    session (:func:`recording.direct_native_automation` — the same build the
+    no-LLM Create runs, device triggers included), and the LLM's only role is
+    a structured enrichment add-on from the user's notes
+    (:func:`proposal.parse_enrichment`). The enrichment can add conditions
+    and actions, never touch a trigger; invalid enrichment gets one repair
+    retry and then falls back to the plain skeleton with a warning — a
+    garnish must never sink a valid demonstration.
+
+    ``message`` (the in-card Refine) still edits the STAGED proposal as full
+    YAML with the user's word outranking everything: post-Create refinement
+    semantics are unchanged, and the staged draft is what Refine rewrites.
+    NOTHING is written to Home Assistant until Create (record_save).
     """
     agent_id, call = _pass_preamble(entry, use="use Propose", agent_call=agent_call)
     session = runtime.recording
@@ -559,21 +566,16 @@ async def async_run_recording_pass(
     allowed = build_allowed_entities(
         runtime.observed_entities(hass), session.taught_entities, config=anchor
     )
-    prompt = (
-        build_native_refine_prompt(anchor, message=str(message), allowed_entities=allowed)
-        if anchor is not None
-        else build_native_recording_prompt(session, allowed_entities=allowed)
-    )
-    kind = "refine" if message is not None else "proposal"
-    # The demonstration is the contract: a PROPOSAL must equal it — every
-    # recorded trigger entity and every suggested service call, nothing
-    # invented. Refine is exempt (the user's message outranks the recording).
-    demo_triggers = {item.entity_id for item in session.triggers}
-    demo_calls = {
-        (f"{call.domain}.{call.service}", call.entity_id)
-        for call in (state_to_action(item.entity_id, item.to_state) for item in session.actions)
-        if call is not None
-    }
+    if anchor is None:
+        return await _propose_enriched_skeleton(
+            hass, runtime, call, agent_id, session, allowed=allowed
+        )
+
+    # -- in-card Refine of the staged proposal: full-YAML authorship stays
+    # here on purpose — the user's message outranks the recording (v0.19.2
+    # semantics, unchanged: Refine is the escape hatch). The equivalence gate
+    # is exempt, exactly as before.
+    prompt = build_native_refine_prompt(anchor, message=str(message), allowed_entities=allowed)
     # Structural baseline: re-checked under the command lock before staging
     # (below), so a Create/clear/mode-flip on another connection during the
     # model turn cannot strand this result on a session that no longer holds
@@ -583,7 +585,7 @@ async def async_run_recording_pass(
         hass,
         runtime,
         error_prefix="Recording proposal failed",
-        started=f"Recording {kind} started (native)",
+        started="Recording refine started (native)",
     ) as run:
         _log_sending(
             runtime,
@@ -608,14 +610,6 @@ async def async_run_recording_pass(
             )
             for warning in report.warnings:
                 log_run(runtime, "info", f"Recording proposal: {warning}")
-            if report.ok and kind == "proposal":
-                report.errors.extend(
-                    demo_equivalence_errors(
-                        report.config,
-                        trigger_entities=demo_triggers,
-                        action_calls=demo_calls,
-                    )
-                )
             if report.ok:
                 return report.config, ""
             return None, "; ".join(report.errors[:3])
@@ -654,7 +648,7 @@ async def async_run_recording_pass(
         name_defaulted = not alias and not name
         name = alias or name or suggest_native_name(config) or RECORDED_ROUTINE_FALLBACK
         description = str(raw.get("description", "")).strip() or description
-        proposal_id = automation_id if anchor is not None and automation_id else mint_id()
+        proposal_id = automation_id if automation_id else mint_id()
         summary = summarise_automation(config)
         staged = _staged_native_proposal(
             automation_id=proposal_id,
@@ -667,10 +661,165 @@ async def async_run_recording_pass(
         for line in summary[:PREVIEW_LINES]:
             log_run(runtime, "info", f"Staged: {line}")
         run.finish(
-            f"Recording {kind} finished in {run.elapsed:.0f}s — staged "
+            f"Recording refine finished in {run.elapsed:.0f}s — staged "
             f"“{name}” for Create (nothing written to Home Assistant yet)"
         )
         return staged
+
+
+async def _propose_enriched_skeleton(
+    hass: HomeAssistant,
+    runtime: Phil9000Runtime,
+    call: AgentCall,
+    agent_id: str | None,
+    session: RecordingSession,
+    *,
+    allowed: set[str],
+) -> dict[str, Any]:
+    """Deterministic skeleton first; the LLM only enriches it from the notes.
+
+    The skeleton is the demonstration copied — device-trigger configs and
+    all (v0.20.0: compiled, never authored). The model's JSON add-on is
+    folded in, proven against the skeleton by ``containment_errors`` and put
+    through both validators; a refused enrichment gets one repair retry,
+    then the plain skeleton stages with a warning — enhancement is a
+    garnish and must not sink a valid demonstration.
+    """
+    try:
+        skeleton = direct_native_automation(
+            session, press_triggers=runtime.press_triggers, require_actions=False
+        )
+    except ValueError as err:
+        raise AnalysisUnavailableError(str(err)) from err
+    prompt = build_native_enrichment_prompt(session, skeleton, allowed_entities=allowed)
+    seen = session.changes
+    async with llm_pass(
+        hass,
+        runtime,
+        error_prefix="Recording proposal failed",
+        started="Recording proposal started (compiled build + notes enrichment)",
+    ) as run:
+        _log_sending(
+            runtime,
+            prompt,
+            agent_id,
+            what="demonstration",
+            note="the build is instant; the notes pass can take a minute",
+        )
+        reply = await _call_agent_with_json_repair(runtime, hass, agent_id, prompt, call)
+
+        config = skeleton
+        enrichment: dict[str, Any] = {}
+        note = ""
+        for attempt in (0, 1):
+            parsed, errors = parse_enrichment(extract_reply_json(reply))
+            merged: dict[str, Any] | None = None
+            if not errors:
+                merged = merge_enrichment(skeleton, parsed)
+                if not merged.get("actions"):
+                    errors.append(
+                        "the automation would have no actions — record a change or "
+                        "describe one clearly in the notes"
+                    )
+                else:
+                    errors.extend(containment_errors(merged, skeleton))
+                    if not errors:
+                        report = validate_native_automation(
+                            merged,
+                            allowed_entities=allowed,
+                            service_exists=ha_service_exists(hass),
+                        )
+                        for warning in report.warnings:
+                            log_run(runtime, "info", f"Recording proposal: {warning}")
+                        errors.extend(report.errors[:3])
+                        if not errors:
+                            errors.extend(await _ha_item_refusal(hass, merged))
+            if not errors:
+                config, enrichment = merged or skeleton, parsed
+                break
+            detail = "; ".join(errors[:3])
+            if attempt == 0:
+                log_run(
+                    runtime,
+                    "info",
+                    f"The enrichment was refused: {detail} — asking again (one retry)",
+                )
+                reply = await _ask_agent(
+                    call,
+                    hass,
+                    agent_id,
+                    _repair_prompt(
+                        prompt=prompt,
+                        failure=f"your enrichment was refused: {detail}",
+                        retry=(
+                            "Return the JSON object again using only whitelisted entities "
+                            "and valid Home Assistant condition/action entries — or leave "
+                            "conditions and actions empty."
+                        ),
+                        previous=reply,
+                    ),
+                )
+                continue
+            if not skeleton.get("actions"):
+                # The no-sink rule protects a valid DEMONSTRATION. A
+                # notes-only demo whose every enhancement was refused has no
+                # valid build to fall back to — staging it would park a
+                # proposal Create can only refuse (HA wants an action).
+                raise AnalysisUnavailableError(
+                    f"nothing replayable was recorded and the notes produced no usable "
+                    f"action ({detail[:200]}) — record a change, or describe one the "
+                    "household can actually perform"
+                )
+            log_run(
+                runtime,
+                "warning",
+                f"The enrichment was refused twice ({detail}) — staging the automation "
+                "exactly as demonstrated",
+            )
+            note = (
+                f"the model's enhancement was refused ({detail[:200]}) — this proposal is "
+                "exactly what was demonstrated"
+            )
+
+        alias = str(enrichment.get("alias") or "").strip()
+        name_defaulted = not alias
+        name = alias or suggest_native_name(config) or RECORDED_ROUTINE_FALLBACK
+        description = str(enrichment.get("description") or "").strip()
+        proposal_id = mint_id()
+        summary = summarise_automation(config)
+        staged = _staged_native_proposal(
+            automation_id=proposal_id,
+            name=name,
+            description=description,
+            config=config,
+            name_defaulted=name_defaulted,
+        )
+        if note:
+            staged["note"] = note
+        await _stage_under_command_lock(hass, runtime, session, seen, staged, proposal_id)
+        for line in summary[:PREVIEW_LINES]:
+            log_run(runtime, "info", f"Staged: {line}")
+        run.finish(
+            f"Recording proposal finished in {run.elapsed:.0f}s — staged “{name}” for "
+            "Create (nothing written to Home Assistant yet)"
+        )
+        return staged
+
+
+async def _ha_item_refusal(hass: HomeAssistant, config: dict[str, Any]) -> list[str]:
+    """HA's own validator as a staging-time preview of Create.
+
+    The writer runs it on the real item; running it here means a proposal the
+    panel shows is one HA has already accepted (schema, device triggers and
+    templates included) — Create cannot be surprised by the model's additions.
+    """
+    from .automation_writer import async_validate_item
+
+    try:
+        await async_validate_item(hass, {"id": "phil9000_proposal_check", **config})
+    except Exception as err:  # noqa: BLE001 — HA's refusal text is the detail
+        return [str(err)]
+    return []
 
 
 async def async_run_native_refine(

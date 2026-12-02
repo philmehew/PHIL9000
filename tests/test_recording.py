@@ -341,15 +341,27 @@ def test_clear_discards_everything() -> None:
 # -- native (HA automation) helpers ----------------------------------------------
 
 
-def test_native_prompt_carries_whitelist_suggested_calls_and_choose_example() -> None:
-    from custom_components.phil9000.prompts import build_native_recording_prompt
+def test_native_enrichment_prompt_carries_skeleton_whitelist_and_notes() -> None:
+    from custom_components.phil9000.prompts import build_native_enrichment_prompt
+    from custom_components.phil9000.yaml_store import dump_yaml_string
 
-    prompt = build_native_recording_prompt(_session(), allowed_entities={MOTION, DESK})
-    assert prompt.startswith("CRITICAL OUTPUT RULE")
+    skeleton = {
+        "triggers": [{"platform": "state", "entity_id": MOTION, "to": "on"}],
+        "conditions": [],
+        "actions": [{"action": "switch.turn_on", "target": {"entity_id": DESK}}],
+        "mode": "single",
+    }
+    prompt = build_native_enrichment_prompt(_session(), skeleton, allowed_entities={MOTION, DESK})
+    # The automation is shown as already written — the model enriches, it
+    # does not author (v0.20.0: the reply is the small JSON add-on).
+    assert "ALREADY written the automation" in prompt
+    assert dump_yaml_string(skeleton) in prompt
     assert f"- {MOTION}" in prompt and f"- {DESK}" in prompt
-    assert "suggested: action:" in prompt  # recorded actions carry their
+    assert "does: action:" in prompt  # recorded actions carry their
     # deterministic service calls
-    assert "media_player.tv" in prompt or "choose" in prompt  # worked example
+    assert '"conditions"' in prompt and '"actions"' in prompt  # the JSON shape
+    # notes are demanded as the only reason to add anything
+    assert "The user's notes" in prompt
 
 
 def test_extract_automation_yaml_handles_fence_and_bare() -> None:

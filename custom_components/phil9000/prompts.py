@@ -62,72 +62,42 @@ LLM_YAML_OUTPUT_RULE = (
     "drops triggers that arrive while the actions are still running.\n\n"
 )
 
-NATIVE_PROMPT_TEMPLATE = """You are a smart-home automation designer. The user taught \
-PHIL9000 a rule by demonstration: they recorded the household events that \
-should set the automation off (the TRIGGERS), then performed the changes the \
-automation must reproduce (the ACTIONS). Write the Home Assistant automation that does this.
+ENRICHMENT_PROMPT_TEMPLATE = """You are a smart-home automation assistant. PHIL9000 has \
+ALREADY written the automation below, copied exactly from what the user \
+demonstrated. Your ONLY job is to enhance it from the user's notes: conditions \
+that say WHEN it may run, actions to do IN ADDITION, and optionally a name.
 
-Entity whitelist — use ONLY these exact entity ids in triggers, conditions, templates \
-and actions:
+The automation (already correct — do NOT rewrite it, do NOT repeat it):
+{skeleton_yaml}
+
+Entity whitelist — the ONLY entities you may reference in additions:
 {allowed}
 
-Recorded TRIGGERS, in the order they happened (times UTC; "+Ns" is the gap since the \
-previous trigger). "event.*" entities are buttons/remotes: "fired <type>" is one press:
-{triggers}
+What the demonstration taught (context for your additions):
+triggers: {triggers}
+actions: {actions}
 
-Recorded ACTIONS — state changes the user caused. Each line ends with the exact \
-Home Assistant service call that reproduces it — use those verbatim:
-{actions}
-
-User notes about what they meant:
+The user's notes about what they meant:
 {notes}
 
-How to shape it:
-- A recorded trigger becomes a state trigger: `platform: state`, `entity_id: <the exact \
-entity>`, and `to: <recorded to_state>` when a target state was recorded. Buttons and \
-remotes (event.*, input_button) fire whenever they fire: use `platform: state` with NO \
-`to:` key — an event entity's state is the last press's timestamp, never a value you \
-can match. NEVER write `platform: event`: the bus event behind an event entity is not \
-named after the entity, and an invented `event_type` can never fire.
-- A recorded action becomes its suggested service call, targeting the recorded entity. \
-Only use an entity outside the whitelist when a note explicitly asks for one — it will \
-be refused otherwise.
-- A PAIRED demonstration — distinct triggers of the same entity, each with its own \
-action — is ONE automation with `choose`, branching on `trigger.to_state.state` (note \
-the `.state`: `trigger.to_state` on its own is an object and comparing it to a string \
-is ALWAYS false). For a BUTTON (event.*) pair the state is a press timestamp: write \
-ONE state trigger on the button (duplicate triggers fire more than once per press) and \
-branch on `trigger.to_state.attributes.event_type == '<recorded fired type>'` instead. \
-Example \
-(pause the TV → light on, resume the TV → light off):
-  triggers:
-    - platform: state
-      entity_id: media_player.tv
-      to: paused
-    - platform: state
-      entity_id: media_player.tv
-      to: playing
-  actions:
-    - choose:
-        - conditions: "{{ '{{' }} trigger.to_state.state == 'paused' {{ '}}' }}"
-          sequence:
-            - action: light.turn_on
-              target:
-                entity_id: light.big
-        - conditions: "{{ '{{' }} trigger.to_state.state == 'playing' {{ '}}' }}"
-          sequence:
-            - action: light.turn_off
-              target:
-                entity_id: light.big
-- When the notes imply a schedule (weekdays, evenings...) add a `time` condition with \
-`weekday` / `after` / `before` instead of building it into the triggers.
-- The demonstration is the contract: the automation triggers on EXACTLY the recorded \
-entities and performs EVERY recorded action's suggested service call — no recorded \
-action dropped, no trigger or action added that was not demonstrated. If something is \
-missing, the user records it (Refine changes things only after Create).
-- `mode: single` unless the notes say otherwise.
+Reply with ONLY this JSON object and nothing else:
+{{"alias": "<short name, or empty>", "description": "<one sentence, or empty>", \
+"conditions": [<extra conditions>], "actions": [<extra actions>]}}
 
-Reply with ONLY the automation YAML — no fences needed, no prose, no code comments.
+Rules:
+- Triggers and the demonstrated actions are the contract: nothing you return can \
+change or remove them. If a note asks for that, leave the fields empty — the user \
+can Refine after Create.
+- A condition is one of: {{"condition": "state", "entity_id": ..., "state": ...}}, \
+{{"condition": "numeric_state", "entity_id": ..., "above"/"below": ...}}, \
+{{"condition": "time", "weekday": ["mon", ...], "after": "HH:MM", "before": "HH:MM"}}, \
+{{"condition": "sun", "after": "sunset" ...}}, or {{"condition": "template", \
+"value_template": "..."}}.
+- An action is {{"action": "domain.service", "target": {{"entity_id": ...}}}} \
+(optionally "data"), or {{"delay": "00:05:00"}}.
+- Added actions run AFTER the demonstrated action.
+- Use ONLY whitelisted entities. Anything else is refused.
+- If the notes ask for nothing, reply {{"alias": "", "description": ""}}.
 """
 
 
@@ -171,17 +141,19 @@ def build_native_refine_prompt(
     )
 
 
-def build_native_recording_prompt(
+def build_native_enrichment_prompt(
     session: RecordingSession,
+    skeleton: dict[str, Any],
     *,
     allowed_entities: set[str],
+    message: str | None = None,
 ) -> str:
-    """The teach-by-demonstration prompt for a NATIVE automation.
+    """The notes-only enrichment brief over a deterministic skeleton.
 
-    Same demonstration evidence as the legacy flow; the reply is automation
-    YAML for the whitelist validator. Each recorded action line ends with the
-    deterministic service call `state_to_action` derives, so the model uses
-    verified calls rather than guessing.
+    The model never sees a trigger to write: the automation it is being asked
+    about already exists (the deterministic compile of the demonstration),
+    and the reply is the small JSON add-on ``proposal.parse_enrichment``
+    accepts. ``message`` is the in-card "what should I add" prompt.
     """
     action_lines = []
     for item in session.actions:
@@ -189,19 +161,21 @@ def build_native_recording_prompt(
         suggested = (
             f"action: {action.domain}.{action.service}, target entity: {action.entity_id}"
             if action
-            else "(no obvious service — pick one that produces this state)"
+            else "(no obvious service)"
         )
         data_part = f", data: {dict(action.data)}" if action and action.data else ""
-        action_lines.append(
-            f"- {_format_items([item]).strip()} → suggested: {suggested}{data_part}"
-        )
+        action_lines.append(f"- {_format_items([item]).strip()} → does: {suggested}{data_part}")
+    notes = session.notes.strip() or "(none)"
+    if message:
+        notes = f"{notes}\nAnd now, specifically:\n{message.strip()}"
     parts = {
+        "skeleton_yaml": dump_yaml_string(skeleton),
         "allowed": "\n".join(f"- {e}" for e in sorted(allowed_entities)) or "(none observed)",
         "triggers": _format_items(session.triggers) or "(nothing recorded)",
-        "actions": "\n".join(action_lines) or "(nothing recorded)",
-        "notes": session.notes.strip() or "(none)",
+        "actions": "\n".join(action_lines) or "(nothing recorded — the notes must carry it)",
+        "notes": notes,
     }
-    return LLM_YAML_OUTPUT_RULE + NATIVE_PROMPT_TEMPLATE.format(**parts)
+    return ENRICHMENT_PROMPT_TEMPLATE.format(**parts)
 
 
 def extract_automation_yaml(text: str) -> dict[str, Any] | None:

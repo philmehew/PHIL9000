@@ -33,7 +33,7 @@ const FEED_MAX = 1000;
 // recording card and every Learn candidate. Literal lives here only.
 const NOTES_HEADING = "Notes for the proposal (auto-saved)";
 const NOTES_PLACEHOLDER =
-  "What should the LLM know? e.g. weekdays only; dim the strip to 30% warm…";
+  "What should the LLM add? e.g. weekdays only; wait 5 minutes, then dim the strip…";
 
 const esc = (value) =>
   String(value ?? "").replace(
@@ -236,6 +236,9 @@ const STYLE = `
                  color: var(--primary-text-color); font-size: 13px; margin: 4px 0; }
     .proposal { border: 1px dashed var(--divider-color); border-radius: 8px;
                 padding: 10px 12px; margin: 10px 0; font-size: 13px; }
+    .proposal-note { margin: 6px 0; padding: 6px 8px; font-size: 12px;
+                border-left: 3px solid var(--warning-color, var(--error-color));
+                background: var(--secondary-background-color); border-radius: 4px; }
     .refine-row { display: flex; gap: 8px; margin-top: 8px; }
     .yaml { margin-top: 8px; font-size: 12px; }
     .yaml summary { cursor: pointer; color: var(--secondary-text-color); }
@@ -984,9 +987,10 @@ class Phil9000Panel extends HTMLElement {
         cap += `<div class="rec-heading">${NOTES_HEADING}</div>
       <textarea id="rec-notes" class="rec-notes" ${locked ? "disabled" : ""}
         placeholder="${NOTES_PLACEHOLDER}">${esc(notes)}</textarea>
-      <div class="rec-hint">The proposal uses exactly what you recorded — if you want a
-      thing to happen, make that thing happen during the recording. Anything else can be
-      asked for with Refine after Create.</div>`;
+      <div class="rec-hint">The automation is written from what you recorded, copied exactly —
+      your notes only ADD when-conditions and extra actions. If you want a thing to happen,
+      make that thing happen during the recording. Anything else can be asked for with
+      Refine after Create.</div>`;
       else
         cap += `<div class="rec-hint">No LLM agent configured — Create automation builds what you demonstrated, exactly as shown. Add an agent in PHIL9000's settings for generalised, refined proposals.</div>`;
       if (simple) {
@@ -1088,6 +1092,11 @@ class Phil9000Panel extends HTMLElement {
           ${busy ? "disabled" : ""} maxlength="120" placeholder="Name for this automation"
           title="Rename it here — Create applies this name in Home Assistant" />
         ${p.description ? `<div class="lines">${esc(p.description)}</div>` : ""}
+        ${
+          p.note
+            ? `<div class="proposal-note">⚠ ${esc(p.note)}</div>`
+            : ""
+        }
         ${this._draftView(p.summary, [], p.yaml)}
         ${refineRow}
       </div>`;

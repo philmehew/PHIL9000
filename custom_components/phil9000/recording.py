@@ -395,6 +395,7 @@ def direct_native_automation(
     session: RecordingSession,
     *,
     press_triggers: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
+    require_actions: bool = True,
 ) -> dict[str, Any]:
     """The no-LLM native configuration: exactly what was demonstrated.
 
@@ -521,7 +522,7 @@ def direct_native_automation(
     actions: list[dict[str, Any]] = []
     for bucket in buckets:
         actions.extend(bucket)
-    if not actions:
+    if not actions and require_actions:
         raise ValueError(
             "no actions that can be replayed — record a controllable change "
             "(or describe one in the notes)"

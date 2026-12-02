@@ -15,9 +15,12 @@ origins author the same way.
 
 from __future__ import annotations
 
+from typing import Any
+
 from .const import WEEKDAY_NAMES
 from .models import Behaviour
 from .prompts import LLM_YAML_OUTPUT_RULE
+from .yaml_store import dump_yaml_string
 
 # ``authored_by`` values carried on a draft (see ``Behaviour.draft_authored_by``).
 AUTHORED_LLM = "llm"
@@ -66,33 +69,43 @@ The user's own notes about what this should mean (these outrank your guesses):
 {notes}
 
 How to shape it:
-- The LAST step is the trigger: `platform: state` on its entity, with `to:` its target state \
-(a `to:` is omitted for any-change steps marked `*` and for `event.*` buttons/remotes, which \
-fire on every press — their state is the press timestamp). Never write `platform: event`: \
-it is always refused, because the bus event behind an event entity is not named after it.
+- The trigger block below is compiled evidence — copy it into `triggers:` VERBATIM, \
+complete, unchanged. State-change steps compile to `platform: state`; button presses \
+compile to `platform: device` (the pipe a legacy button's presses travel on — it has \
+no entity). Never invent, rename, drop or add a trigger:
+
+{triggers_yaml}
+
 - Each EARLIER step becomes a `condition: template` asserting that entity is still in its \
 expected state and changed within the step's gap of the next one, so the sequence must have \
 just happened — do not turn earlier steps into separate triggers.
 - The schedule becomes a `condition: time` with `after`/`before` and `weekday` (mon..sun); \
 omit it when the pattern has no schedule.
-- The suggested actions are what the household actually did: reproduce ALL of their \
-exact service calls and targets. If the pattern shows the same trigger clearly leading \
-to different outcomes you may add a `choose`, but only when the recorded evidence \
-supports it. The pattern is the contract: add no trigger or action it does not show.
+- The suggested actions are what the household actually did: EVERY one must appear in \
+`actions:` exactly as listed (service, target, data) — not nested inside a `choose`, not \
+altered. The pattern is the contract: what the user wants beyond it comes later, via Refine.
 - `mode: single` unless a multi-trigger design genuinely needs `queued`.
 
 Reply with ONLY the automation YAML — no fences needed, no prose, no code comments.
 """
 
 
-def build_pattern_yaml_prompt(behaviour: Behaviour, *, allowed_entities: set[str]) -> str:
+def build_pattern_yaml_prompt(
+    behaviour: Behaviour,
+    *,
+    allowed_entities: set[str],
+    triggers: list[dict[str, Any]],
+) -> str:
     """The prompt that asks the model to write YAML for a learned pattern.
 
     Grounded in the same whitelist and validator as the recorded flow, so the
-    model's freedom is bounded by entities the household actually has. The
-    step ordering and gaps are spelled out so the temporal reasoning is the
-    model's job, bounded by the validator — the difference from a pure
-    deterministic compile (which can only emit the flat encoding).
+    model's freedom is bounded by entities the household actually has. Since
+    v0.20.0 the TRIGGERS are no longer the model's to write: the caller passes
+    the deterministic compile's trigger block (device-trigger press configs
+    included) and the prompt commands it copied verbatim — the containment
+    gate refuses a draft that does not. The step ordering and gaps stay
+    spelled out because the temporal CONDITIONS are the model's job, bounded
+    by the validator — the difference from the pure deterministic build.
     """
     step_lines = []
     for index, step in enumerate(behaviour.steps):
@@ -127,6 +140,7 @@ def build_pattern_yaml_prompt(behaviour: Behaviour, *, allowed_entities: set[str
     return LLM_YAML_OUTPUT_RULE + _PATTERN_YAML_TEMPLATE.format(
         allowed="\n".join(f"- {entity}" for entity in sorted(allowed_entities)) or "(none)",
         steps="\n".join(step_lines) or "(no steps)",
+        triggers_yaml=dump_yaml_string({"triggers": triggers}),
         schedule=days,
         actions=actions,
         notes=behaviour.notes.strip() or "(none)",

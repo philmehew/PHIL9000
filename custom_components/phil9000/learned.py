@@ -17,6 +17,7 @@ plumbing path, whichever way the user opens it.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -81,6 +82,7 @@ def build_behaviour_draft(
     *,
     allowed_entities: set[str],
     service_exists: Any,  # Callable[[str, str], bool]
+    press_triggers: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Compile one pattern and validate it into an automation draft.
 
@@ -96,7 +98,7 @@ def build_behaviour_draft(
     household that truly lacks the service still refuses at Create.
     """
     try:
-        compiled = compile_behaviour(behaviour)
+        compiled = compile_behaviour(behaviour, press_triggers=press_triggers)
     except ValueError as err:
         raise LearnedCreateError(str(err)) from err
     # User-defined action targets are trusted (not the LLM's doing); the
@@ -150,6 +152,7 @@ def _draft_for_create(
         behaviour,
         allowed_entities=allowed,
         service_exists=ha_service_exists(hass),
+        press_triggers=runtime.press_triggers,
     )
 
 
