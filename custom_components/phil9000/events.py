@@ -1,4 +1,4 @@
-"""Observation ingest: event bus, device-trigger presses and fan-out
+"""Observation ingest: state changes, device-trigger presses and fan-out
  (from __init__.py).
 
 Every live observation enters through one of the handlers here and flows
@@ -50,11 +50,26 @@ def _event_handler(
         if new_state is None:  # entity removed
             return
         if entity_id.startswith("event."):
-            # Event entities do mirror their last event type as state, but
-            # repeat firings of the same type write no state row at all:
-            # the "event"-bus listener owns that domain (see
-            # _event_bus_handler), so handling state rows here would both
-            # double and thin the press history.
+            # Event-entity firings ARE state changes on current HA: the new
+            # timestamp is the state and the press kind rides in the
+            # ``event_type`` attribute (core retired the "event" bus event
+            # and ``async_fire`` — this state row is the only signal).
+            from homeassistant.util import dt as dt_util  # function-local: purity guard
+
+            kind = new_state.attributes.get("event_type")
+            # The state IS the firing timestamp, which also separates a real
+            # press from a startup restore: a restore re-writes an OLD
+            # timestamp, and yesterday's press must not re-enter the ring
+            # every restart.
+            fired = dt_util.parse_datetime(new_state.state or "")
+            if (
+                isinstance(kind, str)
+                and kind
+                and fired is not None
+                and abs((fired - new_state.last_updated).total_seconds()) < 2.0
+                and runtime.subscriptions.matches(entity_id, runtime.is_noise)
+            ):
+                _ingest_press(hass, runtime, entity_id, kind, fired)
             return
         old_state = event.data.get("old_state")
         if old_state is not None and old_state.state == new_state.state:
@@ -123,49 +138,19 @@ async def _handle_trigger_press(
 ) -> None:
     """Feed one device-trigger press (legacy remotes) into everything.
 
-    The third ingest path, beside the state-changed and "event" bus
-    listeners — so it carries the same unload-window guard:
+    The device-trigger ingest path beside the state listener (which owns
+    native event entities) — so it carries the same unload-window guard:
     HA may fire an attached trigger while we are tearing down, and an
     unguarded press would re-capture into the popped runtime and re-arm
     the event-save debounce against it.
     """
     if runtime.stopped:
-        return  # unload window: same reason as the two bus listeners
+        return  # unload window: same reason as the state listener
     from homeassistant.util import dt as dt_util  # function-local: purity guard
 
     if not runtime.subscriptions.matches(entity_id, runtime.is_noise):
         return
     _ingest_press(hass, runtime, entity_id, event_name, dt_util.utcnow())
-
-
-def _event_bus_handler(
-    hass: HomeAssistant,
-    runtime: Phil9000Runtime,
-):  # noqa: ANN202
-    """Translate event-entity firings (buttons, remotes) into feed rows.
-
-    HA's event-entity contract fires a bus event of type "event" carrying
-    ``{entity_id, event_type}`` — the press never touches the state machine,
-    so this listener is the only way PHIL9000 can see it.
-    """
-    from homeassistant.core import callback  # function-local: purity guard
-
-    @callback
-    def handle_event(event: Event) -> None:
-        if runtime.stopped:
-            return  # unload window: HA has not unsubscribed us yet (see async_unload_entry)
-        if event.event_type != "event":
-            return  # everything else on the bus is not an event-entity firing
-        data = event.data or {}
-        entity_id = data.get("entity_id")
-        event_name = data.get("event_type")
-        if not isinstance(entity_id, str) or not isinstance(event_name, str) or not event_name:
-            return
-        if not runtime.subscriptions.matches(entity_id, runtime.is_noise):
-            return
-        _ingest_press(hass, runtime, entity_id, event_name, event.time_fired)
-
-    return handle_event
 
 
 def _hit_counter_handler(hass: HomeAssistant, runtime: Phil9000Runtime):  # noqa: ANN202

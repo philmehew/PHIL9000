@@ -12,9 +12,10 @@ naming and filtering rules). There is no per-device setup: attach happens once
 at startup and rescans when devices or entities come and go.
 
 Devices that already expose native ``event.*`` entities are skipped — the
-event-bus listener in ``__init__.py`` owns those, and enabling event entities
-for a device (Zigbee2MQTT's "expose as event entities") cleanly retires its
-synthesized ids on the next rescan.
+state listener in ``events.py`` owns those (a firing IS a state change on
+current HA), and enabling event entities for a device (Zigbee2MQTT's
+"expose as event entities") cleanly retires their synthesized ids on the
+next rescan.
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ RESCAN_DEBOUNCE_SECONDS = 15
 
 
 def _native_event_entities(entity_registry: er.EntityRegistry, device_id: str) -> bool:
-    """Whether a device already exposes event entities (bus listener covers it)."""
+    """Whether a device already exposes event entities (state listener covers it)."""
     return any(
         entry.domain == "event" and entry.disabled_by is None
         for entry in er.async_entries_for_device(entity_registry, device_id)

@@ -519,9 +519,15 @@ DESK = "switch.desk"
 
 
 def _fire_event(hass: HomeAssistant, entity_id: str, event_type: str) -> None:
-    """One firing of an event entity, as HA fires it."""
-    hass.bus.async_fire(
-        "event", {"entity_id": entity_id, "event_type": event_type, "event_data": {}}
+    """One firing of an event entity, as current HA fires it: the state IS
+    the firing timestamp and the press kind rides in ``event_type`` (core
+    retired the "event" bus event and ``async_fire``)."""
+    from homeassistant.util import dt as dt_util
+
+    hass.states.async_set(
+        entity_id,
+        dt_util.utcnow().isoformat(timespec="microseconds"),
+        {"event_type": event_type},
     )
 
 
@@ -571,8 +577,9 @@ async def test_unobserved_event_entities_are_ignored(hass: HomeAssistant) -> Non
     assert runtime.event_rows == []
 
 
-async def test_event_state_rows_do_not_double_count_presses(hass: HomeAssistant) -> None:
-    """Event entities also write state rows — the bus listener owns them."""
+async def test_event_presses_are_counted_once_per_firing(hass: HomeAssistant) -> None:
+    """The state row IS the press: one firing = one feed row, and a
+    restore-shaped row (state carries an OLD timestamp) is not a press."""
     await setup_entry(hass, data={CONF_ENTITIES: [BUTTON]})
     entry = hass.config_entries.async_entries(DOMAIN)[0]
     runtime = hass.data[DOMAIN][entry.entry_id]
@@ -580,13 +587,23 @@ async def test_event_state_rows_do_not_double_count_presses(hass: HomeAssistant)
     feed: list[dict] = []
     runtime.activity_subscribers.append(feed.append)
 
-    _fire_state_changed(hass, BUTTON, "unknown", "toggle", datetime.now(UTC))
-    await hass.async_block_till_done()
-    assert feed == []  # the state path contributes nothing
-
     _fire_event(hass, BUTTON, "toggle")
     await hass.async_block_till_done()
     assert [r.get("event") for r in feed] == [True]
+
+    # A startup restore re-writes yesterday's firing timestamp — the ring
+    # must not resurrect it (and the press must not fire daily on restart).
+    from homeassistant.util import dt as dt_util
+
+    yesterday = dt_util.utcnow() - timedelta(days=1)
+    hass.states.async_set(BUTTON, yesterday.isoformat(), {"event_type": "double"})
+    await hass.async_block_till_done()
+    assert [r.get("event") for r in feed] == [True]  # nothing added
+
+    # Boundary the other way: a genuine firing on the same entity counts.
+    _fire_event(hass, BUTTON, "double")
+    await hass.async_block_till_done()
+    assert [r["new_state"] for r in feed] == ["toggle", "double"]
 
 
 async def test_event_ring_survives_reload(hass: HomeAssistant) -> None:

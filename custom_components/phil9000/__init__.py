@@ -50,7 +50,6 @@ from .const import (
     VERSION,
 )
 from .events import (
-    _event_bus_handler,
     _event_handler,
     _handle_trigger_press,
     _hit_counter_handler,
@@ -189,11 +188,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     unsub = hass.bus.async_listen(EVENT_STATE_CHANGED, _event_handler(hass, runtime))
     entry.async_on_unload(unsub)
-    # Event entities (buttons, remotes) fire "event"-type bus messages instead
-    # of state changes — listen for them so presses reach the feed, Record
-    # and the analysis digest.
-    unsub_events = hass.bus.async_listen("event", _event_bus_handler(hass, runtime))
-    entry.async_on_unload(unsub_events)
     # Hit counter: HA fires "automation_triggered" every time an automation
     # runs (the entity's registry unique_id is our record id). PHIL9000 owns
     # the count so the panel can show it even though HA exposes no counter.

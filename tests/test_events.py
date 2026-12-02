@@ -162,7 +162,8 @@ async def test_press_watch_rescan_cannot_reattach_after_stop(
 async def test_trigger_presses_skipped_for_native_event_devices(
     hass: HomeAssistant, monkeypatch
 ) -> None:
-    """A device with real event entities is owned by the bus listener."""
+    """A device with real event entities is owned by the state listener —
+    attaching its device triggers too would double every press."""
 
     import custom_components.phil9000.device_triggers as press_watcher
 
@@ -248,6 +249,82 @@ async def test_state_triggers_are_never_attached(hass: HomeAssistant, monkeypatc
 
     await setup_entry(hass, data={CONF_ENTITIES: ["event"]})
     assert [c["type"] for c in attached] == ["action"]
+
+
+# -- native event entities: their firings ARE state changes (HA 2026) ---------
+
+
+async def test_native_event_press_ingests_from_state(hass: HomeAssistant) -> None:
+    """A fresh event-entity state row is the press: kind from the attribute.
+
+    The "event" bus event is gone from core — this is the only route left,
+    and it is what makes native Z2M/ZHA buttons observable again.
+    """
+    from homeassistant.util import dt as dt_util
+
+    await setup_entry(hass, data={CONF_ENTITIES: ["event"]})
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.event_rows.clear()
+
+    hass.states.async_set(
+        "event.front_room_remote_action",
+        dt_util.utcnow().isoformat(timespec="microseconds"),
+        {"event_type": "toggle"},
+    )
+    await hass.async_block_till_done()
+    assert [(r["entity_id"], r["new_state"], r["event"]) for r in runtime.event_rows] == [
+        ("event.front_room_remote_action", "toggle", True)
+    ]
+
+
+async def test_restored_event_state_is_not_a_press(hass: HomeAssistant) -> None:
+    """A startup restore re-writes an OLD firing timestamp — yesterday's
+    button press must not re-enter the ring (or a demo) every restart."""
+    from datetime import timedelta
+
+    from homeassistant.util import dt as dt_util
+
+    await setup_entry(hass, data={CONF_ENTITIES: ["event"]})
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.event_rows.clear()
+
+    yesterday = dt_util.utcnow() - timedelta(days=1)
+    hass.states.async_set(
+        "event.front_room_remote_action", yesterday.isoformat(), {"event_type": "toggle"}
+    )
+    await hass.async_block_till_done()
+    assert runtime.event_rows == []
+
+    # Boundary the other way: a genuine firing on the same entity still
+    # counts — the discriminator rejects stale state, not the press itself.
+    hass.states.async_set(
+        "event.front_room_remote_action",
+        dt_util.utcnow().isoformat(timespec="microseconds"),
+        {"event_type": "toggle"},
+    )
+    await hass.async_block_till_done()
+    assert [r["new_state"] for r in runtime.event_rows] == ["toggle"]
+
+
+async def test_event_state_without_kind_is_not_a_press(hass: HomeAssistant) -> None:
+    """Boundary: an event row whose attribute is missing/malformed is skipped,
+    not ingested with a None kind."""
+    from homeassistant.util import dt as dt_util
+
+    await setup_entry(hass, data={CONF_ENTITIES: ["event"]})
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.event_rows.clear()
+
+    hass.states.async_set(
+        "event.front_room_remote_action",
+        dt_util.utcnow().isoformat(timespec="microseconds"),
+        {},
+    )
+    await hass.async_block_till_done()
+    assert runtime.event_rows == []
 
 
 async def test_press_is_not_a_demonstrated_action(hass: HomeAssistant, monkeypatch) -> None:
