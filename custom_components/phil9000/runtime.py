@@ -88,6 +88,12 @@ class Phil9000Runtime:
     # detection evidence and the LLM digest read.
     event_rows: list[dict] = field(default_factory=list)
     event_store: EventRingStore | None = None
+    # Live device-trigger press map (entity_id, kind) -> trigger config,
+    # replaced wholesale by every press-watch pass (see device_triggers).
+    # A synthesized ``event.*`` press identity has no entity anywhere in HA:
+    # the ONLY thing that fires it is this config, so Create compiles
+    # `platform: device` triggers from it instead of the dead state shape.
+    press_triggers: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     # Background tasks this entry started (nightly
     # analysis). Fire-and-forget tasks outlived the entry —
     # a nightly mid-run kept persisting against the popped runtime and

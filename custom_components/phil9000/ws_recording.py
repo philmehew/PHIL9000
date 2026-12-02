@@ -223,7 +223,9 @@ def async_register(hass: HomeAssistant) -> None:
             session = runtime.recording
             if msg["direct"]:
                 try:
-                    config = direct_native_automation(session)
+                    config = direct_native_automation(
+                        session, press_triggers=runtime.press_triggers
+                    )
                 except ValueError as err:
                     connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
                     return

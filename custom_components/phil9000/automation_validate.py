@@ -85,6 +85,14 @@ def _trigger_shape_errors(node: Any, path: str, errors: list[str]) -> None:
     """
     if isinstance(node, dict):
         platform = node.get("platform", node.get("trigger"))
+        if platform == "device" and (
+            not str(node.get("device_id", "") or "").strip()
+            or not str(node.get("type", "") or "").strip()
+        ):
+            errors.append(
+                f"{path}: a platform: device trigger needs a device_id and a type — "
+                "copy the recorded trigger config verbatim, never invent one"
+            )
         if platform == "event":
             errors.append(
                 f"{path}: platform event is refused — a button is triggered with "
@@ -210,16 +218,29 @@ def _normalise_weekdays(config: dict[str, Any]) -> tuple[dict[str, Any], bool]:
 
 
 def _walk(node: Any, path: str, visit: Any) -> None:  # noqa: ANN001
-    """Depth-first walk of the config tree with dotted paths."""
+    """Depth-first walk of the config tree with dotted paths.
+
+    ``visit`` receives (path, key, value, owner): the OWNER node so a check
+    can tell where a key sits — the device_id of a ``platform: device``
+    trigger is the trigger itself (what the UI writes), while a device_id in
+    an action target is still the thing we refuse.
+    """
     if isinstance(node, dict):
         for key, value in node.items():
-            visit(f"{path}.{key}", key, value)
+            visit(f"{path}.{key}", key, value, node)
             _walk(value, f"{path}.{key}", visit)
     elif isinstance(node, list):
         for index, item in enumerate(node):
             _walk(item, f"{path}[{index}]", visit)
     elif isinstance(node, str) and node.strip().startswith("{{"):
-        visit(f"{path}", None, node)
+        visit(f"{path}", None, node, None)
+
+
+def _is_device_trigger(owner: Any) -> bool:
+    """True when a key sits directly inside a ``platform: device`` trigger."""
+    return (
+        isinstance(owner, dict) and (owner.get("platform", owner.get("trigger")) or "") == "device"
+    )
 
 
 def _template_entities(node: str) -> set[str]:
@@ -480,8 +501,8 @@ def validate_native_automation(
     _walk(
         normalized,
         "",
-        lambda path, key, value: _check_node(
-            path, key, value, allowed_entities, service_exists, report
+        lambda path, key, value, owner: _check_node(
+            path, key, value, owner, allowed_entities, service_exists, report
         ),
     )
     return report
@@ -491,13 +512,19 @@ def _check_node(
     path: str,
     key: str | None,
     value: Any,
+    owner: Any,
     allowed_entities: set[str],
     service_exists: Any,  # Callable[[str, str], bool]
     report: NativeValidation,
 ) -> None:
     """Validate one node: targeting keys, services, entity refs, templates."""
-    _ = path
     if isinstance(key, str) and key in _TARGETING_KEYS:
+        if key == "device_id" and _is_device_trigger(owner):
+            # The device_id of a device trigger IS the trigger: the block the
+            # UI writes and PHIL9000 copies verbatim from a demonstrated
+            # press. Nothing runs on the device here — the integration wires
+            # the trigger onto its press stream. Action targets keep the ban.
+            return
         report.errors.append(f"{path}: targets {key} {value!r} — use explicit entity_id")
         return
     if isinstance(key, str) and key == "entity_id":

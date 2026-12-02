@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -121,24 +122,36 @@ class RecordedItem:
     to_state: str
     at: datetime
     item_id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+    # The device-trigger block that fired a legacy press (platform/domain/
+    # device_id/type/subtype), captured live from the press watch. None for
+    # plain state changes and for captures made before v0.20.0: a press row
+    # without it can only name the synthesized ``event.*`` id, which no
+    # integration provides — the compiler refuses those instead of emitting
+    # a trigger that can never fire (see direct_native_automation).
+    trigger_config: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "item_id": self.item_id,
             "entity_id": self.entity_id,
             "from_state": self.from_state,
             "to_state": self.to_state,
             "at": self.at.astimezone(UTC).isoformat(),
         }
+        if self.trigger_config is not None:
+            data["trigger_config"] = self.trigger_config
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RecordedItem:
+        raw_config = data.get("trigger_config")
         return cls(
             entity_id=str(data["entity_id"]),
             from_state=data.get("from_state"),
             to_state=str(data["to_state"]),
             at=ensure_utc(datetime.fromisoformat(str(data["at"]))),
             item_id=str(data.get("item_id") or uuid.uuid4().hex[:8]),
+            trigger_config=dict(raw_config) if isinstance(raw_config, dict) else None,
         )
 
 
@@ -212,9 +225,16 @@ class RecordingSession:
         from_state: str | None,
         to_state: str,
         at: datetime,
+        trigger_config: dict[str, Any] | None = None,
     ) -> RecordedItem:
         """Append a captured row to its bucket (capped, oldest dropped)."""
-        item = RecordedItem(entity_id=entity_id, from_state=from_state, to_state=to_state, at=at)
+        item = RecordedItem(
+            entity_id=entity_id,
+            from_state=from_state,
+            to_state=to_state,
+            at=at,
+            trigger_config=trigger_config,
+        )
         bucket = self._bucket(kind)
         bucket.append(item)
         if len(bucket) > MAX_ITEMS_PER_MODE:
@@ -353,7 +373,29 @@ def _trigger_id_condition(trigger_id: str) -> list[dict[str, Any]]:
     ]
 
 
-def direct_native_automation(session: RecordingSession) -> dict[str, Any]:
+def _recorded_press_config(
+    item: RecordedItem,
+    press_triggers: Mapping[tuple[str, str], Mapping[str, Any]] | None,
+) -> dict[str, Any] | None:
+    """The device-trigger block to copy for one capture, if the press has one.
+
+    Row first (captured live, the demonstration's own proof), then the watch's
+    live map keyed by (id, kind) — the latter revives demonstrations recorded
+    before configs were kept, as long as the button is still observed.
+    """
+    if item.trigger_config is not None:
+        return dict(item.trigger_config)
+    if press_triggers is not None:
+        config = press_triggers.get((item.entity_id, normalise_press_state(item.to_state)))
+        return dict(config) if config is not None else None
+    return None
+
+
+def direct_native_automation(
+    session: RecordingSession,
+    *,
+    press_triggers: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
     """The no-LLM native configuration: exactly what was demonstrated.
 
     Actions land in the trigger bucket they were recorded in (the actions
@@ -362,6 +404,14 @@ def direct_native_automation(session: RecordingSession) -> dict[str, Any]:
     branching per recorded trigger; otherwise the actions replay flat after
     the triggers. Sensing-domain captures are skipped by state_to_action.
 
+    Press captures carrying a device-trigger config (legacy MQTT/Z2M buttons:
+    no entity, the press stream is reached only through the device-trigger
+    platform) compile to that config COPIED VERBATIM with an ``id`` — the
+    same block the automation editor writes, the only thing that fires. One
+    trigger per distinct config; kind filtering lives inside the trigger, so
+    a single-press demo needs no conditions and a paired demo branches on
+    ``trigger.id``.
+
     ``event.*`` triggers carry no ``to:`` — an event entity's state is the
     press timestamp, so its press kind is matched on the ``event_type``
     state attribute instead (presses.is_event_entity owns the rule) — and
@@ -369,15 +419,41 @@ def direct_native_automation(session: RecordingSession) -> dict[str, Any]:
     triggers would each fire on every press, running every branch. A
     single-trigger demo keeps press-kind fidelity through a top-level
     ``event_type`` condition (fires, and honours the recorded kind).
+
+    A press naming a synthesized id (in ``press_triggers``'s identity space)
+    with no config anywhere cannot be built natively — the id has no entity —
+    so the build REFUSES it with a re-record message rather than emit the
+    dead state trigger the automation would silently never run.
     """
     triggers: list[dict[str, Any]] = []
     # One branch condition per recorded trigger position (paired demos only).
     branch_conditions: list[list[dict[str, Any]]] = []
     # event entity -> id of the single trigger shared by all its presses.
     event_trigger_id: dict[str, str] = {}
+    # distinct device-trigger config -> shared trigger id (repeat presses of
+    # one button+kind must not stack duplicate triggers).
+    device_trigger_id: dict[tuple[tuple[str, str], ...], str] = {}
     for position, item in enumerate(session.triggers):
         normalized = normalise_press_state(item.to_state)
+        press_config = _recorded_press_config(item, press_triggers)
+        if press_config is not None:
+            key = tuple(sorted((str(k), str(v)) for k, v in press_config.items()))
+            trigger_id = device_trigger_id.get(key)
+            if trigger_id is None:
+                trigger_id = f"d{len(device_trigger_id) + 1}"
+                device_trigger_id[key] = trigger_id
+                triggers.append({**press_config, "id": trigger_id})
+            branch_conditions.append(_trigger_id_condition(trigger_id))
+            continue
         if is_event_entity(item.entity_id):
+            if press_triggers is not None and any(
+                entity_id == item.entity_id for entity_id, _kind in press_triggers
+            ):
+                raise ValueError(
+                    f"the press of {item.entity_id} predates device-trigger capture — "
+                    "press the button once more while recording is armed, so the "
+                    "automation is built on the trigger that actually fires it"
+                )
             trigger_id = event_trigger_id.get(item.entity_id)
             if trigger_id is None:
                 trigger_id = f"t{position + 1}"
@@ -455,9 +531,14 @@ def direct_native_automation(session: RecordingSession) -> dict[str, Any]:
         # One typed press on an event entity: keep the press-kind fidelity
         # where it actually fires — a top-level event_type condition (the
         # bare trigger catches the press; the condition honours its kind).
+        # A device-trigger compile needs none: its subtype filter IS the kind.
         only = session.triggers[0]
         kind = normalise_press_state(only.to_state)
-        if is_event_entity(only.entity_id) and kind != ANY_CHANGE:
+        if (
+            _recorded_press_config(only, press_triggers) is None
+            and is_event_entity(only.entity_id)
+            and kind != ANY_CHANGE
+        ):
             config["conditions"] = _event_type_condition(kind)
     config["mode"] = "single"
     return config

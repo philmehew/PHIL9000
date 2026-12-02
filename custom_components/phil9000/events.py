@@ -23,6 +23,7 @@ from .recording import is_actionable_capture
 
 if TYPE_CHECKING:
     from datetime import datetime
+    from typing import Any
 
     from homeassistant.core import Event, HomeAssistant
 
@@ -104,11 +105,15 @@ def _ingest_press(
     entity_id: str,
     event_name: str,
     when: datetime,
+    trigger_config: dict[str, Any] | None = None,
 ) -> None:
     """Feed one press (event entity or legacy device trigger) into everything.
 
     Ring buffer (history), live feed and recording capture, with
-    ``new_state = event type`` (single/double/toggle/…).
+    ``new_state = event type`` (single/double/toggle/…). ``trigger_config``
+    is the device-trigger block that fired a legacy press: it rides on the
+    capture so Create can emit what the UI would, instead of a state trigger
+    aimed at the synthesized name (presses.device_trigger_config).
     """
     observation = Observation(
         entity_id=entity_id,
@@ -116,13 +121,16 @@ def _ingest_press(
         old_state=None,  # an event has no previous state
         timestamp=when,
     )
-    row = {
+    row: dict[str, Any] = {
         "entity_id": entity_id,
         "at": observation.timestamp.isoformat(),
         "old_state": None,
         "new_state": event_name,
         "event": True,
     }
+    if trigger_config is not None:
+        # Evidence, not bookkeeping: the ring row shows what fired the press.
+        row["device_trigger"] = trigger_config
     runtime.event_rows.append(row)
     del runtime.event_rows[:-EVENT_RING_LIMIT]
     runtime.schedule_event_save(hass)
@@ -130,11 +138,22 @@ def _ingest_press(
     if runtime.recording.mode is not None:
         # Presses are always real activity: skip the state-transition
         # noise rules (there is no previous state to compare against).
-        _capture_recording(hass, runtime, runtime.recording.mode, observation, skip_noise=True)
+        _capture_recording(
+            hass,
+            runtime,
+            runtime.recording.mode,
+            observation,
+            skip_noise=True,
+            trigger_config=trigger_config,
+        )
 
 
 async def _handle_trigger_press(
-    hass: HomeAssistant, runtime: Phil9000Runtime, entity_id: str, event_name: str
+    hass: HomeAssistant,
+    runtime: Phil9000Runtime,
+    entity_id: str,
+    event_name: str,
+    trigger_config: dict[str, Any] | None = None,
 ) -> None:
     """Feed one device-trigger press (legacy remotes) into everything.
 
@@ -150,7 +169,7 @@ async def _handle_trigger_press(
 
     if not runtime.subscriptions.matches(entity_id, runtime.is_noise):
         return
-    _ingest_press(hass, runtime, entity_id, event_name, dt_util.utcnow())
+    _ingest_press(hass, runtime, entity_id, event_name, dt_util.utcnow(), trigger_config)
 
 
 def _hit_counter_handler(hass: HomeAssistant, runtime: Phil9000Runtime):  # noqa: ANN202
@@ -221,6 +240,7 @@ def _capture_recording(
     observation: Observation,
     *,
     skip_noise: bool = False,
+    trigger_config: dict[str, Any] | None = None,
 ) -> None:
     """Append a live state change (or event firing) to the recording session.
 
@@ -249,6 +269,7 @@ def _capture_recording(
         observation.old_state,
         observation.new_state,
         observation.timestamp,
+        trigger_config=trigger_config,
     )
     runtime.push_recording()
     # Debounced, like the event ring: an untracked fire-and-forget task can

@@ -199,8 +199,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # zero per-device setup (see device_triggers.py and presses.py).
     from .device_triggers import async_start_press_watch  # function-local: purity guard
 
+    def _replace_press_triggers(specs: dict[tuple[str, Any], dict[str, Any]]) -> None:
+        # Wholesale replacement after each attach pass: the watch is the only
+        # writer, and removed/renamed devices fall out of the map with it.
+        runtime.press_triggers = specs
+
     stop_press_watch = await async_start_press_watch(
-        hass, partial(_handle_trigger_press, hass, runtime)
+        hass,
+        partial(_handle_trigger_press, hass, runtime),
+        on_specs=_replace_press_triggers,
     )
     entry.async_on_unload(stop_press_watch)
 

@@ -90,6 +90,72 @@ async def test_legacy_trigger_presses_reach_the_pipeline(hass: HomeAssistant, mo
     assert [r["entity_id"] for r in runtime.event_rows] == ["event.front_room_remote_action"]
     assert feed[0]["new_state"] == "toggle"
     assert feed[0]["event"] is True
+    # The trigger config that FIRED this press survives into the runtime map
+    # and the ring row: the only shape a created automation can compile from.
+    assert runtime.press_triggers == {
+        ("event.front_room_remote_action", "toggle"): {
+            "platform": "device",
+            "domain": "mqtt",
+            "device_id": device_id,
+            "type": "action",
+            "subtype": "toggle",
+        }
+    }
+    assert runtime.event_rows[0]["device_trigger"] == {
+        "platform": "device",
+        "domain": "mqtt",
+        "device_id": device_id,
+        "type": "action",
+        "subtype": "toggle",
+    }
+
+
+async def test_legacy_press_carries_trigger_config_into_the_demo(
+    hass: HomeAssistant, monkeypatch
+) -> None:
+    """Capture keeps the block: the recorded trigger row is buildable as a
+    device trigger, not just nameable as a synthesized id."""
+    import custom_components.phil9000.device_triggers as press_watcher
+
+    device_id = await _make_remote(hass)
+    attached: dict = {}
+
+    async def fake_get(hass_, automation_type, device_ids=None):  # noqa: ANN001, ARG001
+        return {
+            device_id: [
+                {
+                    "platform": "device",
+                    "domain": "mqtt",
+                    "device_id": device_id,
+                    "type": "action",
+                    "subtype": "toggle",
+                }
+            ]
+        }
+
+    async def fake_attach(hass_, config, action, trigger_info):  # noqa: ANN001, ARG001
+        attached["fire"] = action
+        attached["config"] = config
+        return lambda: None
+
+    monkeypatch.setattr(press_watcher.device_automation, "async_get_device_automations", fake_get)
+    monkeypatch.setattr(press_watcher.device_trigger_platform, "async_attach_trigger", fake_attach)
+
+    await setup_entry(hass, data={CONF_ENTITIES: ["event"]})
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+    runtime.recording.set_mode("trigger")
+
+    await attached["fire"]()
+    await hass.async_block_till_done()
+    assert runtime.recording.triggers[0].trigger_config == {
+        "platform": "device",
+        "domain": "mqtt",
+        "device_id": device_id,
+        "type": "action",
+        "subtype": "toggle",
+    }
 
 
 async def test_device_trigger_press_dropped_during_the_unload_window(
@@ -129,14 +195,14 @@ async def test_press_watch_rescan_cannot_reattach_after_stop(
     gate = asyncio.Event()
     log: list[str] = []
 
-    async def fake_attach(hass_, on_press):  # noqa: ANN001, ARG001
+    async def fake_attach(hass_, on_press, _on_specs=None):  # noqa: ANN001, ARG001
         number = 1 + sum(1 for entry_name in log if entry_name.startswith("attach"))
         if number == 2:
             await gate.wait()  # this scan is still mid-await when stop() runs
         log.append(f"attach{number}")
-        return lambda: log.append(f"detach{number}")
+        return (lambda: log.append(f"detach{number}")), {}
 
-    async def on_press(entity_id: str, event_type: str) -> None:  # noqa: ARG001
+    async def on_press(entity_id: str, event_type: str, trigger_config: dict) -> None:  # noqa: ARG001
         return None
 
     monkeypatch.setattr(press_watcher, "async_attach_presses", fake_attach)

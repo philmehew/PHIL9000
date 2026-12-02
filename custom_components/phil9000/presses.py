@@ -15,6 +15,11 @@ Naming mirrors what integrations do when they *do* expose event entities:
 MQTT-style remotes report one stream of typed actions ("the action entity"),
 while button-per-subtype platforms (ZHA, deconz, Shelly) report one identity
 per button with the press kind as the event type.
+
+The synthesized id is a BOOKKEEPING NAME only — no integration provides that
+entity, so nothing may compile a ``platform: state`` trigger against it. What
+actually fires such a press is the device trigger config
+(:func:`device_trigger_config`), which capture must carry alongside it.
 """
 
 from __future__ import annotations
@@ -99,6 +104,29 @@ def press_identity(device_name: str, trigger_type: str, subtype: str = "") -> tu
     event_type = re.sub(r"^(?:remote_)?(?:button_)+", "", ttype) or subtype or "press"
     entity_id = f"event.{base}_{slugify(subtype or ttype)}"
     return entity_id, event_type
+
+
+_DEVICE_TRIGGER_PLATFORM = "device"
+
+
+def device_trigger_config(
+    trigger_type: str, subtype: str, domain: str, device_id: str
+) -> dict[str, str]:
+    """The trigger config a demonstration of this press showed, verbatim.
+
+    This is the block the automation editor writes for a legacy button and the
+    only thing that fires it: Home Assistant hands it to the integration, which
+    wires the automation onto the device's press stream. Capture must keep it —
+    reduced to the synthesized ``event.*`` name the press is unbuildable (see
+    :func:`press_identity`).
+    """
+    config = {"platform": _DEVICE_TRIGGER_PLATFORM}
+    for key, value in (("domain", domain), ("device_id", device_id), ("type", trigger_type)):
+        if value:
+            config[key] = value
+    if subtype:
+        config["subtype"] = subtype
+    return config
 
 
 _EVENT_ENTITY_PREFIX = "event."

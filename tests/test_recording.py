@@ -14,6 +14,7 @@ from custom_components.phil9000.automation_presentation import (
 )
 from custom_components.phil9000.proposal import pattern_evidence_from_recording_demo
 from custom_components.phil9000.recording import (
+    RecordedItem,
     RecordingSession,
     is_actionable_capture,
     state_to_action,
@@ -818,3 +819,212 @@ def test_suggest_native_name_variants() -> None:
         == ""
     )  # no trigger entity at all → caller keeps its fallback
     assert suggest_native_name({"actions": [{"action": "light.turn_on"}]}) == ""
+
+
+# -- legacy device-trigger presses: the config is the contract ----------------
+
+
+BEEHIVE_ID = "e2a5c33f07fb6ac88ad5ac18dae67520"
+
+
+def _device_trigger(subtype: str) -> dict[str, str]:
+    return {
+        "platform": "device",
+        "domain": "mqtt",
+        "device_id": BEEHIVE_ID,
+        "type": "action",
+        "subtype": subtype,
+    }
+
+
+def test_press_with_trigger_config_compiles_verbatim_device_trigger() -> None:
+    """A legacy press builds the block the UI writes — not a state trigger.
+
+    The synthesized ``event.*`` id has no entity anywhere in HA, so a state
+    trigger aimed at it can never fire (the dead-automation bug of
+    2026-12-01). With the captured device-trigger config the compile copies
+    it verbatim plus an id; the subtype filter lives INSIDE the trigger, so
+    a single-press demo needs no conditions at all.
+    """
+    from custom_components.phil9000.recording import direct_native_automation
+
+    session = RecordingSession()
+    session.set_mode("trigger")
+    session.capture(
+        "trigger",
+        "event.beehive_button_action",
+        None,
+        "on",
+        datetime(2026, 12, 1, 17, 34, tzinfo=UTC),
+        trigger_config=_device_trigger("on"),
+    )
+    session.set_mode("action")
+    session.capture(
+        "action",
+        "switch.desk",
+        "off",
+        "on",
+        datetime(2026, 12, 1, 17, 34, 5, tzinfo=UTC),
+    )
+
+    config = direct_native_automation(session)
+    assert config["triggers"] == [{**_device_trigger("on"), "id": "d1"}]
+    assert config["actions"][0]["action"] == "switch.turn_on"
+    assert "conditions" not in config, "the subtype inside the trigger IS the kind"
+
+
+def test_device_trigger_pair_branches_on_trigger_id() -> None:
+    """on → desk on, off → desk off: two device triggers, choose on trigger.id."""
+    from custom_components.phil9000.recording import direct_native_automation
+
+    session = RecordingSession()
+    session.set_mode("trigger")
+    session.capture(
+        "trigger",
+        "event.beehive_button_action",
+        None,
+        "on",
+        datetime(2026, 12, 1, 18, 0, tzinfo=UTC),
+        trigger_config=_device_trigger("on"),
+    )
+    session.set_mode("action")
+    session.capture(
+        "action", "switch.desk", "off", "on", datetime(2026, 12, 1, 18, 0, 1, tzinfo=UTC)
+    )
+    session.set_mode("trigger")
+    session.capture(
+        "trigger",
+        "event.beehive_button_action",
+        None,
+        "off",
+        datetime(2026, 12, 1, 18, 1, tzinfo=UTC),
+        trigger_config=_device_trigger("off"),
+    )
+    session.set_mode("action")
+    session.capture(
+        "action", "switch.desk", "on", "off", datetime(2026, 12, 1, 18, 1, 1, tzinfo=UTC)
+    )
+
+    config = direct_native_automation(session)
+    assert config["triggers"] == [
+        {**_device_trigger("on"), "id": "d1"},
+        {**_device_trigger("off"), "id": "d2"},
+    ]
+    choose = config["actions"][0]["choose"]
+    assert [branch["conditions"][0]["value_template"] for branch in choose] == [
+        "{{ trigger.id == 'd1' }}",
+        "{{ trigger.id == 'd2' }}",
+    ]
+    assert choose[0]["sequence"][0]["action"] == "switch.turn_on"
+    assert choose[1]["sequence"][0]["action"] == "switch.turn_off"
+
+
+def test_repeat_presses_of_one_kind_share_one_device_trigger() -> None:
+    """Duplicate identical triggers would each fire on every press — the
+    demo may press the same button twice, the config compiles to one trigger."""
+    from custom_components.phil9000.recording import direct_native_automation
+
+    session = RecordingSession()
+    session.set_mode("trigger")
+    session.capture(
+        "trigger",
+        "event.beehive_button_action",
+        None,
+        "on",
+        datetime(2026, 12, 1, 18, 0, tzinfo=UTC),
+        trigger_config=_device_trigger("on"),
+    )
+    session.capture(
+        "trigger",
+        "event.beehive_button_action",
+        None,
+        "on",
+        datetime(2026, 12, 1, 18, 2, tzinfo=UTC),
+        trigger_config=_device_trigger("on"),
+    )
+    session.set_mode("action")
+    session.capture(
+        "action", "switch.desk", "off", "on", datetime(2026, 12, 1, 18, 2, 1, tzinfo=UTC)
+    )
+
+    config = direct_native_automation(session)
+    assert config["triggers"] == [{**_device_trigger("on"), "id": "d1"}]
+
+
+def test_press_without_config_is_backfilled_from_the_live_map() -> None:
+    """A demo recorded before configs were kept still builds — while the
+    button is observed, the watch's live (id, kind) -> config map revives it."""
+    from custom_components.phil9000.recording import direct_native_automation
+
+    session = RecordingSession()
+    session.set_mode("trigger")
+    session.capture(
+        "trigger",
+        "event.beehive_button_action",
+        None,
+        "on",
+        datetime(2026, 12, 1, 17, 34, tzinfo=UTC),
+    )
+    session.set_mode("action")
+    session.capture(
+        "action", "switch.desk", "off", "on", datetime(2026, 12, 1, 17, 34, 5, tzinfo=UTC)
+    )
+
+    config = direct_native_automation(
+        session, press_triggers={("event.beehive_button_action", "on"): _device_trigger("on")}
+    )
+    assert config["triggers"] == [{**_device_trigger("on"), "id": "d1"}]
+
+
+def test_synthesized_press_without_any_config_refuses_to_build() -> None:
+    """The honest failure: a press whose id is PHIL9000-synthesized but has
+    no config (row or live map) CANNOT fire as an automation — refuse the
+    Create with the re-record remedy instead of writing a dead trigger."""
+    from custom_components.phil9000.recording import direct_native_automation
+
+    session = RecordingSession()
+    session.set_mode("trigger")
+    session.capture(
+        "trigger",
+        "event.beehive_button_action",
+        None,
+        "long_press",  # a kind the live watch no longer reports
+        datetime(2026, 12, 1, 17, 34, tzinfo=UTC),
+    )
+    session.set_mode("action")
+    session.capture(
+        "action", "switch.desk", "off", "on", datetime(2026, 12, 1, 17, 34, 5, tzinfo=UTC)
+    )
+
+    with pytest.raises(ValueError, match="predates device-trigger capture"):
+        direct_native_automation(
+            session, press_triggers={("event.beehive_button_action", "on"): _device_trigger("on")}
+        )
+
+
+def test_recorded_item_roundtrips_trigger_config() -> None:
+    """recording.yaml must carry the config through a save/load — a crash
+    mid-demonstration may not lose the only buildable trigger shape."""
+    session = RecordingSession()
+    session.set_mode("trigger")
+    session.capture(
+        "trigger",
+        "event.beehive_button_action",
+        None,
+        "on",
+        datetime(2026, 12, 1, 17, 34, tzinfo=UTC),
+        trigger_config=_device_trigger("on"),
+    )
+
+    item = session.triggers[0]
+    loaded = RecordedItem.from_dict(item.to_dict())
+    assert loaded.trigger_config == _device_trigger("on")
+
+    # Boundary: a pre-v0.20 row (no key) loads as None, not KeyError.
+    legacy = item.to_dict()
+    del legacy["trigger_config"]
+    assert RecordedItem.from_dict(legacy).trigger_config is None
+    # A hand-edited non-dict is None, never a poison into the compiler.
+    broken = item.to_dict()
+    broken["trigger_config"] = "device"
+    assert RecordedItem.from_dict(broken).trigger_config is None

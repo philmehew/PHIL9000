@@ -56,6 +56,8 @@ def _service_exists(domain: str, service: str) -> bool:
         ("light", "turn_on"),
         ("light", "turn_off"),
         ("media_player", "media_pause"),
+        ("switch", "turn_on"),
+        ("switch", "turn_off"),
     }
 
 
@@ -457,6 +459,64 @@ def test_validator_refuses_device_and_area_targeting() -> None:
     )
     assert not result.ok
     assert any("area_id" in err for err in result.errors)
+
+
+def test_validator_accepts_device_trigger_but_not_device_id_targeting() -> None:
+    """The exemption is scoped to the trigger node, where device_id is how the
+    integration addresses the device — never to an action target."""
+    result = validate_native_automation(
+        {
+            "triggers": [
+                {
+                    "platform": "device",
+                    "domain": "mqtt",
+                    "device_id": "e2a5c33f07fb6ac88ad5ac18dae67520",
+                    "type": "action",
+                    "subtype": "on",
+                    "id": "d1",
+                }
+            ],
+            "actions": [{"action": "switch.turn_on", "target": {"entity_id": "switch.desk"}}],
+        },
+        allowed_entities=_ALLOWED | {"switch.desk"},
+        service_exists=_service_exists,
+    )
+    assert result.ok, result.errors
+
+    targeted = validate_native_automation(
+        {
+            "triggers": [{"platform": "state", "entity_id": "light.kitchen", "to": "on"}],
+            "actions": [
+                {
+                    "action": "switch.turn_on",
+                    "target": {"device_id": "e2a5c33f07fb6ac88ad5ac18dae67520"},
+                }
+            ],
+        },
+        allowed_entities=_ALLOWED,
+        service_exists=_service_exists,
+    )
+    assert not targeted.ok
+    assert any("device_id" in err for err in targeted.errors)
+
+
+def test_validator_refuses_device_trigger_without_device_or_type() -> None:
+    """A device trigger missing the addressing an integration needs cannot
+    reach any device — refuse it as an invented shape."""
+    for trigger in (
+        {"platform": "device", "type": "action", "subtype": "on"},
+        {"platform": "device", "device_id": "abc123", "subtype": "on"},
+    ):
+        result = validate_native_automation(
+            {
+                "triggers": [trigger],
+                "actions": [{"action": "switch.turn_on", "target": {"entity_id": "switch.desk"}}],
+            },
+            allowed_entities=_ALLOWED | {"switch.desk"},
+            service_exists=_service_exists,
+        )
+        assert not result.ok
+        assert any("device_id" in err and "type" in err for err in result.errors)
 
 
 def test_validator_checks_service_existence() -> None:
