@@ -1,5 +1,36 @@
 # Changelog
 
+## v0.20.0 — 2026-12-02
+
+### The taught is copied, never authored
+
+- **Legacy buttons finally fire.** A button that exposes no entity — the
+  classic MQTT/Zigbee2MQTT style, where presses travel through Home
+  Assistant's device-trigger plumbing — used to produce automations that
+  could never trigger: PHIL9000 watched the press but wrote a trigger for
+  an entity that doesn't exist. Presses are now captured with their real
+  firing configuration and **copied verbatim** into the automation, from
+  capture through Create. Automations built this way keep working even
+  with PHIL9000 unloaded. Automations created from a legacy-button
+  demonstration before this release are dead — re-record them (Recording
+  now keeps what Home Assistant needs).
+- **Proposals are compiled, not written by the model.** ✨ Propose builds
+  the automation deterministically from exactly what you demonstrated;
+  the model's only job is to **enhance it from your notes** — adding
+  when-conditions (weekdays, sunset, "only when Phil is home") and extra
+  actions, and optionally a name. It can no longer rewrite, drop or
+  invent a trigger.
+- **A shaky model can't sink your demonstration.** If the enhancement is
+  refused twice, the proposal stages **exactly as demonstrated** with a
+  visible warning instead of failing or guessing. Refine after Propose
+  remains the way to change the taught triggers and actions themselves —
+  your word outranks the recording there.
+- **Learned patterns are honest about buttons too.** A nightly-discovered
+  pattern that ends on a button press compiles to a trigger that fires;
+  one that expects a press *earlier* in the chain is refused with the
+  remedy ("a native automation cannot see a past button press — teach
+  this via Record") instead of being silently mis-encoded.
+
 ## v0.19.2 — 2026-12-01
 
 ### The demonstration is the contract
