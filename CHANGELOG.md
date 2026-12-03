@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.20.3 — 2026-12-03
+
+### Refusal message wording
+
+The compile-time refusal no longer ends "or use Refine": at Propose time no
+proposal is staged yet, so there is nothing to refine — Refine edits a
+staged draft, which only exists at Create. The remedy is unchanged:
+re-record with each action straight after the press it answers. The
+validator's Create-time message keeps its own advice.
+
 ## v0.20.2 — 2026-12-03
 
 ### A two-phase toggle demo is refused, not written wrong

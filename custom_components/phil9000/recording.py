@@ -460,6 +460,12 @@ def flat_toggle_conflict(triggers: list[Any], actions: list[Any]) -> str | None:
     opposing services mutually exclusive. Shared by the deterministic build
     (which refuses before staging) and the config validator (which refuses a
     staged or refined draft at Create), so build and gate cannot drift.
+
+    Known false positive, accepted: a multi-trigger "flash" demo
+    (turn_on → delay → turn_off on one entity) is refused too. Recorded
+    demonstrations cannot produce a delay, so capture cannot reach the
+    shape; a hand-written or refined draft that does gets a refusal with
+    instructions, which is the safer direction for a contradictory pair.
     """
     if len(triggers) < 2:
         return None
@@ -616,7 +622,7 @@ def direct_native_automation(
             f"this demonstration recorded both halves of a toggle pair but not "
             f"which press each answers ({conflict}) — every press would run "
             "both, so the last one always wins. Re-record it with each action "
-            "straight after the press it answers, or use Refine."
+            "straight after the press it answers."
         )
     config: dict[str, Any] = {"triggers": triggers, "actions": actions}
     if len(session.triggers) == 1:
