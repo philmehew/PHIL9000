@@ -253,9 +253,10 @@ async def test_create_gate_allows_pattern_entities_not_currently_observed(
     pattern's step entities. A candidate whose trigger entity had not
     republished a state since a restart therefore authored fine nightly
     and then refused at Create ("was never demonstrated or observed"). Both
-    user-facing gates now share learned.allowed_entities_for(). The startup
-    legacy-CONFIRMED retry gate, which compiles with no reviewed draft,
-    deliberately stays strict on observed-only."""
+    user-facing gates now share learned.allowed_entities_for(). (The v0.20.1
+    diet removed the one strict-observed author that used to sit here: the
+    pre-draft CONFIRMED retry compiled without a reviewed draft; every
+    Create now writes a draft the nightly gate authored.)"""
     capture_calls(hass, ACTION_DOMAIN, ACTION_SERVICE)
     capture_calls(hass, "notify", "send_message")
     behaviour = Behaviour(

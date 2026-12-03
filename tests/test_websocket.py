@@ -1075,7 +1075,7 @@ async def test_refine_behaviour_command(
     assert runtime.recording.proposal is None
     assert await async_get_item(hass, automation_id) == applied  # the discard changed nothing
 
-    # Unknown and legacy ids refuse: refine is registry-only since refactor
+    # Unknown ids refuse: refine is registry-only since refactor
     # 1.8 retired the legacy JSON pipeline (red-probe: pre-1.8 these came
     # back as "no behaviour … to refine" / "only recorded automations…").
     out = await _send(
@@ -1083,13 +1083,17 @@ async def test_refine_behaviour_command(
         13,
         {"type": "phil9000/refine_behaviour", "behaviour_id": "rec-missing", "message": "x"},
     )
-    assert out["success"] is False and "converted (Confirm) or deleted" in out["error"]["message"]
+    assert (
+        out["success"] is False and "proposed then created, or dismissed" in out["error"]["message"]
+    )
     out = await _send(
         client,
         14,
         {"type": "phil9000/refine_behaviour", "behaviour_id": "end_of_work_day", "message": "x"},
     )
-    assert out["success"] is False and "converted (Confirm) or deleted" in out["error"]["message"]
+    assert (
+        out["success"] is False and "proposed then created, or dismissed" in out["error"]["message"]
+    )
 
 
 async def test_learned_refine_and_create_keeps_provenance(
@@ -1498,12 +1502,13 @@ async def test_record_save_keeps_a_user_chosen_recorded_routine_name(
     assert ours["alias"] == "P9000 - Recorded routine"  # red pre-fix: renamed away
 
 
-async def test_record_save_legacy_proposal_still_derives_the_placeholder(
+async def test_record_save_proposal_without_marker_keeps_its_name(
     hass: HomeAssistant, hass_ws_client, tmp_path, monkeypatch
 ) -> None:
-    """Review #8 F5 pin: a proposal staged BEFORE name_defaulted existed
-    keeps the old fallback-by-name behaviour — the placeholder row still
-    gets a derived name rather than being created as "Recorded routine"."""
+    """v0.20.1 diet: the marker is the whole rule. The pre-v0.19.2 leniency
+    (a staged proposal WITHOUT name_defaulted fell back to deriving when the
+    name equalled the placeholder) is gone — a staged name is a staged name,
+    even a hand-edited "Recorded routine"."""
     import yaml as yaml_mod
     from homeassistant.setup import async_setup_component
 
@@ -1515,17 +1520,13 @@ async def test_record_save_legacy_proposal_still_derives_the_placeholder(
     capture_calls(hass, "switch", "turn_on")
     client = await hass_ws_client(hass)
 
-    agent = _FakeRecordAgent(
-        "alias: Model name\n"
-        f"triggers:\n  - platform: state\n    entity_id: {OFFICE}\n"
-        '    to: "on"\n'
-        "actions:\n  - action: switch.turn_on\n    target:\n      entity_id: switch.desk\n"
-    )
+    agent = _FakeRecordAgent('{"alias": "Model name"}')
     monkeypatch.setattr(agent_module, "async_call_agent", agent)
     assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True
     await _recording_with_native_proposal(hass, client, 2, agent.reply)
     runtime = hass.data[DOMAIN][hass.config_entries.async_entries(DOMAIN)[0].entry_id]
-    # Rewind the staged dict to the pre-marker shape carrying the placeholder.
+    # Hand-strip the marker and set the old sentinel name: nothing may
+    # second-guess that name any more.
     runtime.recording.proposal.pop("name_defaulted")
     runtime.recording.proposal["name"] = "Recorded routine"
 
@@ -1533,7 +1534,7 @@ async def test_record_save_legacy_proposal_still_derives_the_placeholder(
     assert out["success"] is True, out
     with open(hass.config.path("automations.yaml"), encoding="utf-8") as fh:
         ours = next(i for i in yaml_mod.safe_load(fh) if i["id"] == out["result"]["behaviour_id"])
-    assert ours["alias"] != "P9000 - Recorded routine"  # derived, as before
+    assert ours["alias"] == "P9000 - Recorded routine"  # honoured, not re-derived
 
 
 # -- the event ring in the activity feed ---------------------------------------

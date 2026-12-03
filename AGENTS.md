@@ -56,8 +56,9 @@ desk is powered down.
 - **Automation:** a created native row (`NativeAutomationRecord`) that Home Assistant runs
   deterministically (no LLM at run time). "Confirmed behaviour" means this now.
 
-- **Origin:** recorded | learned | converted — persisted under the `source` key (key name is a
-  stored-format fact, not vocabulary).
+- **Origin:** recorded | learned — persisted under the `source` key (key name is a
+  stored-format fact, not vocabulary). The `converted` tag (v0.18.x era) is retired
+  in v0.20.1: such rows load as `learned` and self-heal on save.
 
 Id shapes are contracts too: `Behaviour` ids are bare 12-char hex; demonstrated automations
 are `BEHAVIOUR_ID_PREFIX` ("rec-") + hex, the prefix doubling as legacy-origin detection.
@@ -107,7 +108,8 @@ automation traces are the evidence now.
 ## Release process
 
 v0.19.0 carried that retirement (2026-12-01): `conversion.py` is gone;
-the `converted` origin tag survives on rows converted through v0.18.x.
+v0.20.1 retired the `converted` origin tag too — rows converted through
+v0.18.x load back as `learned`.
 
 1. Bump `version` in `custom_components/phil9000/manifest.json`.
 2. Add a `## vX.Y.Z — <date>` section at the top of `CHANGELOG.md`.

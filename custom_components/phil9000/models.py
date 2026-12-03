@@ -12,8 +12,11 @@ One term per concept, across code and prose:
   Home Assistant runs;
 - **proposal** — the draft parked on the recording session, waiting for
   Create;
-- **origin** — recorded | learned | converted; persisted under the
+- **origin** — recorded | learned; persisted under the
   ``source`` key (the key name is a stored-format fact, not vocabulary).
+  The ``converted`` tag of the startup-conversion era (retired v0.19.0)
+  loads back as ``learned`` — that conversion's rows came from learned
+  behaviours — and self-heals on the next save (v0.20.1 diet).
 
 Id shapes are likewise a persisted-format contract: a ``Behaviour`` id is a
 bare 12-char hex (minted in ``__post_init__``), while a demonstrated
@@ -329,10 +332,11 @@ class NativeAutomationRecord:
     # (counted from the automation_triggered bus events, so it only knows
     # what happened while HA was watching).
     hits: int = 0
-    # Where the automation came from: "recorded" (taught by demonstration),
-    # "learned" (a nightly candidate the user created) or "converted" (a
-    # legacy row converted at startup). The panel tabs
-    # split on it; rows written before the field exist read as recorded.
+    # Where the automation came from: "recorded" (taught by demonstration)
+    # or "learned" (a nightly candidate the user created; since the v0.20.1
+    # diet this also absorbs the v0.18.x "converted" tag at load time).
+    # The panel tabs split on it; rows written before the field exists read
+    # as recorded.
     source: str = "recorded"
     # E6 created-row feedback: set by the nightly when a learned automation's
     # live hit count lags its audited support badly ("seen 6× … but fired 0").
@@ -379,7 +383,16 @@ class NativeAutomationRecord:
             demo=copy.deepcopy(data.get("demo") or {}),
             created_at=data.get("created_at"),
             hits=int(data.get("hits") or 0),
-            source=str(data.get("source") or "recorded"),
+            # v0.20.1 diet: the converted origin is retired. Rows tagged
+            # through v0.18.x came from learned behaviours, so they read
+            # back as learned — one normalisation here lets the panel and
+            # every filter know only two origins; the row self-heals on
+            # its next save.
+            source=(
+                "learned"
+                if str(data.get("source") or "") == "converted"
+                else str(data.get("source") or "recorded")
+            ),
             feedback=str(data.get("feedback") or ""),
         )
 

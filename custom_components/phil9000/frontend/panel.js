@@ -1147,9 +1147,7 @@ class Phil9000Panel extends HTMLElement {
     const origin =
       r.source === "learned"
         ? ` · from a learned pattern${r.origin ? ` · seen ${r.origin} times before creating` : ""}`
-        : r.source === "converted"
-          ? " · converted from a PHIL9000 behaviour"
-          : "";
+        : "";
     const parts = [
       `<div class="card">`,
       `<h3>${esc(r.name)}${badge}</h3>`,
@@ -1563,9 +1561,7 @@ class Phil9000Panel extends HTMLElement {
     // leftovers) list below until they are deleted.
     const native = this._nativeAutomations || [];
     const nativeRecorded = native.filter((r) => (r.source || "recorded") === "recorded");
-    const nativeLearned = native.filter(
-      (r) => r.source === "learned" || r.source === "converted",
-    );
+    const nativeLearned = native.filter((r) => r.source === "learned");
     const legacyRec = sorted.filter((b) => b.id.startsWith("rec-"));
     bodyRecord.innerHTML =
       nativeRecorded.length || legacyRec.length

@@ -238,16 +238,11 @@ def async_register(hass: HomeAssistant) -> None:
             elif session.proposal and session.proposal.get("native"):
                 config = dict(session.proposal.get("config") or {})
                 name = truncate_name(str(session.proposal.get("name") or RECORDED_ROUTINE_FALLBACK))
-                if session.proposal.get("name_defaulted") or (
-                    # Sessions staged before the marker existed fall back to the
-                    # old name-based default. A staged proposal
-                    # WITH the marker is honoured exactly: a user who genuinely
-                    # named their routine "Recorded routine" keeps it — the
-                    # placeholder string alone no longer renames anything.
-                    "name_defaulted" not in session.proposal and name == RECORDED_ROUTINE_FALLBACK
-                ):
+                if session.proposal.get("name_defaulted"):
                     # Nobody chose a name (or a model that omitted the alias):
-                    # derive it from the automation.
+                    # derive it from the automation. The marker is the whole
+                    # rule (v0.20.1: the pre-marker fallback-by-name is gone —
+                    # every staged proposal carries it, so a name is a name).
                     name = suggest_native_name(config) or name
                 description = truncate_description(
                     str(session.proposal.get("description") or "").strip()

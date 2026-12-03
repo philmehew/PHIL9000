@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.20.1 — 2026-12-03
+
+### Compatibility diet
+
+The v0.20.0 work left three small tolerance layers for data from PHIL9000's
+early days. None of it exists on any known install any more, so it is gone:
+
+- **The `converted` origin is retired.** Automations created from
+  PHIL9000's oldest behaviours (v0.18.x-era) now simply appear as *learned*
+  — which is what they always were — and their tag self-heals on save.
+- **No more draft-less Create.** The old retry path that compiled
+  pre-draft rows on the fly is gone: every automation is created from a
+  proposal draft you reviewed. A row without one refuses with the
+  "press ✨ Propose" instruction instead of being invented at Create time.
+- **A typed name is a typed name.** The one corner case where Create could
+  still rename your proposal (a pre-v0.19.2 staged draft wearing the
+  "Recorded routine" placeholder) now honours the name exactly.
+
 ## v0.20.0 — 2026-12-02
 
 ### The taught is copied, never authored

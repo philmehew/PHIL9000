@@ -210,8 +210,8 @@ def async_register(hass: HomeAssistant) -> None:
 
         Native rows (the registry) refine against HA's stored config and
         stage a revision the record_save gate applies to the same id.
-        A legacy row
-        is converted (Confirm) or deleted, not refined.
+        Candidate rows are not refined — they are proposed, then created,
+        or dismissed.
         """
         if (runtime := _require(hass, connection, msg, admin=True)) is None:
             return
@@ -221,8 +221,8 @@ def async_register(hass: HomeAssistant) -> None:
             connection.send_error(
                 msg["id"],
                 websocket_api.ERR_NOT_FOUND,
-                "only created automations can be refined — a legacy row is "
-                "converted (Confirm) or deleted",
+                "only created automations can be refined — a candidate is "
+                "proposed then created, or dismissed",
             )
             return
         try:

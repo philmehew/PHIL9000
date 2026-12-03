@@ -423,7 +423,7 @@ def created_feedback(
     for record in created:
         pattern = record.demo_dict.get("pattern")
         if not isinstance(pattern, dict):
-            continue  # not a learned/converted pattern row
+            continue  # not a learned pattern row
         try:
             behaviour = Behaviour.from_dict(pattern)
         except (KeyError, ValueError, TypeError):

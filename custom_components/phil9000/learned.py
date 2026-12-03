@@ -30,7 +30,7 @@ from .automation_validate import (
     validate_native_automation,
 )
 from .const import truncate_description, truncate_name
-from .models import Behaviour, BehaviourStatus, NativeAutomationRecord
+from .models import Behaviour, NativeAutomationRecord
 from .pattern_native import compile_behaviour
 from .recording import BEHAVIOUR_ID_PREFIX
 
@@ -120,39 +120,23 @@ def build_behaviour_draft(
     return report.config
 
 
-def _draft_for_create(
-    hass: HomeAssistant, runtime: Phil9000Runtime, behaviour: Behaviour
-) -> dict[str, Any]:
+def _draft_for_create(behaviour: Behaviour) -> dict[str, Any]:
     """The config Create writes: the candidate's stored draft, always.
 
     There is no compile-on-demand path for candidates (user decision
-    2026-11-29): the nightly draft gate is the single author, so a candidate
+    2026-11-29): the nightly draft gate is the single author, so a row
     without a draft is an inconsistency (or a hand-written row) and refuses
-    with instructions instead of inventing a config the user never reviewed.
-
-    Legacy CONFIRMED rows — the retry button's targets — predate drafts by
-    definition, so the gate builds one in-pass, against the same live
-    whitelist Create enforces.
+    with instructions instead of inventing a config the user never
+    reviewed. The pre-draft era's leniency — building CONFIRMED retry rows
+    in-pass against observed-only entities — was cut in the v0.20.1 diet:
+    the draft gate has been the only author since November 2026.
     """
     if behaviour.draft:
         return behaviour.draft
-    if behaviour.status is not BehaviourStatus.CONFIRMED:
-        raise LearnedCreateError(
-            "this candidate has no proposal draft yet — press ✨ Propose "
-            "(or Build from what I have) to author one; Create appears once a "
-            "draft exists"
-        )
-    # Strictly OBSERVED here, deliberately: this retry path compiles
-    # without a user reviewing a draft, so an entity that no longer exists at
-    # all (a deleted sensor) must refuse the row — unlike the draft/Create
-    # gates, which share allowed_entities_for() so a reviewed draft never
-    # dies at Create over an entity that has merely not republished yet.
-    allowed = set(runtime.observed_entities(hass))
-    return build_behaviour_draft(
-        behaviour,
-        allowed_entities=allowed,
-        service_exists=ha_service_exists(hass),
-        press_triggers=runtime.press_triggers,
+    raise LearnedCreateError(
+        "this candidate has no proposal draft yet — press ✨ Propose "
+        "(or Build from what I have) to author one; Create appears once a "
+        "draft exists"
     )
 
 
@@ -171,11 +155,11 @@ async def async_commit_automation(
 ) -> NativeAutomationRecord:
     """Write one validated automation to HA and store its registry row.
 
-    The shared tail of every create path — recorded (``record_save``),
-    learned (``async_create_from_behaviour``) and the legacy-row retry that
-    route through it: the P9000 alias, the item in HA's config collection,
-    the registry row. Both flows run their validators BEFORE this call, so
-    what lands here is already-checked config; nothing here re-judges it.
+    The shared tail of every create path — recorded (``record_save``) and
+    learned (``async_create_from_behaviour``): the P9000 alias, the item in
+    HA's config collection, the registry row. Both flows run their
+    validators BEFORE this call, so what lands here is already-checked
+    config; nothing here re-judges it.
     """
     from .automation_writer import async_set_automation  # function-local: purity guard
 
@@ -209,19 +193,18 @@ async def async_create_from_behaviour(
     """Create the native automation for one candidate.
 
     Creates the candidate's stored draft (D12 — the exact config the card
-    previewed); legacy CONFIRMED rows get one built in-pass (see
-    ``_draft_for_create``). The create gate re-validates whatever config it
-    got: the whitelist is computed here, against the live state machine.
+    previewed; see ``_draft_for_create``). The create gate re-validates
+    whatever config it got: the whitelist is computed here, against the
+    live state machine.
 
     Raises ``LearnedCreateError`` with a user-presentable reason when there
-    is no draft (and none can be built) or the config fails validation — no
+    is no draft or the config fails validation — no
     HA write has happened at that point, and the behaviour stays untouched.
     ``name`` (typed by the user) beats the stored name. Origin derives
-    itself: legacy recorded automations (``rec-`` ids) keep provenance
-    ``recorded``, nightly candidates become ``learned``; ``converted`` rows
-    were tagged by the startup conversion pass that retired in v0.19.0.
+    itself: demonstrated automations (``rec-`` ids) keep provenance
+    ``recorded``, nightly candidates become ``learned``.
     """
-    base = _draft_for_create(hass, runtime, behaviour)
+    base = _draft_for_create(behaviour)
     allowed = allowed_entities_for(hass, runtime, behaviour)
     report = validate_native_automation(
         base,
