@@ -359,6 +359,50 @@ def test_validator_accepts_clean_choose_config() -> None:
     assert result.warnings == []
 
 
+def test_validator_refuses_a_flat_toggle_pair_across_two_triggers() -> None:
+    """Two presses, then both target states: the gate must refuse too.
+
+    The deterministic build already refuses this shape; without the same
+    rule here, a draft staged before that fix — or a Refine — would still
+    write an automation that flips the target on and straight off after
+    either press (the 2026-12-03 beehive demo).
+    """
+    occupied = "input_boolean.beehive_occupied"
+    result = validate_native_automation(
+        {
+            "triggers": [
+                {"platform": "state", "entity_id": OFFICE, "to": "on"},
+                {"platform": "state", "entity_id": OFFICE, "to": "off"},
+            ],
+            "actions": [
+                {"action": "input_boolean.turn_on", "target": {"entity_id": occupied}},
+                {"action": "input_boolean.turn_off", "target": {"entity_id": occupied}},
+            ],
+        },
+        allowed_entities={OFFICE, occupied},
+        service_exists=lambda d, s: True,
+    )
+    assert not result.ok
+    assert any("after every trigger" in error for error in result.errors)
+
+
+def test_validator_allows_a_single_trigger_action_sequence() -> None:
+    """Boundary: one press, several steps is a sequence, not a conflict."""
+    occupied = "input_boolean.beehive_occupied"
+    result = validate_native_automation(
+        {
+            "triggers": [{"platform": "state", "entity_id": OFFICE, "to": "on"}],
+            "actions": [
+                {"action": "input_boolean.turn_on", "target": {"entity_id": occupied}},
+                {"action": "input_boolean.turn_off", "target": {"entity_id": occupied}},
+            ],
+        },
+        allowed_entities={OFFICE, occupied},
+        service_exists=lambda d, s: True,
+    )
+    assert result.ok
+
+
 def test_validator_upgrades_explicit_single_to_queued_for_multi_trigger() -> None:
     """Live v0.15.2: the model still writes 'mode: single' with two triggers
     despite the prompt rule; 'single' would silently drop a second firing

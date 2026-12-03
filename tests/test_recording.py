@@ -931,6 +931,66 @@ def test_device_trigger_pair_branches_on_trigger_id() -> None:
     assert choose[1]["sequence"][0]["action"] == "switch.turn_off"
 
 
+def test_direct_native_build_refuses_an_unpairable_toggle_pair() -> None:
+    """Both presses, then both target states: refuse, never flat-replay.
+
+    The 2026-12-03 beehive demo: capture recorded on + off as triggers and
+    only then the boolean's on + off as actions. Both actions bucket under
+    the last press, so a flat build would run turn_on AND turn_off after
+    either press — the boolean always ends off, whichever button is pressed.
+    """
+    from custom_components.phil9000.recording import direct_native_automation
+
+    occupied = "input_boolean.beehive_occupied"
+    session = RecordingSession()
+    session.set_mode("trigger")
+    session.capture(
+        "trigger",
+        "event.beehive_button_action",
+        None,
+        "on",
+        datetime(2026, 12, 3, 17, 30, tzinfo=UTC),
+        trigger_config=_device_trigger("on"),
+    )
+    session.capture(
+        "trigger",
+        "event.beehive_button_action",
+        None,
+        "off",
+        datetime(2026, 12, 3, 17, 31, tzinfo=UTC),
+        trigger_config=_device_trigger("off"),
+    )
+    session.set_mode("action")
+    session.capture("action", occupied, "off", "on", datetime(2026, 12, 3, 17, 32, tzinfo=UTC))
+    session.capture("action", occupied, "on", "off", datetime(2026, 12, 3, 17, 33, tzinfo=UTC))
+
+    with pytest.raises(ValueError, match="toggle pair"):
+        direct_native_automation(session)
+
+
+def test_direct_native_build_allows_flat_actions_that_do_not_conflict() -> None:
+    """Two triggers, actions after both — still flat when nothing undoes
+    anything: "either arrival → desk and lamp on" is a legitimate OR demo."""
+    from custom_components.phil9000.recording import direct_native_automation
+
+    session = RecordingSession()
+    session.set_mode("trigger")
+    session.capture("trigger", MOTION, "off", "on", datetime(2026, 12, 3, 8, 0, tzinfo=UTC))
+    session.capture(
+        "trigger", "sensor.workbench_power", "low", "high", datetime(2026, 12, 3, 8, 1, tzinfo=UTC)
+    )
+    session.set_mode("action")
+    session.capture("action", DESK, "off", "on", datetime(2026, 12, 3, 8, 2, tzinfo=UTC))
+    session.capture("action", LAMP, "off", "on", datetime(2026, 12, 3, 8, 3, tzinfo=UTC))
+
+    config = direct_native_automation(session)
+    assert [action["action"] for action in config["actions"]] == [
+        "switch.turn_on",
+        "light.turn_on",
+    ]
+    assert "choose" not in config["actions"][0]
+
+
 def test_repeat_presses_of_one_kind_share_one_device_trigger() -> None:
     """Duplicate identical triggers would each fire on every press — the
     demo may press the same button twice, the config compiles to one trigger."""

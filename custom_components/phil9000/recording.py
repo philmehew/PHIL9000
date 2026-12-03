@@ -44,6 +44,20 @@ _NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 # to_state wildcard: match any new state (entities whose state never repeats).
 ANY_CHANGE = "*"
 
+# Service verb pairs that undo each other on the same entity. A flat build
+# (no `choose`) runs EVERY action for EVERY trigger, so a demo that recorded
+# both halves of a toggle pair without recording which press each half
+# answers would emit turn_on then turn_off after either press — the last one
+# always wins and the target can never reach the first state. The compile
+# refuses that shape (see direct_native_automation); the pairs are a table so
+# the rule is one edit, and every verb state_to_action can emit is covered.
+OPPOSING_SERVICE_PAIRS = (
+    ("turn_on", "turn_off"),
+    ("open_cover", "close_cover"),
+    ("lock", "unlock"),
+    ("media_play", "media_pause"),
+)
+
 
 def mint_id() -> str:
     """One fresh automation id for a demonstrated proposal.
@@ -391,6 +405,67 @@ def _recorded_press_config(
     return None
 
 
+def _action_targets(action: dict[str, Any]) -> set[str]:
+    """Every entity id one compiled action targets.
+
+    ``action_to_script_call`` writes ``target: {entity_id: ...}``; the
+    shorthand spellings are read too, so an enriched or hand-built action
+    cannot slip past the conflict check by naming its target differently.
+    """
+    target = action.get("target")
+    entities: Any = target.get("entity_id") if isinstance(target, dict) else None
+    if entities is None:
+        entities = action.get("entity_id")
+    if entities is None and isinstance(action.get("data"), dict):
+        entities = action["data"].get("entity_id")
+    if isinstance(entities, str):
+        return {entities}
+    if isinstance(entities, list):
+        return {str(entity) for entity in entities}
+    return set()
+
+
+def _opposing_action_conflict(actions: list[Any]) -> str | None:
+    """The first same-entity opposing-service pair in a flat action list.
+
+    Returns a description for the refusal message, or None when no two
+    actions on one entity undo each other. Non-action entries (a ``choose``
+    block is conditional, never flat) carry no service and are skipped.
+    """
+    seen: dict[tuple[str, str], set[str]] = {}
+    for action in actions:
+        if not isinstance(action, dict):
+            continue
+        service = action.get("action") or action.get("service")
+        if not isinstance(service, str) or "." not in service:
+            continue
+        domain, _, verb = service.partition(".")
+        for entity_id in _action_targets(action):
+            verbs = seen.setdefault((domain, entity_id), set())
+            for first, second in OPPOSING_SERVICE_PAIRS:
+                if verb not in (first, second):
+                    continue
+                other = second if verb == first else first
+                if other in verbs:
+                    return f"{domain}.{verb} and {domain}.{other} on {entity_id}"
+            verbs.add(verb)
+    return None
+
+
+def flat_toggle_conflict(triggers: list[Any], actions: list[Any]) -> str | None:
+    """The opposing pair a multi-trigger flat build would replay, if any.
+
+    THE one rule: a single-trigger build replays its actions in order on
+    purpose (one press, several steps), so only several triggers make two
+    opposing services mutually exclusive. Shared by the deterministic build
+    (which refuses before staging) and the config validator (which refuses a
+    staged or refined draft at Create), so build and gate cannot drift.
+    """
+    if len(triggers) < 2:
+        return None
+    return _opposing_action_conflict(actions)
+
+
 def direct_native_automation(
     session: RecordingSession,
     *,
@@ -425,6 +500,15 @@ def direct_native_automation(
     with no config anywhere cannot be built natively — the id has no entity —
     so the build REFUSES it with a re-record message rather than emit the
     dead state trigger the automation would silently never run.
+
+    A flat build (more than one recorded trigger, at least one of which owns
+    no action) runs EVERY action for EVERY trigger. That is sound for "either
+    arrival → switch the desk on", but a demo that recorded both halves of a
+    toggle pair in two phases (both presses, then both target states) lands
+    there with ``turn_on`` and ``turn_off`` for one target: the last one
+    always wins, so one press's intended state is unreachable. That shape is
+    REFUSED with the re-record remedy — writing it would be the same kind of
+    silently-wrong automation the dead-trigger refusal exists to prevent.
     """
     triggers: list[dict[str, Any]] = []
     # One branch condition per recorded trigger position (paired demos only).
@@ -526,6 +610,13 @@ def direct_native_automation(
         raise ValueError(
             "no actions that can be replayed — record a controllable change "
             "(or describe one in the notes)"
+        )
+    if (conflict := flat_toggle_conflict(session.triggers, actions)) is not None:
+        raise ValueError(
+            f"this demonstration recorded both halves of a toggle pair but not "
+            f"which press each answers ({conflict}) — every press would run "
+            "both, so the last one always wins. Re-record it with each action "
+            "straight after the press it answers, or use Refine."
         )
     config: dict[str, Any] = {"triggers": triggers, "actions": actions}
     if len(session.triggers) == 1:

@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.20.2 — 2026-12-03
+
+### A two-phase toggle demo is refused, not written wrong
+
+Recording a paired demonstration in two phases — press on, press off, then
+arm action capture and toggle the target on and off — grouped both actions
+under the last press. The deterministic build fell back to running every
+action for every trigger, so either press flipped the target on and then
+straight off: the intended "on" state was unreachable, and the automation
+looked plausible on the review card.
+
+The build now refuses that shape on both ✨ Propose and direct Create, and the
+shared validator refuses it at Create too — so a draft staged before this fix,
+or one produced by Refine, cannot slip through either. The remedy is to
+re-record it with each action straight after the press it answers. A flat
+replay that does not undo itself ("either arrival → desk on") still compiles
+exactly as before.
+
 ## v0.20.1 — 2026-12-03
 
 ### Compatibility diet

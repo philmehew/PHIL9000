@@ -22,6 +22,7 @@ from typing import Any
 
 from .const import PLACEHOLDER_SERVICE, weekday_name
 from .presses import is_event_entity
+from .recording import flat_toggle_conflict
 from .subscriptions import ENTITY_ID_CORE, is_valid_entity_id
 
 # Canonical entity-id shape for embedded template scanning: the ONE core from
@@ -359,6 +360,14 @@ def validate_native_automation(
         report.errors.append(f"too many actions (> {_MAX_ACTIONS})")
     if "use_blueprint" in config:
         report.errors.append("blueprints are not supported — write the triggers/actions directly")
+    conflict = flat_toggle_conflict(triggers, actions)
+    if conflict is not None:
+        report.errors.append(
+            f"the automation would run both {conflict} after every trigger — a "
+            "flat multi-trigger build cannot tell the presses apart; use a "
+            "`choose` (or one trigger), or re-record with each action after the "
+            "press it answers"
+        )
     if report.errors:
         return report
 
