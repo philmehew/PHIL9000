@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.20.4 — 2026-12-05
+
+### Dismissed patterns get their own Learn section
+
+Dismissed patterns used to sit inside **Learned automations**, mixed in with
+the automations the nightly actually created. They now have a dedicated
+**Dismissed automations** section at the bottom of the Learn tab — the
+nightly's memory of what not to re-propose — with Reopen and Delete still on
+each card.
+
 ## v0.20.3 — 2026-12-03
 
 ### Refusal message wording

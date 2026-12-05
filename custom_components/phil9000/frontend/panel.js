@@ -339,6 +339,7 @@ class Phil9000Panel extends HTMLElement {
         <h2 class="section">Learned activities</h2><div id="body-learn-activities"><p class="empty">Loading…</p></div>
         <h2 class="section">Proposed automations</h2><div id="body-learn-proposed"><p class="empty">No automations proposed yet — press ✨ Propose on a learned activity above.</p></div>
         <h2 class="section">Learned automations</h2><div id="body-learn-created"><p class="empty">No learned automations yet — Create one from a proposed pattern.</p></div>
+        <h2 class="section">Dismissed automations</h2><div id="body-learn-dismissed"><p class="empty">No dismissed patterns — anything you dismiss lands here so the nightly never re-proposes it.</p></div>
       </div>
       <div id="tab-live" class="tab-page" hidden>
         <div class="section-head"><h2 class="section">Live activity</h2>
@@ -1539,6 +1540,7 @@ class Phil9000Panel extends HTMLElement {
     const bodyLearnActivities = this.shadow.querySelector("#body-learn-activities");
     const bodyLearnProposed = this.shadow.querySelector("#body-learn-proposed");
     const bodyLearnCreated = this.shadow.querySelector("#body-learn-created");
+    const bodyLearnDismissed = this.shadow.querySelector("#body-learn-dismissed");
     if (!this._behaviours) return;
     // A background refresh (live event, another command) must not wipe what
     // the user is typing: restore the rename box's typed text after the
@@ -1568,19 +1570,21 @@ class Phil9000Panel extends HTMLElement {
         ? nativeRecorded.map((r) => this._nativeCard(r)).join("") +
           legacyRec.map((b) => this._card(b)).join("")
         : `<p class="empty">No recorded automations yet — press ● Record trigger to teach one.</p>`;
-    // Learn's three sections mirror Record's three, for parity: a discovered
+    // Learn's sections mirror Record's three, for parity: a discovered
     // pattern (Learned activities) → a drafted proposal awaiting review
     // (Proposed automations) → a created automation (Learned automations). A
     // candidate's stage is decided by whether it has a draft yet: with none it
     // is something the nightly only noticed (or that ✨ Propose has not run on
     // yet), so it shows a notes box and the Propose buttons; with one it is a
-    // proposal awaiting Create. Dismissed patterns and legacy confirmed
-    // leftovers sit at the bottom alongside the created automations.
+    // proposal awaiting Create. Dismissed patterns get their own section at
+    // the bottom — the nightly's memory of what not to re-propose — while
+    // legacy confirmed leftovers stay beside the created automations.
     const learned = sorted.filter((b) => !b.id.startsWith("rec-"));
     const isDrafted = (b) => b.status === "candidate" && !!(b.preview && b.preview.length);
     const activities = learned.filter((b) => b.status === "candidate" && !isDrafted(b));
     const proposed = learned.filter(isDrafted);
-    const settled = learned.filter((b) => b.status !== "candidate");
+    const settled = learned.filter((b) => b.status === "confirmed");
+    const dismissed = learned.filter((b) => b.status === "dismissed");
     this._renderBehaviourList(
       bodyLearnActivities,
       activities,
@@ -1596,6 +1600,11 @@ class Phil9000Panel extends HTMLElement {
       settled,
       "No learned automations yet — Create one from a proposed pattern above.",
       nativeLearned.map((r) => this._nativeCard(r)).join(""),
+    );
+    this._renderBehaviourList(
+      bodyLearnDismissed,
+      dismissed,
+      "No dismissed patterns — anything you dismiss lands here so the nightly never re-proposes it.",
     );
     if (this._renaming) {
       const input =
