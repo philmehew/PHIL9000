@@ -344,6 +344,47 @@ async def test_native_event_press_ingests_from_state(hass: HomeAssistant) -> Non
     ]
 
 
+async def test_enum_event_type_ingests_as_plain_text(hass: HomeAssistant, tmp_path) -> None:
+    """HA hands enum values through as str subclasses: the backup integration's
+    ``event.*`` entity publishes ``CreateBackupState.IN_PROGRESS`` in its
+    ``event_type`` attribute. A StrEnum passes the ``isinstance(kind, str)``
+    guard, but PyYAML cannot represent a subclass instance — so ONE such ring
+    row made every later ring save fail, and the ring silently stopped
+    persisting for days (live box 2026-12-09: ``cannot represent an object
+    <CreateBackupState.IN_PROGRESS>``). The press ingest coerces to the base
+    type; the boundary is the store round-trip, asserted here.
+    """
+    from enum import StrEnum
+
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.phil9000.yaml_store import EventRingStore
+
+    class CreateBackupState(StrEnum):
+        IN_PROGRESS = "in_progress"
+
+    await setup_entry(hass, data={CONF_ENTITIES: ["event"]})
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.event_rows.clear()
+
+    hass.states.async_set(
+        "event.backup_automatic_backup",
+        dt_util.utcnow().isoformat(timespec="microseconds"),
+        {"event_type": CreateBackupState.IN_PROGRESS},
+    )
+    await hass.async_block_till_done()
+
+    assert [r["new_state"] for r in runtime.event_rows] == ["in_progress"]
+    assert type(runtime.event_rows[0]["new_state"]) is str  # not the StrEnum
+
+    # The boundary: a row the ring holds must persist, or every save after it
+    # fails (the store is the only thing the enum actually broke).
+    store = EventRingStore(tmp_path / "events_ring.yaml")
+    store.save(list(runtime.event_rows))
+    assert [r["new_state"] for r in store.load()] == ["in_progress"]
+
+
 async def test_restored_event_state_is_not_a_press(hass: HomeAssistant) -> None:
     """A startup restore re-writes an OLD firing timestamp — yesterday's
     button press must not re-enter the ring (or a demo) every restart."""

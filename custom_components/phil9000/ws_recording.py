@@ -164,6 +164,13 @@ def async_register(hass: HomeAssistant) -> None:
                 hass, entry, runtime, message=message
             )
         except analysis.AnalysisUnavailableError as err:
+            # A refusal is ordinary feedback (no agent configured, a
+            # demonstration that cannot be compiled), but it must leave a
+            # trace: the refusals raised BEFORE llm_pass — the compile gate
+            # and the preamble — write no analysis-log entry, so the panel
+            # banner was the only record, and a banner a refresh wiped made
+            # the whole attempt invisible.
+            _LOGGER.info("PHIL9000 recording proposal refused: %s", err)
             connection.send_error(msg["id"], websocket_api.ERR_NOT_SUPPORTED, str(err))
             return
         runtime.push_recording()

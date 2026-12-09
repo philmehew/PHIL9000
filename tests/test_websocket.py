@@ -798,6 +798,29 @@ async def test_record_flow_capture_prune_notes_and_persist(
     assert out["result"]["triggers"] == [] and out["result"]["mode"] is None
 
 
+async def test_record_propose_refusal_leaves_a_log_trace(
+    hass: HomeAssistant, hass_ws_client, caplog
+) -> None:
+    """A refused Propose must be logged, not just answered.
+
+    The refusals raised before ``llm_pass`` (the preamble, the compile gate,
+    the empty-session guards) write no analysis-log entry, so the panel banner
+    was the only record — and while ``_refresh()`` cleared that banner, a
+    refusal looked like "nothing happened, no logs". The handler now leaves a
+    trace whatever the panel does.
+    """
+    await setup_entry(hass)
+    client = await hass_ws_client(hass)
+    assert (await _send(client, 1, {"type": "phil9000/record_clear"}))["success"] is True
+
+    with caplog.at_level("INFO", logger="custom_components.phil9000.ws_recording"):
+        out = await _send(client, 2, {"type": "phil9000/record_propose"})
+
+    assert out["success"] is False
+    assert "at least one trigger" in out["error"]["message"]
+    assert any("recording proposal refused" in r.message for r in caplog.records), caplog.text
+
+
 async def test_record_clear_kind_empties_only_its_bucket(
     hass: HomeAssistant, hass_ws_client
 ) -> None:

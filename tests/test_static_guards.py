@@ -118,3 +118,56 @@ def test_event_ring_fixtures_never_hard_code_a_date() -> None:
         "never read through a now-window (pure persistence check), mark "
         f"the seeding statement with a '{LITERAL_OK}' comment and a reason."
     )
+
+
+# -- the panel's error banner --------------------------------------------------
+
+PANEL_JS = (
+    Path(__file__).resolve().parent.parent
+    / "custom_components"
+    / "phil9000"
+    / "frontend"
+    / "panel.js"
+)
+
+
+def _js_method_body(source: str, declaration: str) -> str:
+    """A JS method's braces-matched body; ``declaration`` must be unique."""
+    start = source.index(declaration)
+    open_brace = source.index("{", start)
+    depth = 0
+    for index in range(open_brace, len(source)):
+        if source[index] == "{":
+            depth += 1
+        elif source[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[open_brace : index + 1]
+    raise AssertionError(f"unbalanced braces after {declaration!r}")
+
+
+def test_panel_error_banner_ownership() -> None:
+    """Only an operation clears the panel's error banner, never a refresh.
+
+    Two halves of one rule. (a) ``_refresh()`` must not CLEAR
+    ``this._error``: it is awaited AFTER a failed command's catch
+    (``_recordPropose``, ``_authorLearned``, ``_send``), so a clear there
+    wiped the refusal before it rendered — the panel flashed its
+    "can take a minute" spinner and then showed nothing, with no error and
+    no log. (b) Each operation that fires such a command must clear the
+    banner when it starts, or a refusal from a previous attempt would linger
+    over a success.
+    """
+    source = PANEL_JS.read_text(encoding="utf-8")
+    refresh = _js_method_body(source, "async _refresh(")
+    assert "this._error = null" not in refresh, (
+        "panel.js _refresh() must not CLEAR this._error — it runs after a "
+        "failed command's catch, so clearing there wipes the refusal before "
+        "it renders. Operations clear their own error at their start instead. "
+        "(_refresh may still SET the error when its own fetch fails.)"
+    )
+    for declaration in ("_send(payload)", "async _recordPropose(", "async _authorLearned("):
+        assert "this._error = null" in _js_method_body(source, declaration), (
+            f"panel.js {declaration} must clear this._error when it starts — "
+            "the operation owns the banner; _refresh() must not clear it."
+        )

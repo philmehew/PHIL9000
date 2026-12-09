@@ -79,8 +79,11 @@ def _event_handler(
             return
         observation = Observation(
             entity_id=entity_id,
-            new_state=new_state.state,
-            old_state=old_state.state if old_state else None,
+            # HA can hand a str subclass (a StrEnum) as a state too; coerce at
+            # the ingest boundary so the same RepresenterError that broke the
+            # ring (see _ingest_press) can never reach a store from here.
+            new_state=str(new_state.state),
+            old_state=str(old_state.state) if old_state else None,
             timestamp=new_state.last_changed,
         )
         observed = runtime.subscriptions.matches(entity_id, runtime.is_noise)
@@ -115,6 +118,15 @@ def _ingest_press(
     capture so Create can emit what the UI would, instead of a state trigger
     aimed at the synthesized name (presses.device_trigger_config).
     """
+    # An ``event_type`` comes straight off HA and can be a StrEnum member (the
+    # backup integration's ``event.*`` entity publishes
+    # ``CreateBackupState.IN_PROGRESS``). A StrEnum IS a str subclass, so it
+    # passes every isinstance(str) guard — but PyYAML cannot represent a
+    # subclass instance, so ONE such ring row made every later ring save fail
+    # with RepresenterError and the ring silently stopped persisting (live box,
+    # 2026-12-09). Coerce at the press ingest, the one boundary these values
+    # cross: ring row, capture and feed all read it from here.
+    event_name = str(event_name)
     observation = Observation(
         entity_id=entity_id,
         new_state=event_name,

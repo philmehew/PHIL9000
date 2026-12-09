@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.20.5 — 2026-12-09
+
+### A refused Propose is visible, logged, and enums stay out of the stores
+
+A refused Propose used to look like nothing happening. A refusal raised
+before the model pass — the demonstration compile gate, the AI preamble —
+writes no analysis-log entry, and the panel then discarded the message:
+`_refresh()` cleared its error banner on success, and the recording and
+learned flows call it *after* their `catch` had just set the banner. The
+symptom was a "can take a minute" spinner flash, then nothing at all: no
+error, no log, no explanation.
+
+- **The panel shows the refusal.** Clearing the banner is an operation's
+  job, done at its start; `_refresh()` never touches it. Every Propose,
+  Create, Confirm, Dismiss or Delete that used to fail silently now says
+  why it was refused.
+- **A refusal is logged.** `PHIL9000 … refused: …` lands in the Home
+  Assistant log even when the panel banner is missed, so "nothing
+  happened, no logs" cannot recur.
+- **Enum state values no longer break the stores.** Home Assistant hands
+  state and `event_type` values through as `str` subclasses; the backup
+  integration's `event.*` entity publishes
+  `CreateBackupState.IN_PROGRESS`. PyYAML cannot represent a subclass
+  instance, so one such row made every later events-ring save fail with
+  `RepresenterError` — the button-press ring had silently stopped
+  persisting. Values are now coerced to plain text at the two ingest
+  boundaries (press ingest and state-change ingest).
+
+The compile refusal itself is unchanged: a demonstration must record each
+action straight after the press it answers, or the built automation would
+run both halves for either press.
+
 ## v0.20.4 — 2026-12-05
 
 ### Dismissed patterns get their own Learn section

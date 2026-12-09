@@ -268,6 +268,10 @@ class Phil9000Panel extends HTMLElement {
     this._behaviours = null;
     this._nativeAutomations = null;
     this._meta = { path: "", observed_entities: [] };
+    // The banner error. Rule: an OPERATION clears it when it starts; a data
+    // refresh never does. _refresh() runs after a failed command, so clearing
+    // there wiped the message before it rendered and every refusal looked like
+    // "nothing happened" (the flash-and-nothing bug).
     this._error = null;
     this._busy = false;
     this._llmAvailable = false; // authoring switch, from the behaviours payload
@@ -1234,6 +1238,7 @@ class Phil9000Panel extends HTMLElement {
   }
 
   async _setDomains() {
+    this._error = null; // an operation clears the stale banner
     const domains = [...this.shadow.querySelectorAll("input[data-act='set-domain']:checked")].map(
       (box) => box.dataset.domain,
     );
@@ -1281,6 +1286,7 @@ class Phil9000Panel extends HTMLElement {
   }
 
   async _setObserved(entityId, observed) {
+    this._error = null; // an operation clears the stale banner
     try {
       await this._hass.connection.sendMessagePromise({
         type: "phil9000/set_observed",
@@ -1347,7 +1353,9 @@ class Phil9000Panel extends HTMLElement {
       // shortcuts (state + entry points), joined server-side.
       this._nativeAutomations = result.native_automations || [];
       this._meta = { path: result.path, observed_entities: result.observed_entities };
-      this._error = null;
+      // Deliberately NOT clearing the banner here: a refresh is not an
+      // operation. _recordPropose/_authorLearned/_send call this AFTER their
+      // catch set the banner, so clearing here swallowed every refusal.
     } catch (err) {
       this._error = err.message || String(err);
     }
@@ -1355,6 +1363,8 @@ class Phil9000Panel extends HTMLElement {
   }
 
   _send(payload) {
+    // An operation clears the stale banner up front (see the _error rule).
+    this._error = null;
     this._busy = true;
     this._render();
     return this._hass.connection

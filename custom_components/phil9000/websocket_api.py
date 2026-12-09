@@ -156,6 +156,10 @@ def _send_native_gate_error(connection: ActiveConnection, msg_id: int, err: Exce
         ERR_NOT_SUPPORTED,
     )
 
+    # A gate refusal leaves no other trace (no analysis-log entry, no Home
+    # Assistant error), so log it here — otherwise a silenced panel would be
+    # the only record that it was refused at all.
+    _LOGGER.info("PHIL9000 refusal: %s", err)
     if isinstance(err, LearnedCreateError):
         connection.send_error(msg_id, ERR_NOT_SUPPORTED, str(err))
     else:
