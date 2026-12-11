@@ -56,14 +56,24 @@ from .const import (
 from .errors import AnalysisUnavailableError
 from .history import HistoryProvider, _expand_specs, async_collect_history
 from .models import Behaviour, BehaviourStatus
-from .prompts import build_native_enrichment_prompt, build_native_refine_prompt
+from .prompts import (
+    build_native_enrichment_prompt,
+    build_native_refine_prompt,
+    build_pairing_prompt,
+)
 from .proposal import (
     containment_errors,
     merge_enrichment,
     parse_enrichment,
     pattern_evidence_from_recording_demo,
 )
-from .recording import RecordingSession, direct_native_automation, mint_id
+from .recording import (
+    AmbiguousDemonstrationError,
+    RecordingSession,
+    assemble_paired_automation,
+    direct_native_automation,
+    mint_id,
+)
 from .support import AGING_DISMISS_RUNS
 from .support import audit as run_support_audit
 from .support import created_feedback as run_created_feedback
@@ -667,6 +677,92 @@ async def async_run_recording_pass(
         return staged
 
 
+async def _pair_ambiguous_demonstration(
+    hass: HomeAssistant,
+    runtime: Phil9000Runtime,
+    call: AgentCall,
+    agent_id: str | None,
+    ambiguity: AmbiguousDemonstrationError,
+    *,
+    session: RecordingSession,
+    allowed: set[str],
+) -> dict[str, Any]:
+    """One narrow model turn: group recorded actions under recorded presses.
+
+    No YAML and no triggers: the reply is ``{"pairing": {"p1": [0], ...}}``
+    and :func:`assemble_paired_automation` proves it is a permutation of the
+    demonstration before the ``choose`` is built. An unusable pairing gets
+    one repair retry; after that the original refusal stands (the re-record
+    remedy), so the step-down can never be worse than refusing.
+    """
+    prompt = build_pairing_prompt(session, ambiguity)
+    _log_sending(
+        runtime,
+        prompt,
+        agent_id,
+        what="demonstration",
+        note="the model is pairing each recorded action with the press it answers",
+    )
+    reply = await _call_agent_with_json_repair(runtime, hass, agent_id, prompt, call)
+    detail = ""
+    for attempt in (0, 1):
+        payload = extract_reply_json(reply)
+        pairing = payload.get("pairing") if isinstance(payload, dict) else None
+        errors: list[str] = []
+        config: dict[str, Any] | None = None
+        if not isinstance(payload, dict):
+            errors.append("the reply was not JSON")
+        elif "pairing" not in payload:
+            errors.append('the reply carried no "pairing" object')
+        else:
+            try:
+                config = assemble_paired_automation(ambiguity, pairing)
+            except ValueError as err:
+                errors.append(str(err))
+        if config is not None:
+            report = validate_native_automation(
+                config,
+                allowed_entities=allowed,
+                service_exists=ha_service_exists(hass),
+            )
+            for warning in report.warnings:
+                log_run(runtime, "info", f"Recording proposal: {warning}")
+            errors.extend(report.errors[:3])
+            if not errors:
+                errors.extend(await _ha_item_refusal(hass, config))
+            if not errors:
+                log_run(
+                    runtime,
+                    "info",
+                    "PHIL9000 recording proposal: the demonstration was ambiguous — the "
+                    "model paired each recorded action with the press it answers",
+                )
+                return config
+        detail = "; ".join(errors[:3])
+        if attempt == 1:
+            break
+        log_run(
+            runtime,
+            "info",
+            f"The recorded-action pairing was refused: {detail} — asking again (one retry)",
+        )
+        reply = await _ask_agent(
+            call,
+            hass,
+            agent_id,
+            _repair_prompt(
+                prompt=prompt,
+                failure=f"your pairing was refused: {detail}",
+                retry=(
+                    'Return ONLY {"pairing": {...}} assigning every recorded action '
+                    "index exactly once to the press it answers."
+                ),
+                previous=reply,
+            ),
+        )
+    raise AnalysisUnavailableError(f"{ambiguity} (the model's pairing was refused: {detail})")
+
+
 async def _propose_enriched_skeleton(
     hass: HomeAssistant,
     runtime: Phil9000Runtime,
@@ -679,26 +775,50 @@ async def _propose_enriched_skeleton(
     """Deterministic skeleton first; the LLM only enriches it from the notes.
 
     The skeleton is the demonstration copied — device-trigger configs and
-    all (v0.20.0: compiled, never authored). The model's JSON add-on is
-    folded in, proven against the skeleton by ``containment_errors`` and put
-    through both validators; a refused enrichment gets one repair retry,
-    then the plain skeleton stages with a warning — enhancement is a
-    garnish and must not sink a valid demonstration.
+    all (v0.20.0: compiled, never authored). When the compile refuses because
+    the demonstration recorded both halves of a toggle pair without saying
+    which press answers which, the pass steps down ONCE: the model is asked
+    to group the recorded actions under the recorded presses
+    (:func:`build_pairing_prompt`), the answer is proven against the compile
+    (:func:`assemble_paired_automation`) and PHIL9000 still writes the
+    ``choose``. Determinism stays the primary author; ambiguity is the only
+    refusal that steps down.
+
+    The model's JSON add-on is folded in, proven against the skeleton by
+    ``containment_errors`` and put through both validators; a refused
+    enrichment gets one repair retry, then the plain skeleton stages with a
+    warning — enhancement is a garnish and must not sink a valid
+    demonstration.
     """
-    try:
-        skeleton = direct_native_automation(
-            session, press_triggers=runtime.press_triggers, require_actions=False
-        )
-    except ValueError as err:
-        raise AnalysisUnavailableError(str(err)) from err
-    prompt = build_native_enrichment_prompt(session, skeleton, allowed_entities=allowed)
     seen = session.changes
+    pairing_note = ""
     async with llm_pass(
         hass,
         runtime,
         error_prefix="Recording proposal failed",
         started="Recording proposal started (compiled build + notes enrichment)",
     ) as run:
+        try:
+            skeleton = direct_native_automation(
+                session, press_triggers=runtime.press_triggers, require_actions=False
+            )
+        except AmbiguousDemonstrationError as ambiguity:
+            skeleton = await _pair_ambiguous_demonstration(
+                hass,
+                runtime,
+                call,
+                agent_id,
+                ambiguity,
+                session=session,
+                allowed=allowed,
+            )
+            pairing_note = (
+                "this demonstration was ambiguous — the model paired each recorded "
+                "action with the press it answers; check the branches before Create"
+            )
+        except ValueError as err:
+            raise AnalysisUnavailableError(str(err)) from err
+        prompt = build_native_enrichment_prompt(session, skeleton, allowed_entities=allowed)
         _log_sending(
             runtime,
             prompt,
@@ -796,6 +916,8 @@ async def _propose_enriched_skeleton(
         )
         if note:
             staged["note"] = note
+        elif pairing_note:
+            staged["note"] = pairing_note
         await _stage_under_command_lock(hass, runtime, session, seen, staged, proposal_id)
         for line in summary[:PREVIEW_LINES]:
             log_run(runtime, "info", f"Staged: {line}")

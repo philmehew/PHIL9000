@@ -80,6 +80,12 @@ Never unify the two shapes.
   LLM's writing surface is the JSON add-on `proposal.parse_enrichment` accepts and
   `proposal.containment_errors` proves — conditions and extra actions, triggers immutable.
   Refine is the only escape hatch.
+- One documented exception (v0.20.6): when the deterministic compile cannot finish because a
+  demo recorded a toggle pair in two phases (`AmbiguousDemonstrationError`), the LLM may
+  *assign* recorded actions to recorded press positions (`{"pairing": {"p1": [0], ...}}`).
+  `recording.assemble_paired_automation` proves it is a permutation of the demonstration and
+  PHIL9000 writes the `choose` from its own triggers, conditions and actions. Determinism stays
+  the primary author; the model still never authors a trigger.
 - HA's own validator (`async_validate_device_automation_config`, reached through
   `async_validate_config_item`) is the single device-existence gate; do not duplicate that
   rule at the writer level.

@@ -1615,6 +1615,135 @@ async def _demo_handoff_session(hass: HomeAssistant, runtime, light: bool = Fals
         runtime.recording.capture("action", "light.kitchen", "off", "on", at)
 
 
+async def test_recording_proposal_steps_down_to_the_model_pairing(
+    hass: HomeAssistant,
+) -> None:
+    """An ambiguous toggle demo is paired by the model, then built by PHIL9000.
+
+    The deterministic compile stays the primary author: it refuses the
+    two-phase shape, the model is asked only *which recorded action answers
+    which recorded press*, and the compiler still writes the `choose` from
+    its own triggers, conditions and action entries.
+    """
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+    capture_calls(hass, "input_boolean", "turn_on")
+    capture_calls(hass, "input_boolean", "turn_off")
+    at = datetime(2026, 12, 9, 17, 23, 21, tzinfo=UTC)
+    runtime.recording.set_mode("trigger")
+    runtime.recording.capture("trigger", "event.beehive_button_action", "", "on", at)
+    runtime.recording.capture(
+        "trigger", "event.beehive_button_action", "on", "off", at + timedelta(seconds=1)
+    )
+    runtime.recording.set_mode("action")
+    runtime.recording.capture(
+        "action",
+        "input_boolean.beehive_occupied",
+        "off",
+        "on",
+        at + timedelta(seconds=35),
+    )
+    runtime.recording.capture(
+        "action",
+        "input_boolean.beehive_occupied",
+        "on",
+        "off",
+        at + timedelta(seconds=37),
+    )
+    runtime.recording.notes = "when button on occupied on, when button off occupied off"
+
+    agent = _ScriptedAgent(['{"pairing": {"p1": [0], "p2": [1]}}', ENRICH_REPLY])
+    proposal = await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
+    await hass.async_block_till_done()
+
+    branches = proposal["config"]["actions"][0]["choose"]
+    assert [branch["sequence"][0]["action"] for branch in branches] == [
+        "input_boolean.turn_on",
+        "input_boolean.turn_off",
+    ]
+    # The pairing is loud: the card says the model grouped it.
+    assert "ambiguous" in proposal["note"]
+    # The prompt asked the narrow question, with the notes as the clue.
+    assert '"pairing"' in agent.calls[0][1]
+    assert "occupied on" in agent.calls[0][1]
+    messages = [e["message"] for e in runtime.analysis_log]
+    assert any("the model paired each recorded action" in m for m in messages)
+
+
+async def test_recording_proposal_pairing_refusal_falls_back_to_the_refusal(
+    hass: HomeAssistant,
+) -> None:
+    """An unusable pairing never stages anything: today's refusal stands."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+    capture_calls(hass, "input_boolean", "turn_on")
+    capture_calls(hass, "input_boolean", "turn_off")
+    at = datetime(2026, 12, 9, 17, 23, 21, tzinfo=UTC)
+    runtime.recording.set_mode("trigger")
+    runtime.recording.capture("trigger", "event.beehive_button_action", "", "on", at)
+    runtime.recording.capture(
+        "trigger", "event.beehive_button_action", "on", "off", at + timedelta(seconds=1)
+    )
+    runtime.recording.set_mode("action")
+    runtime.recording.capture(
+        "action",
+        "input_boolean.beehive_occupied",
+        "off",
+        "on",
+        at + timedelta(seconds=35),
+    )
+    runtime.recording.capture(
+        "action",
+        "input_boolean.beehive_occupied",
+        "on",
+        "off",
+        at + timedelta(seconds=37),
+    )
+
+    # Both actions assigned to the same press: dropped from the other.
+    agent = _ScriptedAgent(['{"pairing": {"p1": [0, 1], "p2": []}}'])
+    with pytest.raises(AnalysisUnavailableError, match="both halves of a toggle pair"):
+        await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
+    assert runtime.recording.proposal is None
+
+
+async def test_recording_proposal_hard_refusal_never_calls_the_agent(
+    hass: HomeAssistant,
+) -> None:
+    """An impossible demo (press predates device-trigger capture) is not paired."""
+    entry = await setup_entry(hass)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    runtime.recording.clear()
+    at = datetime(2026, 12, 9, 17, 23, 21, tzinfo=UTC)
+    runtime.recording.set_mode("trigger")
+    runtime.recording.capture("trigger", "event.beehive_button_action", "", "on", at)
+    runtime.recording.set_mode("action")
+    runtime.recording.capture(
+        "action", "input_boolean.beehive_occupied", "off", "on", at + timedelta(seconds=1)
+    )
+    # A live press watch knows this button (another kind), but no config
+    # exists for this press: it predates device-trigger capture and cannot
+    # be built as a device trigger.
+    runtime.press_triggers = {
+        ("event.beehive_button_action", "off"): {
+            "platform": "device",
+            "domain": "mqtt",
+            "device_id": "beehive",
+            "type": "action",
+            "subtype": "off",
+        }
+    }
+    try:
+        agent = _ScriptedAgent(['{"pairing": {"p1": [0]}}'])
+        with pytest.raises(AnalysisUnavailableError, match="predates device-trigger capture"):
+            await async_run_recording_pass(hass, entry, runtime, agent_call=agent)
+        assert agent.calls == []
+    finally:
+        runtime.press_triggers = {}
+
+
 async def test_recording_proposal_notes_only_demo_lands_the_model_action(
     hass: HomeAssistant,
 ) -> None:

@@ -15,7 +15,12 @@ from typing import Any
 
 import yaml
 
-from .recording import RecordedItem, RecordingSession, state_to_action
+from .recording import (
+    AmbiguousDemonstrationError,
+    RecordedItem,
+    RecordingSession,
+    state_to_action,
+)
 from .yaml_store import dump_yaml_string
 
 # -- prompt building ---------------------------------------------------------
@@ -139,6 +144,74 @@ def build_native_refine_prompt(
         message=message.strip(),
         allowed="\n".join(f"- {e}" for e in sorted(allowed_entities)) or "(none)",
     )
+
+
+PAIRING_PROMPT_TEMPLATE = """You are a smart-home automation assistant. The user \
+demonstrated a rule by recording presses and the changes they want, but the \
+recording does not say which change belongs to which press. Your ONLY job is to \
+assign each recorded action to the press it answers.
+
+The recorded presses, in capture order:
+{triggers}
+
+The recorded actions, in capture order:
+{actions}
+
+The user's notes about what they meant:
+{notes}
+
+Reply with ONLY this JSON object and nothing else:
+{{"pairing": {{"p1": [<action indices>], "p2": [<action indices>]}}}}
+
+Rules:
+- Name EVERY recorded press exactly once, as p1, p2, ... in capture order.
+- Put each action index into exactly one press's list; the lists together must \
+contain every index from 0 to {last_index} exactly once.
+- Every press needs at least one action.
+- The notes are the strongest clue: "when the button on, occupied on" means the \
+on press owns the action that turns it on.
+- Assign only what was recorded — add no presses and no actions of your own.
+"""
+
+
+def build_pairing_prompt(
+    session: RecordingSession,
+    ambiguity: AmbiguousDemonstrationError,
+) -> str:
+    """The step-down question: which recorded action answers which press.
+
+    The model sees no trigger to author and no YAML to write — only the
+    presses and actions that were actually recorded, plus the notes. Its
+    reply is the small ``{"pairing": {"p1": [0], ...}}`` object that
+    :func:`recording.assemble_paired_automation` proves is a permutation of
+    the demonstration.
+    """
+    trigger_lines: list[str] = []
+    for position, (trigger_id, item) in enumerate(
+        zip(ambiguity.positions, session.triggers, strict=True), start=1
+    ):
+        trigger_lines.append(
+            f"- p{position} (trigger id {trigger_id}): {_format_items([item]).strip()}"
+        )
+    action_lines: list[str] = []
+    action_index = 0
+    for item in session.actions:
+        action = state_to_action(item.entity_id, item.to_state)
+        if action is None:
+            continue
+        data_part = f", data: {dict(action.data)}" if action.data else ""
+        action_lines.append(
+            f"- index {action_index}: {_format_items([item]).strip()} → does: "
+            f"{action.domain}.{action.service} on {action.entity_id}{data_part}"
+        )
+        action_index += 1
+    parts = {
+        "triggers": "\n".join(trigger_lines) or "(nothing recorded)",
+        "actions": "\n".join(action_lines) or "(nothing replayable)",
+        "notes": session.notes.strip() or "(none)",
+        "last_index": max(action_index - 1, 0),
+    }
+    return PAIRING_PROMPT_TEMPLATE.format(**parts)
 
 
 def build_native_enrichment_prompt(

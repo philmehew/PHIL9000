@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -517,6 +517,9 @@ def test_direct_native_build_single_event_press_bare_trigger() -> None:
     guard = config["conditions"][0]["value_template"]
     assert "trigger.to_state.attributes.event_type" in guard
     assert '== "on"' in guard
+    # The template must CLOSE: a single `}` is a TemplateSyntaxError HA
+    # refuses at Create (the paired-event build was silently one brace short).
+    assert guard.endswith('" }}')
 
 
 def test_direct_native_build_pairs_an_event_button_demo() -> None:
@@ -1100,3 +1103,223 @@ def test_recorded_item_roundtrips_trigger_config() -> None:
     broken = item.to_dict()
     broken["trigger_config"] = "device"
     assert RecordedItem.from_dict(broken).trigger_config is None
+
+
+# -- ambiguous toggle demos step down to a model-resolved pairing -------------
+
+
+def _two_phase_toggle_session() -> RecordingSession:
+    """The live shape: press on, press off, then both target states later.
+
+    Both actions fall after both presses, so the flat build would run
+    ``turn_on`` then ``turn_off`` after either press. This is the
+    demonstration the step-down exists for.
+    """
+    session = RecordingSession()
+    session.set_mode("trigger")
+    session.capture(
+        "trigger",
+        "event.beehive_button_action",
+        "",
+        "on",
+        datetime(2026, 12, 9, 17, 23, 21, tzinfo=UTC),
+        trigger_config=_device_trigger("on"),
+    )
+    session.capture(
+        "trigger",
+        "event.beehive_button_action",
+        "on",
+        "off",
+        datetime(2026, 12, 9, 17, 23, 22, tzinfo=UTC),
+        trigger_config=_device_trigger("off"),
+    )
+    session.set_mode("action")
+    session.capture(
+        "action",
+        "input_boolean.beehive_occupied",
+        "off",
+        "on",
+        datetime(2026, 12, 9, 17, 23, 56, tzinfo=UTC),
+    )
+    session.capture(
+        "action",
+        "input_boolean.beehive_occupied",
+        "on",
+        "off",
+        datetime(2026, 12, 9, 17, 23, 58, tzinfo=UTC),
+    )
+    return session
+
+
+def test_ambiguous_toggle_demo_raises_the_stepdown_error() -> None:
+    """The refusal is a typed outcome carrying the compile's own parts."""
+    from custom_components.phil9000.recording import (
+        AmbiguousDemonstrationError,
+        direct_native_automation,
+    )
+
+    with pytest.raises(AmbiguousDemonstrationError) as caught:
+        direct_native_automation(_two_phase_toggle_session())
+    ambiguity = caught.value
+    # Still a ValueError: every caller that has not learned the fallback
+    # keeps treating it as the refusal it was.
+    assert isinstance(ambiguity, ValueError)
+    assert "both halves of a toggle pair" in str(ambiguity)
+    # The compiled trigger block, verbatim, ids included.
+    assert [trigger["id"] for trigger in ambiguity.triggers] == ["d1", "d2"]
+    assert ambiguity.positions == ["d1", "d2"]
+    assert len(ambiguity.branch_conditions) == 2
+    # Every replayable action, in recorded order, is what the model indexes.
+    assert [action["action"] for action in ambiguity.actions] == [
+        "input_boolean.turn_on",
+        "input_boolean.turn_off",
+    ]
+
+
+def test_assemble_paired_automation_builds_the_choose() -> None:
+    """The model's grouping becomes a choose — triggers still the compile's."""
+    from custom_components.phil9000.recording import (
+        AmbiguousDemonstrationError,
+        assemble_paired_automation,
+        direct_native_automation,
+    )
+
+    session = _two_phase_toggle_session()
+    with pytest.raises(AmbiguousDemonstrationError) as caught:
+        direct_native_automation(session)
+    ambiguity = caught.value
+
+    config = assemble_paired_automation(ambiguity, {"p1": [0], "p2": [1]})
+    assert config["mode"] == "single"
+    assert config["triggers"] == ambiguity.triggers
+    branches = config["actions"][0]["choose"]
+    assert len(branches) == 2
+    assert branches[0]["conditions"] == ambiguity.branch_conditions[0]
+    assert branches[0]["sequence"] == [ambiguity.actions[0]]
+    assert branches[1]["sequence"] == [ambiguity.actions[1]]
+
+
+def test_assemble_paired_automation_refuses_anything_but_a_permutation() -> None:
+    """One refusal per containment rule; nothing half-assembled escapes."""
+    from custom_components.phil9000.recording import (
+        AmbiguousDemonstrationError,
+        assemble_paired_automation,
+        direct_native_automation,
+    )
+
+    with pytest.raises(AmbiguousDemonstrationError) as caught:
+        direct_native_automation(_two_phase_toggle_session())
+    ambiguity = caught.value
+
+    refusals = [
+        ({"p1": [0], "p2": [0]}, "exactly one press"),  # duplicated
+        ({"p1": [0]}, "exactly the recorded presses"),  # dropped press
+        ({"p1": [0], "p2": [1], "p3": []}, "exactly the recorded presses"),
+        ({"p1": [0], "p2": []}, "at least one recorded action"),
+        ({"p1": [0], "p2": [2]}, "only 0..1 were recorded"),
+        ({"p1": [0], "p2": ["1"]}, "action indices must be integers"),
+        ({"p1": [0], "p2": [True]}, "action indices must be integers"),
+        (["0", "1"], "not a JSON object"),
+        ({}, "exactly the recorded presses"),
+    ]
+    for pairing, message in refusals:
+        with pytest.raises(ValueError, match=message):
+            assemble_paired_automation(ambiguity, pairing)
+
+
+def test_assemble_paired_automation_covers_an_event_entity_demo() -> None:
+    """Event presses share ONE trigger; the branch conditions still differ."""
+    from custom_components.phil9000.recording import (
+        AmbiguousDemonstrationError,
+        assemble_paired_automation,
+        direct_native_automation,
+    )
+
+    session = RecordingSession()
+    session.set_mode("trigger")
+    session.capture(
+        "trigger",
+        "event.beehive_button_action",
+        "",
+        "on",
+        datetime(2026, 12, 9, 17, 23, 21, tzinfo=UTC),
+    )
+    session.capture(
+        "trigger",
+        "event.beehive_button_action",
+        "on",
+        "off",
+        datetime(2026, 12, 9, 17, 23, 22, tzinfo=UTC),
+    )
+    session.set_mode("action")
+    session.capture(
+        "action",
+        "input_boolean.beehive_occupied",
+        "off",
+        "on",
+        datetime(2026, 12, 9, 17, 23, 56, tzinfo=UTC),
+    )
+    session.capture(
+        "action",
+        "input_boolean.beehive_occupied",
+        "on",
+        "off",
+        datetime(2026, 12, 9, 17, 23, 58, tzinfo=UTC),
+    )
+
+    with pytest.raises(AmbiguousDemonstrationError) as caught:
+        direct_native_automation(session)
+    ambiguity = caught.value
+    assert len(ambiguity.triggers) == 1  # one shared event trigger
+    assert len(ambiguity.branch_conditions) == 2
+    assert ambiguity.branch_conditions[0] != ambiguity.branch_conditions[1]
+
+    config = assemble_paired_automation(ambiguity, {"p1": [0], "p2": [1]})
+    assert len(config["triggers"]) == 1
+    branches = config["actions"][0]["choose"]
+    assert '== "on"' in branches[0]["conditions"][0]["value_template"]
+    assert '== "off"' in branches[1]["conditions"][0]["value_template"]
+    assert branches[0]["sequence"][0]["action"] == "input_boolean.turn_on"
+
+
+def test_assemble_paired_automation_keeps_each_branch_in_recorded_order() -> None:
+    """Two presses, three actions: one branch owns two, in recorded order."""
+    from custom_components.phil9000.recording import (
+        AmbiguousDemonstrationError,
+        assemble_paired_automation,
+        direct_native_automation,
+    )
+
+    session = RecordingSession()
+    session.set_mode("trigger")
+    at = datetime(2026, 12, 9, 17, 23, 0, tzinfo=UTC)
+    session.capture("trigger", "media_player.tv", "playing", "paused", at)
+    session.capture("trigger", "media_player.tv", "paused", "playing", at + timedelta(seconds=1))
+    session.set_mode("action")
+    session.capture("action", "light.big", "off", "on", at + timedelta(seconds=10))
+    session.capture("action", "light.big", "on", "off", at + timedelta(seconds=11))
+    session.capture("action", "switch.desk", "off", "on", at + timedelta(seconds=12))
+
+    with pytest.raises(AmbiguousDemonstrationError) as caught:
+        direct_native_automation(session)
+    ambiguity = caught.value
+    assert len(ambiguity.actions) == 3
+
+    config = assemble_paired_automation(ambiguity, {"p1": [0, 2], "p2": [1]})
+    branches = config["actions"][0]["choose"]
+    assert [entry["action"] for entry in branches[0]["sequence"]] == [
+        "light.turn_on",
+        "switch.turn_on",
+    ]
+    assert [entry["action"] for entry in branches[1]["sequence"]] == ["light.turn_off"]
+
+    # Three presses over three distinct triggers partition exactly once each.
+    session.capture(
+        "trigger", "binary_sensor.office_motion", "off", "on", at + timedelta(seconds=2)
+    )
+    with pytest.raises(AmbiguousDemonstrationError) as caught:
+        direct_native_automation(session)
+    ambiguity = caught.value
+    assert len(ambiguity.actions) == 3
+    config = assemble_paired_automation(ambiguity, {"p1": [0], "p2": [1], "p3": [2]})
+    assert [len(branch["sequence"]) for branch in config["actions"][0]["choose"]] == [1, 1, 1]

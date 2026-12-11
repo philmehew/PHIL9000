@@ -1,5 +1,41 @@
 # Changelog
 
+## v0.20.6 — 2026-12-11
+
+### An ambiguous demonstration steps down to the model — deterministically first
+
+A recorded demo that pressed both halves of a toggle and *then* made both
+changes ("press on, press off, then occupied on, occupied off") cannot be
+compiled: every action falls after every press, so the flat build would run
+`turn_on` then `turn_off` on either press and the last one always wins.
+v0.20.5 made that refusal visible and logged; it still left only "re-record
+it".
+
+Now the recorded path steps down — but only over ambiguity:
+
+- The compile raises `AmbiguousDemonstrationError` (still a `ValueError`)
+  carrying its own compiled triggers, branch conditions and ordered actions.
+- `passes._pair_ambiguous_demonstration` asks the model ONE question:
+  `{"pairing": {"p1": [0], "p2": [1]}}` — which recorded action answers which
+  recorded press position. No YAML, no triggers.
+- `recording.assemble_paired_automation` proves the answer is a permutation of
+  the demonstration (every action exactly once, no empty branch, no invented
+  press, every branch condition distinct) and PHIL9000 writes the `choose`
+  from its own parts. Then the usual enrichment, whitelist, service and HA
+  validators run unchanged.
+- The staged proposal carries a `note` — *"this demonstration was ambiguous —
+  the model paired each recorded action with the press it answers; check the
+  branches before Create"* — and the pairing is logged.
+
+Hard refusals stay hard: "press predates device-trigger capture", a demo with
+no triggers, the no-AI household and the direct (no-LLM) Create never reach
+the model. If the model is unavailable or its pairing fails containment, the
+original refusal is returned, so the worst case is exactly v0.20.5.
+
+Also fixed: the `event_type` branch condition built for a paired button-press
+demo was one `}` short, so the compiled template was invalid Jinja and HA
+refused it at Create. A regression test now asserts the template closes.
+
 ## v0.20.5 — 2026-12-09
 
 ### A refused Propose is visible, logged, and enums stay out of the stores

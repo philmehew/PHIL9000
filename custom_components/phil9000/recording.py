@@ -370,7 +370,8 @@ def _event_type_condition(press_kind: str) -> list[dict[str, Any]]:
             "value_template": (
                 "{{ trigger.to_state is not none and"
                 " trigger.to_state.attributes.event_type"
-                f" == {jinja_str(press_kind)} }}"
+                f" == {jinja_str(press_kind)}"
+                " }}"
             ),
         }
     ]
@@ -472,6 +473,119 @@ def flat_toggle_conflict(triggers: list[Any], actions: list[Any]) -> str | None:
     return _opposing_action_conflict(actions)
 
 
+class AmbiguousDemonstrationError(ValueError):
+    """The compile cannot tell which recorded action answers which press.
+
+    Raised where the demonstration is real and replayable but a flat
+    multi-trigger build would run opposing services after every press (the
+    ``flat_toggle_conflict`` shape). The recorded path steps down to the
+    model with one narrow question — *which action answers which press* —
+    and :func:`assemble_paired_automation` builds the ``choose`` from the
+    compiler's own parts. The model never writes YAML and never writes a
+    trigger.
+
+    Subclasses ``ValueError`` so a handler that has not learned the fallback
+    still treats an uncaught instance as a refusal.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        triggers: list[dict[str, Any]],
+        branch_conditions: list[list[dict[str, Any]]],
+        actions: list[dict[str, Any]],
+        positions: list[str],
+    ) -> None:
+        super().__init__(message)
+        # The compiled trigger block, verbatim (ids included), exactly what
+        # the assembler copies.
+        self.triggers = triggers
+        # One condition list per RECORDED press position: an event entity's
+        # presses share one trigger, so the branch condition — not the id —
+        # is what tells them apart.
+        self.branch_conditions = branch_conditions
+        # Every replayable recorded action, in recorded order; the model's
+        # assignment indexes into THIS list.
+        self.actions = actions
+        # The compiled trigger id per recorded press position (context for
+        # the prompt; the pairing keys are the positions `p1..pN`).
+        self.positions = positions
+
+
+def assemble_paired_automation(
+    ambiguity: AmbiguousDemonstrationError,
+    pairing: Any,
+) -> dict[str, Any]:
+    """Build the paired ``choose`` from the model's action→press assignment.
+
+    ``pairing`` is ``{"p1": [0], "p2": [1]}`` — recorded press position →
+    indices into :attr:`AmbiguousDemonstrationError.actions`. This is the
+    recorded-path containment net: the assignment must be a permutation of
+    what was demonstrated (every action exactly once, no empty branch, only
+    the positions the compile emitted), and the assembly uses nothing but
+    the compile's own triggers, branch conditions and action entries.
+
+    Raises ``ValueError`` with the remedy when the pairing cannot be built;
+    the caller falls back to the original refusal message.
+    """
+    count = len(ambiguity.positions)
+    for first in range(count):
+        for second in range(first + 1, count):
+            if ambiguity.branch_conditions[first] == ambiguity.branch_conditions[second]:
+                raise ValueError(
+                    "two recorded presses compile to the same trigger condition — "
+                    "nothing can tell them apart; re-record it with each action "
+                    "straight after the press it answers"
+                )
+    if not isinstance(pairing, Mapping):
+        raise ValueError('the pairing reply is not a JSON object like {"pairing": {"p1": [0]}}')
+    by_key = {str(key): value for key, value in pairing.items()}
+    expected = [f"p{index + 1}" for index in range(count)]
+    if set(by_key) != set(expected):
+        unknown = sorted(set(by_key) - set(expected))
+        missing = sorted(set(expected) - set(by_key))
+        raise ValueError(
+            f"the pairing must name exactly the recorded presses {expected} "
+            f"(unknown: {unknown or 'none'}, missing: {missing or 'none'})"
+        )
+    assigned: dict[str, list[int]] = {}
+    used: list[int] = []
+    for label in expected:
+        indices = by_key[label]
+        if not isinstance(indices, list) or not indices:
+            raise ValueError(f"branch {label} must list at least one recorded action index")
+        for raw in indices:
+            if isinstance(raw, bool) or not isinstance(raw, int):
+                raise ValueError(f"branch {label} holds {raw!r} — action indices must be integers")
+            if not 0 <= raw < len(ambiguity.actions):
+                raise ValueError(
+                    f"branch {label} names action {raw}, but only "
+                    f"0..{len(ambiguity.actions) - 1} were recorded"
+                )
+        assigned[label] = list(indices)
+        used.extend(indices)
+    if sorted(used) != list(range(len(ambiguity.actions))):
+        raise ValueError(
+            "every recorded action must be assigned to exactly one press — "
+            "nothing added, nothing dropped, nothing twice"
+        )
+    branches = [
+        {
+            "conditions": [dict(condition) for condition in ambiguity.branch_conditions[index]],
+            "sequence": [
+                dict(ambiguity.actions[action_index]) for action_index in assigned[f"p{index + 1}"]
+            ],
+        }
+        for index in range(count)
+    ]
+    return {
+        "triggers": [dict(trigger) for trigger in ambiguity.triggers],
+        "actions": [{"choose": branches}],
+        "mode": "single",
+    }
+
+
 def direct_native_automation(
     session: RecordingSession,
     *,
@@ -515,10 +629,19 @@ def direct_native_automation(
     always wins, so one press's intended state is unreachable. That shape is
     REFUSED with the re-record remedy — writing it would be the same kind of
     silently-wrong automation the dead-trigger refusal exists to prevent.
+    The refusal is :class:`AmbiguousDemonstrationError` (a ``ValueError``) so
+    the recorded proposal pass can step down to a model-resolved pairing
+    (:func:`assemble_paired_automation`); every other caller, including the
+    no-LLM direct Create, still sees the refusal unchanged.
     """
     triggers: list[dict[str, Any]] = []
     # One branch condition per recorded trigger position (paired demos only).
     branch_conditions: list[list[dict[str, Any]]] = []
+    # The compiled id per recorded press position — the ambiguity fallback
+    # needs to describe each recorded press even when several share one
+    # trigger (event entities) or one config dedupes to one trigger (device
+    # triggers).
+    position_ids: list[str] = []
     # event entity -> id of the single trigger shared by all its presses.
     event_trigger_id: dict[str, str] = {}
     # distinct device-trigger config -> shared trigger id (repeat presses of
@@ -535,6 +658,7 @@ def direct_native_automation(
                 device_trigger_id[key] = trigger_id
                 triggers.append({**press_config, "id": trigger_id})
             branch_conditions.append(_trigger_id_condition(trigger_id))
+            position_ids.append(trigger_id)
             continue
         if is_event_entity(item.entity_id):
             if press_triggers is not None and any(
@@ -560,6 +684,7 @@ def direct_native_automation(
                 branch_conditions.append(_event_type_condition(normalized))
             else:
                 branch_conditions.append(_trigger_id_condition(trigger_id))
+            position_ids.append(trigger_id)
             continue
         trigger: dict[str, Any] = {
             "platform": "state",
@@ -581,6 +706,7 @@ def direct_native_automation(
             )
         else:
             branch_conditions.append(_trigger_id_condition(f"t{position + 1}"))
+        position_ids.append(f"t{position + 1}")
     if not triggers:
         raise ValueError("no triggers captured")
 
@@ -591,10 +717,12 @@ def direct_native_automation(
         return action_to_script_call(action)
 
     buckets: list[list[dict[str, Any]]] = [[] for _ in session.triggers]
+    ordered: list[dict[str, Any]] = []
     for item in session.actions:
         entry = _action_entry(item)
         if entry is None:
             continue
+        ordered.append(entry)
         index = 0
         for i, trigger_item in enumerate(session.triggers):
             if item.at >= trigger_item.at:
@@ -618,11 +746,15 @@ def direct_native_automation(
             "(or describe one in the notes)"
         )
     if (conflict := flat_toggle_conflict(session.triggers, actions)) is not None:
-        raise ValueError(
+        raise AmbiguousDemonstrationError(
             f"this demonstration recorded both halves of a toggle pair but not "
             f"which press each answers ({conflict}) — every press would run "
             "both, so the last one always wins. Re-record it with each action "
-            "straight after the press it answers."
+            "straight after the press it answers.",
+            triggers=triggers,
+            branch_conditions=branch_conditions,
+            actions=ordered,
+            positions=position_ids,
         )
     config: dict[str, Any] = {"triggers": triggers, "actions": actions}
     if len(session.triggers) == 1:
