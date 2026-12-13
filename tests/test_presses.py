@@ -38,6 +38,18 @@ def test_state_and_sensor_triggers_are_not_presses():
         assert not is_press_trigger(trigger_type, subtype), (trigger_type, subtype)
 
 
+def test_pressure_is_a_word_match_so_the_domain_rule_must_veto_it() -> None:
+    """The incident's shape (2026-12-13): a weather station's pressure sensor
+    enumerates as a device trigger of type="pressure" — a word match for the
+    "press" hint. The hints stay broad (they must keep matching real press
+    kinds); the domain veto in IGNORED_TRIGGER_TYPE_DOMAINS is what retires
+    sensing triggers, exercised end-to-end in tests/test_events.py."""
+    from custom_components.phil9000.presses import IGNORED_TRIGGER_TYPE_DOMAINS
+
+    assert is_press_trigger("pressure", "")
+    assert "sensor" in IGNORED_TRIGGER_TYPE_DOMAINS
+
+
 # -- identity ----------------------------------------------------------------
 
 

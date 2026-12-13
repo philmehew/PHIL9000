@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 from .const import DOMAIN
-from .yaml_store import atomic_yaml_dump
+from .yaml_store import atomic_yaml_dump, log_once, raw_stat_key
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -53,16 +53,35 @@ def _read_items(path: Path) -> list[dict[str, Any]]:
     with path.open("r", encoding="utf-8") as fh:
         raw = yaml.safe_load(fh) or []
     if not isinstance(raw, list):
-        _LOGGER.warning("%s is not a list of automations — ignoring its contents", path)
+        # Once per distinct file state, NOT once per read: every create,
+        # delete and panel refresh re-reads automations.yaml, so a repeated
+        # warning is log spam on the order of the 2026-12-13 attach incident.
+        # The key carries the damage's identity (shape + size + mtime); a new
+        # kind of damage logs again.
+        log_once(
+            f"not-a-list:{type(raw).__name__}:{raw_stat_key(path)}",
+            "%s is not a list of automations — ignoring its contents",
+            path,
+        )
         return []
     items: list[dict[str, Any]] = []
+    skipped = 0
     for entry in raw:
         # One hand-edited scalar or sequence entry must not crash every
         # create/delete/read path (``dict("x")`` raises): skip it, keep the rest.
         if isinstance(entry, dict):
             items.append(dict(entry))
         else:
-            _LOGGER.warning("skipping a non-mapping entry in %s: %r", path, entry)
+            skipped += 1
+    if skipped:
+        # Counted, keyed by the surviving content: a file whose junk entries
+        # never change warns once, not once per read.
+        log_once(
+            f"non-mapping:{skipped}:{len(items)}:{raw_stat_key(path)}",
+            "skipping %d non-mapping entries in %s",
+            skipped,
+            path,
+        )
     return items
 
 

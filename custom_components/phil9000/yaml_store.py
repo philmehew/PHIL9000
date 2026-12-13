@@ -60,6 +60,37 @@ def atomic_yaml_dump(path: Path, payload: Any) -> None:
         raise
 
 
+# Keys already warned by log_once (see below). Module-level: the file state
+# it describes outlives any one config entry's lifetime.
+_logged_once: set[str] = set()
+_LOG_ONCE_LIMIT = 64
+
+
+def log_once(key: str, msg: str, *args: Any) -> None:
+    """Warn about a persistent file-state problem exactly once per state.
+
+    The rule the 2026-12-13 spam incident taught: a warning that repeats on
+    every read/rescan of an unchanged damaged file is noise, not signal. The
+    caller's key must identify the damage (kind + its identity), so genuinely
+    new damage still logs. Bounded so a long-lived process cannot grow it.
+    """
+    if key in _logged_once:
+        return
+    if len(_logged_once) >= _LOG_ONCE_LIMIT:
+        _logged_once.clear()
+    _logged_once.add(key)
+    _LOGGER.warning(msg, *args)
+
+
+def raw_stat_key(path: Path) -> tuple[float, int]:
+    """(mtime, size) identifying one on-disk file state; (0.0, 0) if unreadable."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return (0.0, 0)
+    return (stat.st_mtime, stat.st_size)
+
+
 def _lenient_yaml_mapping(path: Path, label: str) -> dict[str, Any] | None:
     """Parse a lenient store file: any damage reads as None, never a raise.
 
@@ -77,11 +108,19 @@ def _lenient_yaml_mapping(path: Path, label: str) -> dict[str, Any] | None:
             raw: Any = yaml.safe_load(fh) or {}
     except (OSError, ValueError, yaml.YAMLError):
         # ValueError covers UnicodeDecodeError: a hand-saved binary file is
-        # damage like any other, not a setup crash.
-        _LOGGER.warning("PHIL9000 ignoring unreadable %s %s", label, path)
+        # damage like any other, not a setup crash. Keyed by the file state
+        # (HA's reload-retry loop re-reads an unchanged damaged file; one
+        # warning per state — see log_once above).
+        log_once(
+            f"unreadable:{label}:{raw_stat_key(path)}",
+            "PHIL9000 ignoring unreadable %s %s",
+            label,
+            path,
+        )
         return None
     if not isinstance(raw, dict):
-        _LOGGER.warning(
+        log_once(
+            f"damaged-root:{label}:{type(raw).__name__}:{raw_stat_key(path)}",
             "PHIL9000 ignoring damaged %s %s: root is a %s, not a mapping",
             label,
             path,

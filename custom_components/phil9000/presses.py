@@ -59,6 +59,16 @@ PRESS_HINTS = (
 # changes and would bury real presses.
 STATE_TRIGGER_TYPES = frozenset({"changed_states", "turned_on", "turned_off", "is_on", "is_off"})
 
+# Trigger *domains* that only sense the world. HA core's sensor device-trigger
+# platform offers one trigger per sensor *device class*, so a weather
+# station's pressure sensor enumerates as type="pressure" — which word-matches
+# the "press" hint and is no press at all (the incident of 2026-12-13: such a
+# attach fails on every startup AND every debounced rescan, ~2000 log lines
+# in three days). Physical presses arrive via the integration domains
+# (mqtt, zha, deconz, …), never through a sensing domain's own trigger
+# platform; this mirrors IGNORED_TRIGGER_DOMAINS for the whole-sense side.
+IGNORED_TRIGGER_TYPE_DOMAINS = frozenset({"sensor", "binary_sensor"})
+
 # Trigger *domains* never observed. HA core's button integration turns every
 # button.* entity (update-install, identify, restart…) into a "pressed"
 # trigger — virtual buttons that automations press (circular noise), and

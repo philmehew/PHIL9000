@@ -203,6 +203,34 @@ async def test_reader_skips_malformed_entries(live_automation_hass) -> None:  # 
     assert await async_get_item(hass, "missing") is None
 
 
+def test_malformed_file_warns_once_per_file_state_not_once_per_read(
+    tmp_path, caplog, monkeypatch  # noqa: ANN001
+) -> None:
+    """The 2026-12-13 spam class on the writer's read side: every create,
+    delete and panel refresh re-reads automations.yaml, so a damaged file
+    warned per read. Same damage → one warning; NEW damage (different junk)
+    → warns again."""
+    import logging
+
+    from custom_components.phil9000 import automation_writer, yaml_store
+
+    monkeypatch.setattr(yaml_store, "_logged_once", set())
+    path = tmp_path / "automations.yaml"
+    path.write_text("- just a string\n- id: good_item\n  alias: Good\n")
+    with caplog.at_level(logging.WARNING, logger="custom_components.phil9000.automation_writer"):
+        for _ in range(5):
+            assert len(automation_writer._read_items(path)) == 1
+    assert sum("non-mapping entries" in r.getMessage() for r in caplog.records) == 1
+
+    # New damage of the same kind (a second junk entry changes the count):
+    # the key moves, so it warns once more rather than staying silent.
+    with caplog.at_level(logging.WARNING, logger="custom_components.phil9000.automation_writer"):
+        path.write_text("- junk one\n- junk two\n- id: good_item\n  alias: Good\n")
+        for _ in range(3):
+            assert len(automation_writer._read_items(path)) == 1
+    assert sum("non-mapping entries" in r.getMessage() for r in caplog.records) == 2
+
+
 async def test_writer_rolls_back_when_reload_raises(
     live_automation_hass,
     monkeypatch,  # noqa: F821

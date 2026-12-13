@@ -35,6 +35,7 @@ from homeassistant.helpers.event import async_call_later
 from .const import DOMAIN
 from .presses import (
     IGNORED_TRIGGER_DOMAINS,
+    IGNORED_TRIGGER_TYPE_DOMAINS,
     device_trigger_config,
     is_press_trigger,
     press_identity,
@@ -97,6 +98,8 @@ async def async_attach_presses(
     entity_registry = er.async_get(hass)
     unsubs: list[Callable[[], None]] = []
     specs: dict[tuple[str, str], dict[str, Any]] = {}
+    # This pass's attach failures: identity -> the exception it raised.
+    failures: dict[tuple[str, str], Exception] = {}
 
     results = await device_automation.async_get_device_automations(
         hass, DeviceAutomationType.TRIGGER
@@ -107,8 +110,14 @@ async def async_attach_presses(
         device = device_registry.async_get(device_id)
         name = (device.name_by_user or device.name) if device else None
         for trigger in triggers:
-            if str(trigger.get("domain", "")) in IGNORED_TRIGGER_DOMAINS:
+            domain = str(trigger.get("domain", ""))
+            if domain in IGNORED_TRIGGER_DOMAINS:
                 continue  # virtual button.* entities: not human presses
+            if domain in IGNORED_TRIGGER_TYPE_DOMAINS:
+                # A sensor's device-class trigger ("pressure" on a weather
+                # station) is sensing, never pressing — and attaching it can
+                # only fail (see the constant's rule).
+                continue
             trigger_type = str(trigger.get("type", ""))
             subtype = str(trigger.get("subtype", ""))
             if not is_press_trigger(trigger_type, subtype):
@@ -134,15 +143,31 @@ async def async_attach_presses(
                         },
                     )
                 )
-            except Exception:  # noqa: BLE001 — one bad trigger must not blind us
-                # If EVERY attach fails, a debug line buries a
-                # systematic breakage — the user would just have no presses.
-                _LOGGER.warning(
-                    "PHIL9000 could not attach device trigger %s=%s", entity_id, event_type
-                )
+            except Exception as err:  # noqa: BLE001 — one bad trigger must not blind us
+                failures[(entity_id, event_type)] = err
 
     if unsubs:
         _LOGGER.info("PHIL9000 observing %d device-trigger button(s)", len(unsubs))
+    if failures:
+        # One line per pass for the whole failure set. A per-trigger warning
+        # spams Home Assistant: the rescan repeats every registry change, so
+        # a permanently un-attachable trigger (a renamed device's stale
+        # entity reference) produced ~2000 lines in three days. The count is
+        # loud where it matters; each identity's exception rides on its own
+        # debug line for one triage run with debug logging on.
+        _LOGGER.warning(
+            "PHIL9000 could not attach %d device trigger(s): %s",
+            len(failures),
+            ", ".join(sorted(f"{entity_id}={event_type}" for entity_id, event_type in failures)),
+        )
+        for identity, failure in sorted(failures.items()):
+            entity_id, event_type = identity
+            _LOGGER.debug(
+                "PHIL9000 could not attach device trigger %s=%s",
+                entity_id,
+                event_type,
+                exc_info=failure,
+            )
 
     def detach() -> None:
         for unsub in unsubs:

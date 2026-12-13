@@ -1,5 +1,38 @@
 # Changelog
 
+## v0.20.7 — 2026-12-13
+
+### Stop the log spam: sensing triggers are never presses, warnings say once
+
+The live box carried ~2000 lines in 72 hours of "PHIL9000 could not attach
+device trigger event.weather_station_pressure=pressure". Two bugs, one
+incident:
+
+- **A sensor's device-class trigger word-matched "press".** HA core's sensor
+  device-trigger platform offers one trigger per sensor *device class*, so a
+  weather station enumerates `type="pressure"` — and PRESS_HINTS' "press"
+  prefix took it for a button. Attaching it fails every startup AND every
+  debounced registry rescan. New rule (AGENTS.md's button-contract sibling):
+  `presses.IGNORED_TRIGGER_TYPE_DOMAINS = {sensor, binary_sensor}` vetoes by
+  *domain* before the word matcher runs — mirrors
+  `IGNORED_TRIGGER_DOMAINS` for the whole-sense side. The hints stay broad;
+  real press kinds (mqtt/zha/deconz/bthome/… domains) are unaffected.
+- **One warning per failure, per pass.** A per-trigger `_LOGGER.warning` in
+  the attach loop repeats on every rescan forever. Failures are now collected
+  and logged as ONE warning per pass with the count and every identity, plus
+  each exception at debug level for triage.
+
+Fixed the class, not the case (review #7 rule 1): grepped every repeating
+warning. `automation_writer._read_items` warned per read of an unchanged
+damaged automations.yaml (every create/delete/panel refresh re-reads), and
+`yaml_store._lenient_yaml_mapping` likewise across reload-retry setups. Both
+now go through one shared helper, `yaml_store.log_once(key, …)`: warn once
+per distinct file state (kind + mtime + size), new damage warns again.
+
+Tests: sensing-domain veto end-to-end (test_events), one-line-per-pass over a
+rescan (test_events), the pressure word-match pinned in test_presses, and
+once-per-file-state for the writer reader (test_automation_native).
+
 ## v0.20.6 — 2026-12-11
 
 ### An ambiguous demonstration steps down to the model — deterministically first

@@ -317,6 +317,121 @@ async def test_state_triggers_are_never_attached(hass: HomeAssistant, monkeypatc
     assert [c["type"] for c in attached] == ["action"]
 
 
+async def test_sensing_domain_triggers_are_never_attached(
+    hass: HomeAssistant, monkeypatch
+) -> None:
+    """A weather station's pressure sensor must never reach attach (2026-12-13).
+
+    HA core's sensor device-trigger platform offers one trigger per sensor
+    *device class*, so the station enumerates type="pressure" — a word match
+    for the "press" hint. Attaching it fails on every startup AND every
+    debounced rescan (~2000 log lines in three days on the live box), and its
+    state changes are already observed by the state listener anyway. The
+    domain veto lives in presses.IGNORED_TRIGGER_TYPE_DOMAINS.
+    """
+    import custom_components.phil9000.device_triggers as press_watcher
+
+    device_id = await _make_remote(hass)
+
+    async def fake_get(hass_, automation_type, device_ids=None):  # noqa: ANN001, ARG001
+        return {
+            device_id: [
+                {
+                    # The incident's exact shape: a sensor device-class
+                    # trigger whose type word-matches "press".
+                    "platform": "device",
+                    "domain": "sensor",
+                    "device_id": device_id,
+                    "entity_id": "a1b2c3d4e5f6",
+                    "type": "pressure",
+                },
+                {
+                    "platform": "device",
+                    "domain": "binary_sensor",
+                    "device_id": device_id,
+                    "entity_id": "6f5e4d3c2b1a",
+                    "type": "humidity",
+                },
+                {
+                    "platform": "device",
+                    "domain": "mqtt",
+                    "device_id": device_id,
+                    "type": "action",
+                    "subtype": "toggle",
+                },
+            ]
+        }
+
+    attached: list = []
+
+    async def fake_attach(hass_, config, action, trigger_info):  # noqa: ANN001, ARG001
+        attached.append(config)
+        return lambda: None
+
+    monkeypatch.setattr(press_watcher.device_automation, "async_get_device_automations", fake_get)
+    monkeypatch.setattr(press_watcher.device_trigger_platform, "async_attach_trigger", fake_attach)
+
+    await setup_entry(hass, data={CONF_ENTITIES: ["event"]})
+    assert [c["domain"] for c in attached] == ["mqtt"]
+
+
+async def test_attach_failures_log_one_line_per_pass_not_one_per_trigger(
+    hass: HomeAssistant, monkeypatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The spam half of the 2026-12-13 incident: a permanently un-attachable
+    trigger retried on every startup and every debounced registry rescan must
+    cost ONE warning line per pass, not one per failure — with the identities
+    still named so the breakage stays triageable."""
+    import logging
+
+    import custom_components.phil9000.device_triggers as press_watcher
+
+    device_id = await _make_remote(hass)
+
+    async def fake_get(hass_, automation_type, device_ids=None):  # noqa: ANN001, ARG001
+        return {
+            device_id: [
+                {
+                    "platform": "device",
+                    "domain": "mqtt",
+                    "device_id": device_id,
+                    "type": "action",
+                    "subtype": subtype,
+                }
+                for subtype in ("toggle", "press")
+            ]
+        }
+
+    async def fake_attach(hass_, config, action, trigger_info):  # noqa: ANN001, ARG001
+        raise ValueError(f"Unknown entity '{config.get('entity_id')}'")
+
+    monkeypatch.setattr(press_watcher.device_automation, "async_get_device_automations", fake_get)
+    monkeypatch.setattr(press_watcher.device_trigger_platform, "async_attach_trigger", fake_attach)
+
+    with caplog.at_level(logging.WARNING, logger="custom_components.phil9000.device_triggers"):
+        await setup_entry(hass, data={CONF_ENTITIES: ["event"]})
+        warnings = [r for r in caplog.records if "could not attach" in r.getMessage()]
+        assert len(warnings) == 1, caplog.text
+        assert "2 device trigger(s)" in warnings[0].getMessage()
+        # Both identities named once — the count is loud, the detail triageable.
+        assert warnings[0].getMessage().count("front_room_remote_action") == 2
+
+        # A rescan repeats the pass: still exactly one NEW line, not two more.
+        # (caplog.at_level above is scoped to the first pass; records from the
+        # un-scoped rescan land at the default level, so re-enter here.)
+        from homeassistant.util import dt as dt_util
+        from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+        with caplog.at_level(logging.WARNING, logger="custom_components.phil9000.device_triggers"):
+            hass.bus.async_fire("device_registry_updated")
+            await hass.async_block_till_done()
+            async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=30))
+            await hass.async_block_till_done()
+
+    warnings = [r for r in caplog.records if "could not attach" in r.getMessage()]
+    assert len(warnings) == 2, caplog.text
+
+
 # -- native event entities: their firings ARE state changes (HA 2026) ---------
 
 
